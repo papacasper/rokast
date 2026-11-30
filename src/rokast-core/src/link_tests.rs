@@ -10,6 +10,8 @@ struct FakeRadio {
     peer_error: Option<String>,
     attempt: u32,
     own_calls: RefCell<Vec<Vec<String>>>,
+    power_on: bool,
+    no_bssid: bool,
 }
 
 impl FakeRadio {
@@ -21,6 +23,8 @@ impl FakeRadio {
             peer_error: peer_error.map(String::from),
             attempt: 0,
             own_calls: RefCell::new(vec![]),
+            power_on: false,
+            no_bssid: false,
         }
     }
 }
@@ -52,7 +56,8 @@ impl Radio for FakeRadio {
         Ok("p2p-wlo1-mir".into())
     }
     fn tv_state(&mut self, _: &str) -> Map<String, Value> {
-        json!({"power_mode": "DisplayOff"}).as_object().cloned().unwrap()
+        let mode = if self.power_on { "PowerOn" } else { "DisplayOff" };
+        json!({"power_mode": mode}).as_object().cloned().unwrap()
     }
     fn set_wfd(&mut self, _: &str, _: &str) -> Result<(), String> {
         Ok(())
@@ -62,8 +67,8 @@ impl Radio for FakeRadio {
         if let Some(e) = &self.peer_error {
             return Err(e.clone().into());
         }
-        let p =
-            [("interface_addr", "aa:bb:cc:dd:ee:fe"), ("listen_freq", "2437"), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")];
+        let addr = if self.no_bssid { "00:00:00:00:00:00" } else { "aa:bb:cc:dd:ee:fe" };
+        let p = [("interface_addr", addr), ("listen_freq", "2437"), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")];
         Ok(p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
     }
     fn start_own(&mut self, _: &str, _: &str) -> Result<(), Fail> {
@@ -160,6 +165,26 @@ fn test_tv_not_visible_is_kept_with_its_error() {
 }
 
 #[test]
+fn test_tv_not_visible_but_powered_on_hints_at_a_restart() {
+    let t = tempfile::tempdir().unwrap();
+    let mut r = FakeRadio::new(t.path(), &[], Some("Living Room not visible over Wi-Fi Direct in 30s"));
+    r.power_on = true;
+    let (_, _, err) = run(&mut r);
+    let d = latest(&r.env).unwrap();
+    assert_eq!(
+        err.unwrap(),
+        format!(
+            "Living Room is on and reachable, but its Wi-Fi Direct isn't advertising — this needs a TV restart \
+             (Settings > System > Power > System restart, or unplug 30s), not a retry (details: {})",
+            d.display()
+        )
+    );
+    // the raw diagnostic is still what's kept on disk, for comparing against future occurrences
+    let s = summary_of(&d).unwrap();
+    assert_eq!(s["result"], "error on attempt 1: Living Room not visible over Wi-Fi Direct in 30s");
+}
+
+#[test]
 fn test_probes_for_the_tv_by_name() {
     let t = tempfile::tempdir().unwrap();
     let mut r = FakeRadio::new(t.path(), &[1], None);
@@ -204,4 +229,30 @@ fn an_older_sessions_supplicant_log_is_not_kept() {
     assert_eq!(fresh(old.clone(), 1791944030.0), old);
     assert_eq!(fresh("supplicant log 1".into(), 1792000000.0), "supplicant log 1");
     // no time: kept
+}
+
+#[test]
+fn test_peer_without_a_group_address_is_joined_by_its_ssid() {
+    // GitHub issue #2 (Roku 55R6DX, Qualcomm ath11k): interface_addr stays all zeros, oper_ssid is known
+    let t = tempfile::tempdir().unwrap();
+    let mut r = FakeRadio::new(t.path(), &[1], None);
+    r.no_bssid = true;
+    let (iface, _, err) = run(&mut r);
+    assert_eq!((iface.as_deref(), err), (Some("p2p-wlo1-mir"), None));
+    let calls = r.own_calls.borrow();
+    assert!(calls.contains(&vec!["wps_pbc".to_string(), "any".to_string()]), "{calls:?}");
+    let ssid = crate::paths::hex(b"DIRECT-roku-XGF-A0FA2A");
+    assert!(calls.contains(&vec!["set_network".into(), "0".into(), "ssid".into(), ssid]), "{calls:?}");
+    assert!(calls.contains(&vec!["set_network".into(), "0".into(), "scan_ssid".into(), "1".into()]), "{calls:?}");
+}
+
+#[test]
+fn test_peer_ready_needs_a_group_address_or_ssid() {
+    let p = |kv: &[(&str, &str)]| -> Peer { kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let zero = "00:00:00:00:00:00";
+    assert!(peer_ready(&p(&[("interface_addr", "aa:bb:cc:dd:ee:fe")])));
+    assert!(peer_ready(&p(&[("interface_addr", zero), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")])));
+    assert!(!peer_ready(&p(&[("interface_addr", zero), ("oper_ssid", "")])));
+    assert!(!peer_ready(&p(&[("interface_addr", zero)])));
+    assert_eq!(group_bssid(&p(&[("interface_addr", zero)])), None);
 }

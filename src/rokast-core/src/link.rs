@@ -31,11 +31,18 @@ pub fn joining(state: &str) -> bool {
     matches!(state, "AUTHENTICATING" | "ASSOCIATING" | "ASSOCIATED" | "4WAY_HANDSHAKE" | "GROUP_HANDSHAKE")
 }
 
-/// A found peer we can join: it has a group (interface) address. The peer is picked by its P2P address, which comes
-/// from the TV's own Wi-Fi MAC, so that is the identity; its Wi-Fi Direct name can differ from its LAN name
-/// (2026-10-15: `43" onn. Roku TV` calls itself "onn Roku TV - SAL"), so the name is not checked.
+/// A found peer we can join: it has a group (interface) address, or at least names its group. The peer is picked by
+/// its P2P address, which comes from the TV's own Wi-Fi MAC, so that is the identity; its Wi-Fi Direct name can differ
+/// from its LAN name (2026-10-15: `43" onn. Roku TV` calls itself "onn Roku TV - SAL"), so the name is not checked.
+/// GitHub issue #2 (Roku 55R6DX, Qualcomm ath11k): `interface_addr` stays 00:00:00:00:00:00 for the whole scan while
+/// `oper_ssid` is known; the join then goes by that SSID (see `attempt`).
 pub fn peer_ready(info: &Peer) -> bool {
-    info.get("interface_addr").is_some_and(|a| a != "00:00:00:00:00:00")
+    group_bssid(info).is_some() || info.get("oper_ssid").is_some_and(|s| !s.trim().is_empty())
+}
+
+/// The peer's group BSSID, if it reported one.
+pub fn group_bssid(info: &Peer) -> Option<&str> {
+    info.get("interface_addr").map(String::as_str).filter(|a| !a.is_empty() && *a != "00:00:00:00:00:00")
 }
 
 /// Our group iface: `p2p-<wifi>-mir`, cut to the 15-character netdev limit.
@@ -206,7 +213,9 @@ pub trait Radio {
             }
             let _ = self.sh(&["sudo", "dhcpcd", "-x", &iface], false, Duration::from_secs(10));
         }
-        let prefix = format!("Interface p2p-{}-", dev.trim_start_matches("p2p-dev-"));
+        // the Wi-Fi name, not what is left of `dev`: that may be cut short (issue #3)
+        let listing = self.sh(&["sudo", "ls", CTRL], false, SH).unwrap_or_default();
+        let prefix = format!("Interface p2p-{}-", lan::wifi_of(&listing, dev));
         let listing = self.sh(&["iw", "dev"], false, SH).unwrap_or_default();
         for line in listing.lines().map(str::trim).filter(|l| l.starts_with(&prefix)) {
             let name = line.split_whitespace().nth(1).unwrap_or_default().to_string();
@@ -299,7 +308,9 @@ fn attempt(
     let ies = assoc_ies(dev_addr, name).ok_or_else(|| format!("bad p2p_device_address {dev_addr}"))?;
     r.own(iface, &["vendor_elem_add", "13", &ies], true)?; // 13 = P2P assoc request
     let _ = r.wpa(dev, &["p2p_prov_disc", &target.p2p_mac, "pbc", "join"], false); // opens the TV's PBC window
-    let bssid = peer.get("interface_addr").cloned().unwrap_or_default();
+                                                                                   // no group address (issue #2): WPS for any BSS, narrowed to the TV's group by its SSID just below
+    let bssid = group_bssid(&peer).unwrap_or("any").to_string();
+    a.insert("wps_bssid".into(), json!(bssid));
     r.own(iface, &["wps_pbc", &bssid], true)?;
     if let Some(ssid) = peer.get("oper_ssid").filter(|s| !s.is_empty()) {
         probe_for(r, iface, ssid)?;
@@ -310,6 +321,22 @@ fn attempt(
 
 fn details(label: &str, at: Option<PathBuf>) -> String {
     at.map(|d| format!(" ({label}: {})", d.display())).unwrap_or_default()
+}
+
+/// When "not visible over Wi-Fi Direct" happens while the TV answers ECP as PowerOn, its Wi-Fi Direct radio has
+/// wedged, not just missed a scan (seen repeatedly: 2026-10-13, 2026-10-15, 2026-10-17 — Living Room, up for days).
+/// Standby (ECP power off/on) does not clear it, only a real restart does, so say that instead of "retrying".
+fn stuck_wfd_hint(name: &str, err: &str, after: &Map<String, Value>) -> Option<String> {
+    if !err.contains("not visible over Wi-Fi Direct") {
+        return None;
+    }
+    if after.get("power_mode").and_then(Value::as_str) != Some("PowerOn") {
+        return None;
+    }
+    Some(format!(
+        "{name} is on and reachable, but its Wi-Fi Direct isn't advertising — this needs a TV restart \
+         (Settings > System > Power > System restart, or unplug 30s), not a retry"
+    ))
 }
 
 /// Join the TV's Wi-Fi Direct group with the patched supplicant; the group iface (no IP yet).
@@ -352,9 +379,11 @@ pub fn connect(
                 let l = evidence(r, dev, &iface, target, &mut a, since);
                 log.failed(&a, &l);
                 r.disconnect(dev, Some(&iface));
-                log.tv.insert("after".into(), json!(r.tv_state(&target.ip)));
+                let after = r.tv_state(&target.ip);
+                log.tv.insert("after".into(), json!(after.clone()));
                 let at = log.save(&format!("error on attempt {n}: {e}"), &env, None, KEEP);
-                return Err(format!("{e}{}", details("details", at)).into());
+                let msg = stuck_wfd_hint(&target.name, &e, &after).unwrap_or(e);
+                return Err(format!("{msg}{}", details("details", at)).into());
             }
         }
         let l = evidence(r, dev, &iface, target, &mut a, since);

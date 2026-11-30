@@ -37,15 +37,36 @@ pub fn sh_t(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<
 }
 
 pub fn p2p_dev_iface(env: &Env) -> Result<String, String> {
-    sh(&["sudo", "ls", CTRL], true, env)?
+    p2p_dev_of(&sh(&["sudo", "ls", CTRL], true, env)?)
+}
+
+/// The `p2p-dev-*` entry of a listing of NetworkManager's control dir.
+pub fn p2p_dev_of(listing: &str) -> Result<String, String> {
+    listing
         .split_whitespace()
         .find(|n| n.starts_with("p2p-dev-"))
         .map(String::from)
         .ok_or_else(|| "no p2p-dev-* interface (is Wi-Fi P2P enabled in NetworkManager/wpa_supplicant?)".into())
 }
 
+/// The Wi-Fi interface behind `dev`. Interface names stop at 15 characters, so `p2p-dev-wlp0s20f3` is listed as
+/// `p2p-dev-wlp0s20` (GitHub issue #3, Ubuntu 24.04 + Intel): the real name is the one other entry of the same
+/// listing that starts with what is left. Ambiguous or absent: what is left.
+pub fn wifi_of(listing: &str, dev: &str) -> String {
+    let cut = dev.trim_start_matches("p2p-dev-");
+    let names: Vec<&str> = listing.split_whitespace().filter(|n| !n.starts_with("p2p-")).collect();
+    if names.contains(&cut) {
+        return cut.to_string();
+    }
+    match names.iter().filter(|n| n.starts_with(cut)).collect::<Vec<_>>()[..] {
+        [one] => one.to_string(),
+        _ => cut.to_string(),
+    }
+}
+
 pub fn wifi_iface(env: &Env) -> Result<String, String> {
-    Ok(p2p_dev_iface(env)?.trim_start_matches("p2p-dev-").to_string())
+    let listing = sh(&["sudo", "ls", CTRL], true, env)?;
+    Ok(wifi_of(&listing, &p2p_dev_of(&listing)?))
 }
 
 /// `ip -4 -o addr show dev X` -> "192.168.0." (the first address's /24).
@@ -176,5 +197,16 @@ mod tests {
         let missing = serve("HTTP/1.1 404 Not Found\r\n\r\nnope");
         assert_eq!(http_get(missing, "/query/device-info"), None);
         assert_eq!(ecp_get("not an ip", "device-info"), None);
+    }
+
+    #[test]
+    fn test_wifi_of_a_cut_p2p_dev_name() {
+        // GitHub issue #3: /run/wpa_supplicant on Ubuntu 24.04 with an Intel card
+        let listing = "p2p-dev-wlp0s20  wlp0s20f3";
+        assert_eq!(p2p_dev_of(listing).unwrap(), "p2p-dev-wlp0s20");
+        assert_eq!(wifi_of(listing, "p2p-dev-wlp0s20"), "wlp0s20f3");
+        assert_eq!(wifi_of("p2p-dev-wlo1 wlo1", "p2p-dev-wlo1"), "wlo1");
+        assert_eq!(wifi_of("p2p-dev-wlp0s20 wlp0s20f3 wlp0s20f4", "p2p-dev-wlp0s20"), "wlp0s20"); // ambiguous
+        assert!(p2p_dev_of("wlo1").is_err());
     }
 }
