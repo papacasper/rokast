@@ -51,7 +51,7 @@ docker run --rm -e "V=$v" -e "OWNER=$(id -u):$(id -g)" -v "$root:/src:ro" -v "$o
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends ca-certificates curl git build-essential pkg-config \
-        libgtk-4-dev libnl-3-dev libnl-genl-3-dev libssl-dev rpm dpkg-dev xz-utils >/tmp/apt.log 2>&1 \
+        libgtk-4-dev libnl-3-dev libnl-genl-3-dev libssl-dev rpm dpkg-dev xz-utils openssh-client >/tmp/apt.log 2>&1 \
         || { tail -20 /tmp/apt.log; exit 1; }
     curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal >/dev/null
     . "$HOME/.cargo/env"
