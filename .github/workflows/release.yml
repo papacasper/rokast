@@ -2,9 +2,10 @@
 # Built on Ubuntu 22.04 (GTK 4.6, glibc 2.35) so the prebuilt UI runs on most current distros.
 name: release
 
+# Manual only: since 2026-11-30 nothing runs on GitHub (the workflows are also disabled there); the same steps run on
+# the maintainer's computer: tests/check.sh for CI, scripts/release-local for a release.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
