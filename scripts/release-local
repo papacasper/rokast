@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# scripts/release-local X.Y.Z[-beta.N] -- build, test, sign and publish release vX.Y.Z on THIS computer.
+# GitHub Actions is off for this repo (2026-11-30: workflows disabled with gh workflow disable); this does what release.yml
+# did, step for step, and then the checks of playbooks/release.md "Verify". Run scripts/release X.Y.Z first (it tags
+# and pushes). Needs docker (sudo systemctl start docker), gh logged in, and the release key:
+#   $ROKAST_SIGNING_KEY (the private key text), else $ROKAST_SIGNING_KEY_FILE, else the key block of the vault note
+#   "rokast release signing key" ($ROKAST_SIGNING_KEY_NOTE). scripts/sign-release refuses a key not in config/release-signers.
+# A pre-release (X.Y.Z-alpha.N / -beta.N / -rc.N) is published as a GitHub pre-release, never "latest": the update
+# notice and `rokast update` only see the latest full release.
+# ROKAST_RELEASE_NO_PUBLISH=1: everything but the upload (a rehearsal). Output: dist/<version>/ (gitignored).
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$root"
+v="${1:-}"
+die() { echo "release-local: $*" >&2; exit 1; }
+say() { echo "release-local: $*"; }
+
+[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || die "usage: scripts/release-local X.Y.Z[-beta.N]"
+pre=0; [[ "$v" == *-* ]] && pre=1
+command -v docker >/dev/null || die "docker missing"
+docker info >/dev/null 2>&1 || die "docker is not running: sudo systemctl start docker"
+command -v gh >/dev/null || die "gh missing"
+
+# release.yml "Tag matches VERSION and Cargo.toml", against the tag itself (what gets built)
+git rev-parse -q --verify "refs/tags/v$v" >/dev/null || die "no tag v$v: run scripts/release $v first"
+[ "$(git show "v$v:VERSION")" = "$v" ] || die "VERSION at v$v is not $v"
+git show "v$v:ui/Cargo.toml" | grep -qx "version = \"$v\"" || die "ui/Cargo.toml at v$v is not $v"
+git show "v$v:CHANGELOG.md" | grep -qxF "## $v" || die "CHANGELOG.md at v$v has no '## $v' section"
+[ "$(git ls-remote origin "refs/tags/v$v^{}" | cut -f1)" = "$(git rev-parse "v$v^{commit}")" ] \
+    || die "tag v$v is not on GitHub (or differs): run scripts/release $v"
+if [ "${ROKAST_RELEASE_NO_PUBLISH:-0}" != 1 ] && gh release view "v$v" >/dev/null 2>&1; then
+    die "release v$v already exists (gh release delete v$v -y to redo it)"
+fi
+
+key="${ROKAST_SIGNING_KEY:-}"
+if [ -z "$key" ] && [ -n "${ROKAST_SIGNING_KEY_FILE:-}" ]; then key="$(cat "$ROKAST_SIGNING_KEY_FILE")"; fi
+note="${ROKAST_SIGNING_KEY_NOTE:-$HOME/Obsidian/AI-Second-Brain/01-Projects/Claude-Projects/rokast release signing key.md}"
+if [ -z "$key" ] && [ -f "$note" ]; then
+    key="$(awk '/-----BEGIN OPENSSH PRIVATE KEY-----/{on=1} on{print} /-----END OPENSSH PRIVATE KEY-----/{exit}' "$note")"
+fi
+[ -n "$key" ] || die "no release key (ROKAST_SIGNING_KEY, ROKAST_SIGNING_KEY_FILE or the vault note)"
+
+out="$root/dist/$v"
+rm -rf "$out"; mkdir -p "$out"
+name="rokast-$v"
+
+# release.yml build/test/.deb/.rpm/Package steps, in ubuntu:22.04 (GTK 4.6, glibc 2.35: the prebuilt app runs on most
+# current distros), from a clean clone of the tag, as actions/checkout would give
+say "building v$v in ubuntu:22.04 (first run downloads Rust and the build deps)"
+docker run --rm -e "V=$v" -e "OWNER=$(id -u):$(id -g)" -v "$root:/src:ro" -v "$out:/out" ubuntu:22.04 bash -euo pipefail -c '
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update -qq
+    apt-get install -y -qq --no-install-recommends ca-certificates curl git build-essential pkg-config \
+        libgtk-4-dev libnl-3-dev libnl-genl-3-dev libssl-dev rpm dpkg-dev xz-utils >/tmp/apt.log 2>&1 \
+        || { tail -20 /tmp/apt.log; exit 1; }
+    curl -fsSL https://sh.rustup.rs | sh -s -- -y -q --profile minimal >/dev/null
+    . "$HOME/.cargo/env"
+    git config --global --add safe.directory "*"
+    git clone -q --branch "v$V" /src /w && cd /w
+    (cd ui && cargo build -q --release --locked && cargo test -q --release --locked)
+    cargo build -q --release --locked -p rokast
+    cargo test -q --release --locked --workspace
+    packaging/deb/build-deb /out
+    packaging/rpm/build-rpm /out
+    name="rokast-$V"
+    mkdir -p /dist
+    git archive --prefix="$name/" HEAD | tar -x -C /dist
+    install -Dm755 ui/target/release/rokast-ui "/dist/$name/ui/target/release/rokast-ui"
+    install -Dm755 target/release/rokast "/dist/$name/target/release/rokast"
+    tar -C /dist -czf "/out/$name-x86_64-linux.tar.gz" "$name"
+    cp ui/target/release/rokast-ui /out/rokast-ui-x86_64-linux
+    awk -v h="## $V" "\$0==h{on=1;next} on&&/^## /{exit} on" CHANGELOG.md > /out/notes.md
+    chown -R "$OWNER" /out
+'
+deb="rokast_${v}_amd64.deb"; rpm="rokast-$v-1.x86_64.rpm"
+for f in "$name-x86_64-linux.tar.gz" rokast-ui-x86_64-linux "$deb" "$rpm" notes.md; do
+    [ -s "$out/$f" ] || die "build made no $f"
+done
+
+# release.yml ".deb/.rpm installed in a clean container" (the tests start their own containers)
+say "install tests: .deb in ubuntu:22.04, .rpm in fedora:43"
+bash tests/test_pkg_deb.sh "$out/$deb"
+bash tests/test_pkg_rpm.sh "$out/$rpm"
+
+# release.yml "Package" (sums) and "Sign SHA256SUMS"
+(cd "$out" && sha256sum "$name-x86_64-linux.tar.gz" rokast-ui-x86_64-linux "$deb" "$rpm" > SHA256SUMS)
+(cd "$out" && ROKAST_SIGNING_KEY="$key" "$root/scripts/sign-release" SHA256SUMS)
+
+# playbooks/release.md "Verify", on the files about to be uploaded
+say "verifying"
+(cd "$out" && ssh-keygen -Y verify -f "$root/config/release-signers" -I rokast-release -n rokast-release \
+    -s SHA256SUMS.sig < SHA256SUMS | grep -q 'Good "rokast-release" signature') || die "signature does not verify"
+(cd "$out" && sha256sum -c --quiet SHA256SUMS) || die "SHA256SUMS does not match"
+x="$(mktemp -d)"; trap 'rm -rf "$x"' EXIT
+tar -C "$x" -xzf "$out/$name-x86_64-linux.tar.gz"
+[ "$("$x/$name/scripts/rokast" version)" = "$v" ] || die "the tarball's rokast does not say $v"
+! ldd "$x/$name/ui/target/release/rokast-ui" | grep 'not found' || die "the prebuilt app misses libraries here"
+say "ok: built, install-tested, signed and verified in $out"
+
+if [ "${ROKAST_RELEASE_NO_PUBLISH:-0}" = 1 ]; then
+    say "ROKAST_RELEASE_NO_PUBLISH=1: not published"
+    exit 0
+fi
+# release.yml "Publish"; a pre-release is marked so and never becomes "latest"
+flags=(); [ "$pre" = 1 ] && flags=(--prerelease --latest=false)
+(cd "$out" && gh release create "v$v" --verify-tag "${flags[@]}" --title "rokast $v" --notes-file notes.md \
+    "$name-x86_64-linux.tar.gz" rokast-ui-x86_64-linux "$deb" "$rpm" SHA256SUMS SHA256SUMS.sig)
+want="$(printf '%s\n' "$name-x86_64-linux.tar.gz" rokast-ui-x86_64-linux "$deb" "$rpm" SHA256SUMS SHA256SUMS.sig | sort)"
+have="$(gh release view "v$v" --json assets -q '.assets[].name' | sort)"
+[ "$have" = "$want" ] || die "published assets differ: $have"
+[ "$(gh release view "v$v" --json isPrerelease -q .isPrerelease)" = "$([ "$pre" = 1 ] && echo true || echo false)" ] \
+    || die "pre-release flag is wrong on v$v"
+say "published v$v$([ "$pre" = 1 ] && echo ' (pre-release)'): $(gh release view "v$v" --json url -q .url)"

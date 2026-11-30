@@ -169,6 +169,7 @@ Your last choices, the window size and whether Details is open are remembered in
 ```bash
 scripts/rokast list                  # Rokus on your LAN (name, IP, model); --json for scripts
 scripts/rokast start "Living Room"   # or just `scripts/rokast start` with TARGET set in config
+scripts/rokast start --mac 4c:50:dd:21:8b:c4   # a TV that is not on your network, by its Wi-Fi MAC (see TV_MAC)
 # Ctrl+C to stop
 scripts/rokast selftest              # capture + encode 5 s to a file and check it (no TV needed); --seconds N, --out FILE
 scripts/rokast doctor --report       # all checks + system info + selftest, for a hardware report
@@ -185,7 +186,8 @@ The choice is remembered (portal restore token in `~/.config/rokast/portal-token
 don't ask again on desktops that support it.
 
 The laptop must be on the same LAN as the TV **once per run** so the tool can verify which TV is
-yours (see Safety). The mirror itself runs over Wi-Fi Direct.
+yours (see Safety). The mirror itself runs over Wi-Fi Direct. If the TV is not on your network (another network, or
+none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > Network > About.
 
 ### Configuration (`~/.config/rokast/rokast.conf`)
 
@@ -195,6 +197,7 @@ Environment variables with the same names override the file.
 | Key | Default | Meaning |
 |---|---|---|
 | `TARGET` | | TV name exactly as `rokast list` prints it |
+| `TV_MAC` | | The TV's Wi-Fi MAC address (Settings > Network > About, "Wireless MAC address"), for a TV that is not on your network; `rokast start --mac MAC` sets it for one run. With it set, rokast finds the TV over Wi-Fi Direct by that address and does not need the TV on your network. Added in 0.9.0-beta.1 |
 | `NAME` | this computer's name | Name the TV shows for this computer (max 32 bytes) |
 | `RES` | `1080p30,720p60,720p30` | Preference order; the best mode the TV supports is used |
 | `BITRATE` | `8M` | Video bitrate |
@@ -297,6 +300,8 @@ release by hand once (step 2 above); those versions don't have `rokast update` y
 - **Only your own TV can be selected.** A Wi-Fi Direct peer is only connectable if a Roku on your
   own LAN (answering Roku ECP on port 8060) reports the same name *and* a Wi-Fi MAC matching the
   peer's P2P address. Neighbours' TVs that are merely in radio range are never used.
+  With `TV_MAC` (or `--mac`) you vouch for the TV yourself: rokast uses only the TV with that address, without the
+  network check. Copy it from the TV's own screen.
 - The RTSP listener is bound to the Wi-Fi Direct interface only (`SO_BINDTODEVICE`), never the LAN.
 - DHCP on the TV link installs no default route and no DNS servers.
 - Everything is removed on exit: the patched supplicant, the P2P interface and the DHCP client.
@@ -345,8 +350,8 @@ bash tests/test_pkg_deb.sh <deb>; bash tests/test_pkg_rpm.sh <rpm>   # packages 
 bash tests/live_join_soak.sh 10 15         # 10 cold-start joins with the real TV idle 15 min between (not in CI)
 ```
 
-Releases: add a `## X.Y.Z` section to `CHANGELOG.md`, then `scripts/release X.Y.Z`; GitHub Actions builds and publishes
-the release (see `playbooks/release.md`).
+Releases: add a `## X.Y.Z` section to `CHANGELOG.md`, then `scripts/release X.Y.Z` and `scripts/release-local X.Y.Z`,
+which builds, tests, signs and publishes the release on this computer (GitHub Actions is off; see `playbooks/release.md`).
 
 Layout: `src/rokast-core/` (the library: p2p, link, wfd, rtsp, capture, wayland, audio, fit, extend, edid, paths, selftest, update),
 `src/rokast/` (the `rokast` command), `ui/` (Rust GTK 4 desktop app),

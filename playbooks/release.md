@@ -2,24 +2,37 @@
 
 Goal: a GitHub Release `vX.Y.Z` with `rokast-X.Y.Z-x86_64-linux.tar.gz` (source + prebuilt desktop app),
 `rokast-ui-x86_64-linux`, `rokast_X.Y.Z_amd64.deb`, `rokast-X.Y.Z-1.x86_64.rpm`, `SHA256SUMS` and `SHA256SUMS.sig`;
-then the AUR packages updated.
+then the AUR packages updated. Everything runs on this computer: GitHub Actions is off (2026-11-30, the owner's
+rule "do not run any on github"; the workflows are manual-only and disabled with `gh workflow disable`). Never
+re-enable or dispatch them.
+
+Pre-release (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`): same steps; it is published as a GitHub pre-release, which
+`rokast update` and the update notice skip (they read `/releases/latest`), so only people who download it get it.
+The .deb/.rpm carry `X.Y.Z~beta.N` inside (sorts before X.Y.Z), file names keep `X.Y.Z-beta.N`. **No AUR update for a
+pre-release.** Develop it on a branch; merge to main only when it is ready to release (scripts/release needs main).
 
 ## Steps
 
-1. Pick the version (semver: fix = patch, feature = minor). Add a `## X.Y.Z` section at the top of `CHANGELOG.md`
+1. Pick the version (semver: fix = patch, feature = minor; a test build is `X.Y.Z-beta.N`). Add a `## X.Y.Z` section at the top of `CHANGELOG.md`
    (user-facing changes, short bullets; rename `## Unreleased` and drop its reminder line if there is one). Commit and push it to main.
 2. `scripts/release X.Y.Z`. It refuses unless on main, clean, in sync with origin, tag new, CHANGELOG section present;
    runs the Rust tests (workspace + desktop app); writes `VERSION` and `ui/Cargo.toml`; commits "Release vX.Y.Z" if anything changed; tags; pushes.
-3. The tag push runs `.github/workflows/release.yml` (Ubuntu 22.04): re-checks tag == VERSION == Cargo.toml and the
-   CHANGELOG section, tests, builds the UI, builds the .deb and install-tests it in a clean ubuntu:22.04 container
-   (`tests/test_pkg_deb.sh`), the same for the .rpm in fedora:43, packages, signs `SHA256SUMS` with the release key
-   (repo secret `ROKAST_SIGNING_KEY`, `scripts/sign-release`), publishes with that CHANGELOG section as notes.
-   The key and how to rotate it: vault note "rokast release signing key"; the public keys are `config/release-signers`.
-4. AUR (below), once the release is verified.
+3. `sudo systemctl start docker` if it is not running, then `scripts/release-local X.Y.Z`. It does what
+   `.github/workflows/release.yml` did, here: re-checks tag == VERSION == Cargo.toml and the CHANGELOG section (and that
+   the tag is on GitHub), clones the tag into an ubuntu:22.04 container, tests, builds the UI, the CLI, the .deb and
+   the .rpm, packages the tarball; install-tests the .deb in a clean ubuntu:22.04 container (`tests/test_pkg_deb.sh`)
+   and the .rpm in fedora:43; signs `SHA256SUMS` with the release key (`scripts/sign-release`; the key is read from the
+   vault note "rokast release signing key", or `$ROKAST_SIGNING_KEY` / `$ROKAST_SIGNING_KEY_FILE`; never put it in the
+   repo); runs the signature, checksum, version and ldd checks of Verify on the files; publishes with that CHANGELOG
+   section as notes (`--prerelease` for a pre-release) and checks the asset list. Output stays in `dist/X.Y.Z/`.
+   `ROKAST_RELEASE_NO_PUBLISH=1` runs everything but the upload. The public keys are `config/release-signers`.
+4. AUR (below), once the release is verified. Not for a pre-release.
 
 ## Verify (all must pass)
 
-- `gh run list -w release -L1` -> `completed success`.
+- `scripts/release-local X.Y.Z` ends with `release-local: published vX.Y.Z` (it has already run the checks below on
+  the local files; repeat them on the downloaded ones).
+- `gh release view vX.Y.Z --json isPrerelease -q .isPrerelease` -> `true` only for a pre-release.
 - `gh release view vX.Y.Z --json assets -q '.assets[].name'` lists the tarball, `rokast-ui-x86_64-linux`, the `.deb`, the `.rpm`,
   `SHA256SUMS`, `SHA256SUMS.sig`.
 - Download into an empty scratch dir; `ssh-keygen -Y verify -f config/release-signers -I rokast-release -n rokast-release
@@ -51,7 +64,7 @@ The PKGBUILDs live in `packaging/aur/<pkg>/`; this repo is their source of truth
 5. Verify: `curl -s 'https://aur.archlinux.org/rpc/v5/info?arg[]=rokast' | python3 -I -m json.tool` shows Version X.Y.Z-1
    (the RPC lags new packages by minutes; `https://aur.archlinux.org/packages/rokast` shows "Package Details: rokast X.Y.Z-1" at once).
 
-## If the workflow fails
+## If scripts/release-local fails
 
 Fix on main, then move the tag: `git tag -d vX.Y.Z; git push origin :refs/tags/vX.Y.Z`, delete a half-made release with
 `gh release delete vX.Y.Z -y`, and run `scripts/release X.Y.Z` again (it skips the bump commit when nothing changed).

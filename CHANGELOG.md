@@ -2,8 +2,19 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.9.0-beta.1
 
+Pre-release for testing: `rokast update` and the update notice skip it; install it from the release page.
+
+- **Mirror a TV that is not on your network:** set `TV_MAC` to the TV's Wi-Fi MAC address (Settings > Network >
+  About, "Wireless MAC address"), or run `rokast start --mac 4c:50:dd:21:8b:c4`. rokast then finds the TV over
+  Wi-Fi Direct by that address, without asking it over the network first. `rokast list` and `rokast doctor` show it.
+- **Fix: TVs that hide their group address could not be joined** (e.g. with Qualcomm ath11k Wi-Fi, where the TV
+  showed as found but never "ready"). rokast now joins such a TV by its group name.
+- **Fix: "no such interface" on laptops with a long Wi-Fi interface name** (e.g. `wlp0s20f3`, which the system shortens
+  in `p2p-dev-wlp0s20`). rokast now finds the real interface.
+- When the TV is powered on but not seen over Wi-Fi Direct, the error says that restarting the TV usually helps.
+- Someone on a pre-release is offered the full release once it is out.
 - **Fix: some TVs were never found.** A TV whose Wi-Fi Direct name differs from its network name (e.g. a TV named
   `43" onn. Roku TV` that calls itself "onn Roku TV - SAL" when mirroring) failed with "not visible over Wi-Fi
   Direct". rokast now recognises the TV by its address alone.

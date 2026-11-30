@@ -9,13 +9,16 @@ set -euo pipefail
 root="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 out="$(mkdir -p "${1:?usage: packaging/rpm/build-rpm <outdir>}" && cd "$1" && pwd)"
 v="$(cat "$root/VERSION")"
+# the package's own version: a pre-release 0.9.0-beta.1 is 0.9.0~beta.1, which dpkg and rpm sort before 0.9.0
+# (with "-" dpkg reads "beta.1" as a revision after 0.9.0, and rpm refuses it); file names keep $v
+pv="${v/-/\~}"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 sup="${ROKAST_PREBUILT_SUPPLICANT:-$t/supplicant}"   # tests reuse one build (wpa_supplicant + patch.sha256)
 [ -n "${ROKAST_PREBUILT_SUPPLICANT:-}" ] || "$root/packaging/supplicant" "$sup"
 "$root/packaging/stage" "$t/tree" "$sup" >/dev/null
 cat > "$t/rokast.spec" <<EOF
 Name:           rokast
-Version:        $v
+Version:        $pv
 Release:        1
 Summary:        Mirror your Linux screen to a Roku TV over native Miracast
 License:        MIT
@@ -46,5 +49,5 @@ cp -a $t/tree/. %{buildroot}/
 %license /usr/share/licenses/rokast/LICENSE
 EOF
 rpmbuild -bb --quiet --define "_topdir $t/rpmbuild" --define "_dbpath $t/rpmdb" "$t/rokast.spec" >/dev/null
-cp "$t/rpmbuild/RPMS/x86_64/rokast-$v-1.x86_64.rpm" "$out/"
+cp "$t/rpmbuild/RPMS/x86_64/rokast-$pv-1.x86_64.rpm" "$out/rokast-$v-1.x86_64.rpm"
 echo "$out/rokast-$v-1.x86_64.rpm"

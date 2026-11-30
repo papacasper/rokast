@@ -8,7 +8,7 @@
 set -euo pipefail
 rpm="$(readlink -f "${1:?usage: tests/test_pkg_rpm.sh <rpm>}")"
 command -v docker >/dev/null || { echo "test_pkg_rpm: skipped (docker missing)"; exit 0; }
-v="$(basename "$rpm" | cut -d- -f2)"
+v="$(basename "$rpm" .x86_64.rpm)"; v="${v#rokast-}"; v="${v%-1}"   # rokast-0.9.0-beta.1-1.x86_64.rpm -> 0.9.0-beta.1
 image="${ROKAST_RPM_IMAGE:-fedora:43}"
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 docker run --rm -v "$rpm:/rokast.rpm:ro" "$image" bash -c '

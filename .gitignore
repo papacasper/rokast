@@ -9,3 +9,4 @@ src/lancast/
 /ui/target/
 config/rokast.conf.moved
 /target/
+dist/

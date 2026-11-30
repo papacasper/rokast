@@ -100,6 +100,15 @@ left click toggles the window; menu = status, Start/Stop, Show/Hide, Quit. With 
   System restart). If it IS listed, compare its `device_name` with the LAN name: up to 0.8.2 rokast also required
   them equal, and `43" onn. Roku TV` calls itself "onn Roku TV - SAL" over Wi-Fi Direct; now only the address counts.
   An `attempt-N.log` from before the attempt is replaced by a note (older versions kept the last session's log).
+- TV not on the laptop's LAN (2026-11-30, a user by email: `target 'TV.roku' matched 0 LAN Rokus`, doctor `FAIL Rokus
+  on LAN`): set `TV_MAC=<the TV's Wireless MAC, Settings > Network > About>` or `rokast start --mac MAC`
+  (0.9.0-beta.1+). The P2P address is that MAC with the first octet |= 0x02; a LAN Roku with the same address still
+  wins (its name and IP are shown). With `--mac` the flag beats a LAN name match; with TV_MAC in the conf a LAN name match wins.
+- Peer found but never ready, `p2p_peer` shows `interface_addr=00:00:00:00:00:00`, `oper_freq=0`, `oper_ssid` set
+  (2026-11-30, issue #2, Qualcomm ath11k QCNFA765, Roku 55R6DX): rokast now treats `oper_ssid` as ready and joins with
+  `wps_pbc any` plus a scan for that SSID (`group_bssid`/`peer_ready` in link.rs).
+- `no such interface` on a long Wi-Fi name (issue #3, `wlp0s20f3`): the control socket is cut to 15 chars,
+  `p2p-dev-wlp0s20`; `lan::wifi_of` maps it back to the one real interface that starts with the cut name.
 - Sound out of step with the picture by a fixed amount (2026-10-13, Living Room: picture first): TV-side latency, not
   capture (x11grab and pulse start within ~35 ms of each other). Fix with `AUDIO_DELAY=<ms>` (negative = sound earlier),
   which is `-itsoffset` on the pulse input; verified with a click at 1.0 s moving to 0.75 s at `-250`. If it grows
