@@ -166,11 +166,38 @@ impl Link for RealLink<'_> {
     }
 }
 
-fn steps(ctx: &Ctx, conf: &mut Conf, mode: &str, name: &str, dev: &mut Option<String>) -> Result<(), Fail> {
+/// `start [name] [--mac MAC]` -> (name, MAC given on the command line).
+pub fn parse_args(args: &[String]) -> Result<(String, Option<String>), String> {
+    let (mut name, mut mac) = (String::new(), None);
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--mac" => mac = Some(it.next().ok_or("--mac needs the TV's wireless MAC address")?.clone()),
+            _ if a.starts_with("--mac=") => mac = Some(a["--mac=".len()..].to_string()),
+            _ if name.is_empty() => name = a.clone(),
+            _ => return Err(format!("unexpected argument {a:?}")),
+        }
+    }
+    Ok((name, mac))
+}
+
+fn steps(
+    ctx: &Ctx,
+    conf: &mut Conf,
+    mode: &str,
+    (name, mac, mac_first): (&str, &str, bool),
+    dev: &mut Option<String>,
+) -> Result<(), Fail> {
     status("scanning", name);
-    let rokus = lan::lan_rokus(None, &ctx.env)?;
-    let target = rokast_core::p2p::pick(&rokus, name)?.clone();
-    say(&format!("target: {} ({}, p2p {})", target.name, target.ip, target.p2p_mac));
+    let rokus = if mac.trim().is_empty() {
+        lan::lan_rokus(None, &ctx.env)?
+    } else {
+        // the TV may not be on our LAN, nor this computer on any Wi-Fi network: the LAN is only a bonus here
+        lan::lan_rokus(None, &ctx.env).unwrap_or_default()
+    };
+    let target = rokast_core::p2p::resolve(&rokus, name, mac, mac_first)?;
+    let ip = if target.ip.is_empty() { "not on the LAN" } else { target.ip.as_str() };
+    say(&format!("target: {} ({ip}, p2p {})", target.name, target.p2p_mac));
     stop::check()?;
     let enc = capture::pick_encoder(&conf["ENCODER"])?; // probe before joining: the TV's RTSP window is short
     conf.insert("ENCODER".into(), enc.clone());
@@ -239,16 +266,23 @@ fn steps(ctx: &Ctx, conf: &mut Conf, mode: &str, name: &str, dev: &mut Option<St
 
 pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let mut conf = ctx.load_conf();
-    let name = args.get(1).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| conf["TARGET"].clone());
-    if name.is_empty() {
+    let (name, flag_mac) = parse_args(args).unwrap_or_else(|e| die(&format!("error: {e}")));
+    let name = if name.is_empty() { conf["TARGET"].clone() } else { name };
+    let mac_first = flag_mac.is_some();
+    let mac = flag_mac.unwrap_or_else(|| conf["TV_MAC"].clone());
+    if name.is_empty() && mac.trim().is_empty() {
         status("error", "no TV selected");
-        die(&format!("no target: `rokast start \"<name>\"` or set TARGET in {} (see `rokast list`)", conf["_file"]));
+        die(&format!(
+            "no target: `rokast start \"<name>\"`, `rokast start --mac <TV's wireless MAC>`, or set TARGET (or TV_MAC) \
+             in {} (see `rokast list`)",
+            conf["_file"]
+        ));
     }
     let mode = ctx.capture_mode(&conf);
     stop::install();
     let session = update::hold_session(&ctx.env); // `rokast update` refuses while this is held
     let mut dev = None;
-    let res = steps(ctx, &mut conf, mode, &name, &mut dev);
+    let res = steps(ctx, &mut conf, mode, (&name, &mac, mac_first), &mut dev);
     let failed = match res {
         Ok(()) => None,
         Err(Fail::Stop) => {
@@ -269,4 +303,24 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     status("stopped", "");
     exit(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn test_parse_args_name_and_mac() {
+        assert_eq!(parse_args(&a(&["start"])).unwrap(), (String::new(), None));
+        assert_eq!(parse_args(&a(&["start", "Den"])).unwrap(), ("Den".into(), None));
+        let both = ("TV".to_string(), Some("4c:50:dd:21:8b:c4".to_string()));
+        assert_eq!(parse_args(&a(&["start", "TV", "--mac", "4c:50:dd:21:8b:c4"])).unwrap(), both);
+        assert_eq!(parse_args(&a(&["start", "--mac=4c:50:dd:21:8b:c4", "TV"])).unwrap(), both);
+        assert!(parse_args(&a(&["start", "--mac"])).is_err());
+        assert!(parse_args(&a(&["start", "a", "b"])).is_err());
+    }
 }

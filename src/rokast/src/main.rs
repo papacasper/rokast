@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 use std::time::Duration;
 
-const USAGE: &str = "usage: rokast {list [--json]|start [name]|name|config|doctor [--report] [--fix]|audio [--json]|selftest [--seconds N] \
+const USAGE: &str = "usage: rokast {list [--json]|start [name] [--mac MAC]|name|config|doctor [--report] [--fix]|audio [--json]|selftest [--seconds N] \
                      [--out FILE]|monitors [--json]|ui [--tray]|version [--check [--json]]|update [--check] [--yes] \
                      [--rollback] [--auto]}";
 
@@ -75,12 +75,18 @@ fn default_name() -> String {
 }
 
 fn cmd_list(ctx: &Ctx, fmt: Option<&str>) {
-    let rokus = lan::lan_rokus(None, &ctx.env).unwrap_or_else(|e| die(&format!("error: {e}")));
+    let conf = ctx.load_conf();
+    let mac = conf["TV_MAC"].trim().to_string();
+    let lan = lan::lan_rokus(None, &ctx.env);
+    let lan =
+        if mac.is_empty() { lan.unwrap_or_else(|e| die(&format!("error: {e}"))) } else { lan.unwrap_or_default() };
+    let rokus = rokast_core::p2p::listed(lan, &mac, &conf["TARGET"]);
     if fmt == Some("--json") {
         return println!("{}", dumps(&json!(rokus)));
     }
     for r in rokus {
-        println!("{:<24} {:<15} {}  p2p={}", r.name, r.ip, r.model, r.p2p_mac);
+        let ip = if r.ip.is_empty() { "(TV_MAC)" } else { r.ip.as_str() };
+        println!("{:<24} {:<15} {}  p2p={}", r.name, ip, r.model, r.p2p_mac);
     }
 }
 

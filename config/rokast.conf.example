@@ -1,5 +1,6 @@
 # Copy to ~/.config/rokast/rokast.conf (`rokast config` prints the path in use).
 TARGET=                     # exact TV name from `scripts/rokast list`, e.g. 43" onn. Roku TV
+TV_MAC=                     # TV not on this network? its "Wireless MAC address" (TV: Settings > Network > About), e.g. 4c:50:dd:21:8b:c4
 RES=1080p30,720p60,720p30   # preference order; falls back to whatever the TV supports
 BITRATE=8M
 ENCODER=auto                # auto = first that works of h264_nvenc, h264_vaapi, libx264, libopenh264

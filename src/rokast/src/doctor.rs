@@ -134,10 +134,26 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         Ok(_) => c.chk("p2p-dev interface", true, ""),
         Err(e) => c.chk("p2p-dev interface", false, &e),
     }
+    let mac = conf["TV_MAC"].trim();
+    if !mac.is_empty() {
+        // a TV joined by its MAC needs no LAN: finding none there is not a failure
+        match rokast_core::p2p::by_mac(mac, &conf["TARGET"]) {
+            Ok(t) => c.chk(&format!("TV_MAC {} (Wi-Fi Direct {})", t.wifi_mac, t.p2p_mac), true, ""),
+            Err(e) => c.chk("TV_MAC", false, &e),
+        }
+    }
     let rokus = match lan::lan_rokus(None, env) {
-        Ok(r) => {
-            c.chk("Rokus on LAN", !r.is_empty(), "none answered ECP :8060");
+        Ok(r) if r.is_empty() && !mac.is_empty() => {
+            println!("info  Rokus on LAN: none (fine with TV_MAC)");
             r
+        }
+        Ok(r) => {
+            c.chk("Rokus on LAN", !r.is_empty(), "none answered ECP :8060 (TV not on this network? set TV_MAC)");
+            r
+        }
+        Err(e) if !mac.is_empty() => {
+            println!("info  Rokus on LAN: not searched ({e}; fine with TV_MAC)");
+            vec![]
         }
         Err(e) => {
             c.chk("Rokus on LAN", false, &e); // no Wi-Fi interface to find the LAN from
@@ -145,7 +161,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         }
     };
     let target = &conf["TARGET"];
-    if !target.is_empty() {
+    if !target.is_empty() && mac.is_empty() {
         let found = rokus.iter().any(|r| r.name.to_lowercase() == target.to_lowercase());
         c.chk(&format!("target {} on LAN", repr(target)), found, "");
     }

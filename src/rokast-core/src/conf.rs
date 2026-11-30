@@ -6,8 +6,9 @@ use std::collections::BTreeMap;
 
 pub type Conf = BTreeMap<String, String>;
 
-pub const DEFAULTS: [(&str, &str); 16] = [
+pub const DEFAULTS: [(&str, &str); 17] = [
     ("TARGET", ""),
+    ("TV_MAC", ""),
     ("BITRATE", "8M"),
     ("ENCODER", "auto"),
     ("AUDIO", "tv"),
