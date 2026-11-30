@@ -22,9 +22,44 @@ pub fn parse_version(v: &str) -> Vec<i64> {
     core.split('.').map(|x| x.parse::<i64>()).collect::<Result<Vec<_>, _>>().unwrap_or_default()
 }
 
+/// Is `latest` newer than `current`? Semver order: a pre-release (`0.9.0-beta.1`) comes before its release
+/// (`0.9.0`), so someone on a beta is offered the release; pre-releases compare by their dot-separated parts.
 pub fn is_newer(latest: &str, current: &str) -> bool {
     let (a, b) = (parse_version(latest), parse_version(current));
-    !a.is_empty() && !b.is_empty() && a > b
+    if a.is_empty() || b.is_empty() || a != b {
+        return !a.is_empty() && !b.is_empty() && a > b;
+    }
+    match (pre_release(latest), pre_release(current)) {
+        (None, Some(_)) => true,
+        (Some(x), Some(y)) => cmp_pre(x, y) == std::cmp::Ordering::Greater,
+        _ => false,
+    }
+}
+
+/// 'v0.9.0-beta.1' -> Some("beta.1").
+fn pre_release(v: &str) -> Option<&str> {
+    v.trim().split_once('-').map(|(_, p)| p).filter(|p| !p.is_empty())
+}
+
+fn cmp_pre(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    let (mut x, mut y) = (a.split('.'), b.split('.'));
+    loop {
+        let o = match (x.next(), y.next()) {
+            (None, None) => return Ordering::Equal,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(p), Some(q)) => match (p.parse::<u64>(), q.parse::<u64>()) {
+                (Ok(m), Ok(n)) => m.cmp(&n),
+                (Ok(_), Err(_)) => Ordering::Less, // numbers sort before words
+                (Err(_), Ok(_)) => Ordering::Greater,
+                (Err(_), Err(_)) => p.cmp(q),
+            },
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+    }
 }
 
 fn home(env: &Env) -> String {
@@ -306,5 +341,19 @@ mod tests {
         assert!(mirroring(&env));
         drop(held);
         assert!(!mirroring(&env)); // the lock dies with the file
+    }
+
+    #[test]
+    fn test_pre_releases_come_before_their_release() {
+        assert!(is_newer("0.9.0", "0.9.0-beta.1")); // a beta tester is offered the release
+        assert!(!is_newer("0.9.0-beta.1", "0.9.0"));
+        assert!(is_newer("0.9.0-beta.1", "0.8.2")); // a newer core still wins
+        assert!(is_newer("0.9.0-beta.2", "0.9.0-beta.1"));
+        assert!(is_newer("0.9.0-beta.10", "0.9.0-beta.9"));
+        assert!(is_newer("0.9.0-beta.1", "0.9.0-alpha.3"));
+        assert!(is_newer("0.9.0-rc.1", "0.9.0-beta.4"));
+        assert!(!is_newer("v0.9.0-beta.1", "0.9.0-beta.1"));
+        assert!(!is_newer("0.8.2", "0.9.0-beta.1"));
+        assert!(!is_newer("0.9.0", "0.9.0"));
     }
 }
