@@ -25,7 +25,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   `wpa_cli` prints `FAIL` and still exits 0, so a refused `p2p_peer` read as "no details yet" for 30 s
   (GitHub issue #2 follow-up). rokast now spots the refusal, looks the TV up the way `p2p_peers` lists it, and if
   that fails too says so, naming the `wpa_cli` command, interface and address.
-- **A join that finds no TV says why:** not listed at all (with the peers that were seen, by address and name),
+- **A join that finds no TV says why:** not listed at all (with the Roku devices that were seen, strongest signal first, by
+  address and name; other devices are only counted, since reports get pasted publicly),
   listed but its details refused, or found without a group to join. `rokast doctor --report` prints that reason on
   its own line before the saved summary.
 

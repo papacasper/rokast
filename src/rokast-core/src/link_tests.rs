@@ -330,7 +330,8 @@ impl Radio for ScriptRadio {
 
 const TV: &str = "aa:bb:cc:dd:ee:ff\ndevice_name=Living Room\ninterface_addr=00:00:00:00:00:00\n\
                   oper_ssid=DIRECT-roku-XGF-A0FA2A\nlisten_freq=2452\n";
-const OTHER: &str = "4e:11:22:33:44:55\ndevice_name=Neighbour TV\ninterface_addr=4e:11:22:33:44:56\n";
+const OTHER: &str =
+    "4e:11:22:33:44:55\ndevice_name=Neighbour TV\nmanufacturer=Roku\ninterface_addr=4e:11:22:33:44:56\n";
 
 fn find(r: &mut ScriptRadio, mac: &str) -> Result<Peer, String> {
     let mut t = target();
@@ -382,6 +383,44 @@ fn not_listed_names_the_peers_that_were_seen() {
     assert!(e.contains("peers seen: 4e:11:22:33:44:55 'Neighbour TV'"), "{e}");
     let mut empty = ScriptRadio::new("", &[], &[]);
     assert!(find(&mut empty, "aa:bb:cc:dd:ee:ff").unwrap_err().contains("peers seen: none"));
+}
+
+#[test]
+fn not_listed_names_only_roku_devices_strongest_first() {
+    let lg = "a6:ce:da:57:1a:c2\ndevice_name=[LG] webOS TV\nmanufacturer=LGE\nlevel=-40\n";
+    let stick = "60:92:d8:16:bc:60\ndevice_name=Roku Streaming S-38U\nmanufacturer=\nlevel=-81\n";
+    let near = "4e:50:dd:21:8b:c4\ndevice_name=onn Roku TV - SAL\nmanufacturer=Roku\nlevel=-48\n";
+    let peers = "a6:ce:da:57:1a:c2 60:92:d8:16:bc:60 4e:50:dd:21:8b:c4 02:00:00:00:00:09";
+    let mut r = ScriptRadio::new(
+        peers,
+        &[("a6:ce:da:57:1a:c2", Some(lg)), ("60:92:d8:16:bc:60", Some(stick)), ("4e:50:dd:21:8b:c4", Some(near))],
+        &[],
+    );
+    let e = find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap_err();
+    // blank manufacturer still counts by name; the LG and the peer with refused details are only counted
+    assert!(
+        e.contains(
+            "peers seen: 4e:50:dd:21:8b:c4 'onn Roku TV - SAL', 60:92:d8:16:bc:60 'Roku Streaming S-38U' \
+             (2 other devices not listed)"
+        ),
+        "{e}"
+    );
+    assert!(!e.contains("LG"), "{e}");
+}
+
+#[test]
+fn seen_rokus_caps_the_list_and_says_how_many_more() {
+    let peer = |i: i32| {
+        let a = format!("02:00:00:00:00:{i:02x}");
+        let info = format!("{a}\ndevice_name=Roku {i}\nmanufacturer=Roku\nlevel=-{}\n", 40 + i);
+        (a, Some(parse_peer(&info)))
+    };
+    let all: Vec<_> = (1..=10).map(peer).collect();
+    let s = seen_rokus(&all);
+    assert!(s.starts_with("02:00:00:00:00:01 'Roku 1', "), "{s}");
+    assert!(s.contains("'Roku 8' (+2 more Roku devices)") && !s.contains("'Roku 9'"), "{s}");
+    assert_eq!(seen_rokus(&[]), "none");
+    assert_eq!(seen_rokus(&[("02:00:00:00:00:01".into(), None)]), "no Roku devices (1 other devices not listed)");
 }
 
 #[test]

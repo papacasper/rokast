@@ -53,17 +53,50 @@ pub fn refused(out: &str) -> bool {
     t == "FAIL" || t.starts_with("FAIL-") || t == "UNKNOWN COMMAND"
 }
 
+/// Most Roku devices named in the "not visible" error; the strongest signal first, since the user's own TV is usually
+/// the nearest. Only Roku devices are named: the list is for spotting this TV under another address, and it ends up
+/// in reports people paste publicly, so neighbours' other devices are only counted.
+pub const SEEN_MAX: usize = 8;
+
+/// A Roku by maker, or by name (some Roku sticks leave the manufacturer blank).
+fn is_roku(p: &Peer) -> bool {
+    ["manufacturer", "device_name"].iter().any(|k| p.get(*k).is_some_and(|v| v.to_lowercase().contains("roku")))
+}
+
+/// `aa:bb:..:ff 'Name', ... (+N more Roku devices; M other devices not listed)` from the peers a scan saw, or `none`.
+pub fn seen_rokus(peers: &[(String, Option<Peer>)]) -> String {
+    let level = |p: &Peer| p.get("level").and_then(|l| l.trim().parse::<i32>().ok()).unwrap_or(i32::MIN);
+    let mut rokus: Vec<&(String, Option<Peer>)> =
+        peers.iter().filter(|(_, p)| p.as_ref().is_some_and(is_roku)).collect();
+    rokus.sort_by_key(|(_, p)| std::cmp::Reverse(p.as_ref().map_or(i32::MIN, level)));
+    let others = peers.len() - rokus.len();
+    let named: Vec<String> = rokus
+        .iter()
+        .take(SEEN_MAX)
+        .map(|(a, p)| match p.as_ref().and_then(|p| p.get("device_name")) {
+            Some(n) => format!("{a} {}", crate::pyfmt::repr(n)),
+            None => a.clone(),
+        })
+        .collect();
+    let mut notes = Vec::new();
+    if rokus.len() > SEEN_MAX {
+        notes.push(format!("+{} more Roku devices", rokus.len() - SEEN_MAX));
+    }
+    if others > 0 {
+        notes.push(format!("{others} other devices not listed"));
+    }
+    match (named.is_empty(), notes.is_empty()) {
+        (true, true) => "none".into(),
+        (true, false) => format!("no Roku devices ({})", notes.join("; ")),
+        (false, true) => named.join(", "),
+        (false, false) => format!("{} ({})", named.join(", "), notes.join("; ")),
+    }
+}
+
 /// Why the target never became joinable within `t` seconds, from what the scan saw last.
 /// Only the "not listed" case says "not visible over Wi-Fi Direct" (`stuck_wfd_hint` keys on it): in the other two
 /// the TV is advertising, so a TV restart is not the answer.
-pub fn not_found(
-    name: &str,
-    mac: &str,
-    t: u64,
-    refusal: Option<&str>,
-    unready: Option<&Peer>,
-    seen: &[String],
-) -> String {
+pub fn not_found(name: &str, mac: &str, t: u64, refusal: Option<&str>, unready: Option<&Peer>, seen: &str) -> String {
     if let Some(e) = refusal.filter(|_| unready.is_none()) {
         return format!(
             "{name} is listed as a Wi-Fi Direct peer, but wpa_supplicant refused its details for {t}s: {e} \
@@ -77,7 +110,6 @@ pub fn not_found(
              (interface_addr={addr}, no oper_ssid): is screen mirroring enabled on the TV?"
         );
     }
-    let seen = if seen.is_empty() { "none".to_string() } else { seen.join(", ") };
     format!(
         "{name} not visible over Wi-Fi Direct in {t}s (looked for {mac}; peers seen: {seen}; \
          if one of them is this TV under another address, set that address as TV_MAC)"
@@ -224,8 +256,10 @@ pub trait Radio {
         let res = match res {
             Ok(Some(info)) => Ok(info),
             Ok(None) => {
-                let names: Vec<String> = seen.iter().take(8).map(|p| self.peer_label(dev, p)).collect();
-                Err(not_found(&target.name, &mac, limit.as_secs(), refusal.as_deref(), unready.as_ref(), &names).into())
+                let info: Vec<(String, Option<Peer>)> =
+                    seen.iter().take(PEER_WALK).map(|p| (p.clone(), self.peer_details(dev, p))).collect();
+                let rokus = seen_rokus(&info);
+                Err(not_found(&target.name, &mac, limit.as_secs(), refusal.as_deref(), unready.as_ref(), &rokus).into())
             }
             Err(e) => Err(e),
         };
@@ -233,13 +267,10 @@ pub trait Radio {
         res
     }
 
-    /// `aa:bb:..:ff 'Name'` for a peer seen in a scan, for the "not visible" error.
-    fn peer_label(&mut self, dev: &str, addr: &str) -> String {
-        let out = self.wpa(dev, &["p2p_peer", addr], false).unwrap_or_default();
-        match parse_peer(&out).get("device_name").filter(|_| !refused(&out)) {
-            Some(n) => format!("{addr} {}", crate::pyfmt::repr(n)),
-            None => addr.to_string(),
-        }
+    /// A seen peer's details for the "not visible" error; None if the supplicant refuses them.
+    fn peer_details(&mut self, dev: &str, addr: &str) -> Option<Peer> {
+        let out = self.wpa(dev, &["p2p_peer", addr], false).ok()?;
+        (!refused(&out)).then(|| parse_peer(&out))
     }
 
     /// Our P2P-client iface and the patched supplicant on it.
