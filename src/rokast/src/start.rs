@@ -79,6 +79,7 @@ impl Link for RealLink<'_> {
         let mut ff: Option<Pipeline> = None;
         let (conf, geometry, env, cast) = (self.conf, self.geometry.clone(), &self.radio.env, self.cast);
         let (router, fitter, extender) = (&mut self.router, &mut self.fitter, &mut self.extender);
+        let tv = self.target.clone();
         let mut on_play = |n: &Negotiated, ip: &str, port: u16| -> Result<(), String> {
             // route only now: the laptop keeps its sound until the TV actually plays
             let source = if n.audio == "AAC" { router.route()? } else { None };
@@ -158,6 +159,13 @@ impl Link for RealLink<'_> {
             ff = Some(capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?);
             let a = if audio { n.audio.as_str() } else { "no audio" };
             status("streaming", &format!("{}x{}@{} {a}", n.width, n.height, sent.fps));
+            // it played: remember it, so it can be mirrored to again by name, off the LAN, without typing its MAC
+            let known = rokast_core::known::path_beside(&conf["_file"]);
+            match rokast_core::known::remember(&known, &tv) {
+                Ok(true) => say(&format!("remembered {} ({}) in {}", tv.name, tv.wifi_mac, known.display())),
+                Ok(false) => {}
+                Err(e) => say(&format!("could not remember the TV in {}: {e}", known.display())),
+            }
             Ok(())
         };
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
@@ -200,13 +208,15 @@ fn steps(
     dev: &mut Option<String>,
 ) -> Result<(), Fail> {
     status("scanning", name);
-    let rokus = if mac.trim().is_empty() {
+    let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
+    let remembered = rokast_core::known::find(&known, name).is_some();
+    let rokus = if mac.trim().is_empty() && !remembered {
         lan::lan_rokus(None, &ctx.env)?
     } else {
         // the TV may not be on our LAN, nor this computer on any Wi-Fi network: the LAN is only a bonus here
         lan::lan_rokus(None, &ctx.env).unwrap_or_default()
     };
-    let target = rokast_core::p2p::resolve(&rokus, name, mac, mac_first)?;
+    let target = rokast_core::p2p::resolve(&rokus, &known, name, mac, mac_first)?;
     let ip = if target.ip.is_empty() { "not on the LAN" } else { target.ip.as_str() };
     say(&format!("target: {} ({ip}, p2p {})", target.name, target.p2p_mac));
     stop::check()?;
@@ -310,15 +320,27 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     drop(session);
     if let Some(e) = failed {
-        die(&format!("error: {e}"));
+        die(&format!("error: {e}\n{}", support_hint()));
     }
     status("stopped", "");
     exit(0)
 }
 
+/// What to do when a start fails and the message alone does not explain it.
+fn support_hint() -> &'static str {
+    "still stuck? run `rokast doctor --report` and attach what it prints to a new issue (the \"Hardware report\" form): \
+     https://github.com/papacasper/rokast/issues/new/choose"
+}
+
 #[cfg(test)]
 mod tests {
-    use super::parse_args;
+    use super::{parse_args, support_hint};
+
+    #[test]
+    fn test_failure_hint_names_the_report_command_and_the_issue_form() {
+        assert!(support_hint().contains("rokast doctor --report"));
+        assert!(support_hint().contains("github.com/papacasper/rokast/issues"));
+    }
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

@@ -7,6 +7,7 @@ pub mod edid;
 pub mod extend;
 pub mod fit;
 pub mod joinlog;
+pub mod known;
 pub mod lan;
 pub mod link;
 pub mod p2p;

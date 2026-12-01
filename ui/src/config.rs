@@ -15,6 +15,9 @@ pub struct Prefs {
     pub sound: String,
     #[serde(default)]
     pub name: String,
+    /// The TV's Wi-Fi MAC as typed, for a TV that is not on this network (TV_MAC); empty: the TV is on the network.
+    #[serde(default)]
+    pub tv_mac: String,
     #[serde(default)]
     pub monitor: String,
     /// FIT=match ("Fill the TV")

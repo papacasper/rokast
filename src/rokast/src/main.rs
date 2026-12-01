@@ -77,15 +77,20 @@ fn default_name() -> String {
 fn cmd_list(ctx: &Ctx, fmt: Option<&str>) {
     let conf = ctx.load_conf();
     let mac = conf["TV_MAC"].trim().to_string();
+    let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
     let lan = lan::lan_rokus(None, &ctx.env);
-    let lan =
-        if mac.is_empty() { lan.unwrap_or_else(|e| die(&format!("error: {e}"))) } else { lan.unwrap_or_default() };
-    let rokus = rokast_core::p2p::listed(lan, &mac, &conf["TARGET"]);
+    // a TV given by MAC or remembered needs no LAN: finding none there is not an error
+    let lan = if mac.is_empty() && known.is_empty() {
+        lan.unwrap_or_else(|e| die(&format!("error: {e}")))
+    } else {
+        lan.unwrap_or_default()
+    };
+    let rokus = rokast_core::p2p::listed(lan, &known, &mac, &conf["TARGET"]);
     if fmt == Some("--json") {
         return println!("{}", dumps(&json!(rokus)));
     }
     for r in rokus {
-        let ip = if r.ip.is_empty() { "(TV_MAC)" } else { r.ip.as_str() };
+        let ip = if r.ip.is_empty() { "(not on LAN)" } else { r.ip.as_str() };
         println!("{:<24} {:<15} {}  p2p={}", r.name, ip, r.model, r.p2p_mac);
     }
 }

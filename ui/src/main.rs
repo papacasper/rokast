@@ -9,6 +9,7 @@ mod delay;
 mod monitors;
 mod fit;
 use fit::row;
+mod mac;
 mod sound;
 mod tray;
 mod update;
@@ -44,7 +45,16 @@ struct Tv {
     name: String,
     ip: String,
     model: String,
+    #[serde(default)]
+    wifi_mac: String,
 }
+
+/// Where people can chip in. A plain link: nothing in rokast is gated behind it.
+const KOFI: &str = "https://ko-fi.com/papacasper";
+
+/// Shown under a failure: what to send along when asking for help.
+const HELP: &str = "Still stuck? In a terminal run `rokast doctor --report` and attach what it prints to a new issue \
+                    at github.com/papacasper/rokast/issues.";
 
 enum Ev {
     Tvs(Result<Vec<Tv>, String>),
@@ -64,6 +74,7 @@ struct Ui {
     sound: sound::Picker,
     screen: fit::Screen,
     name: gtk::Entry,
+    mac: gtk::Entry,
     title: gtk::Label,
     detail: gtk::Label,
     spinner: gtk::Spinner,
@@ -79,6 +90,8 @@ struct State {
     stopping: bool,
     quit_after: bool,
     last_error: Option<String>,
+    /// The MAC the TV list was last searched with, to search again only when it changes.
+    scanned_mac: Option<String>,
 }
 
 fn build(app: &gtk::Application) {
@@ -137,6 +150,15 @@ fn build(app: &gtk::Application) {
     name.set_width_chars(18);
     name.set_tooltip_text(Some("What the TV calls this computer in its screen-mirroring prompt and device list"));
 
+    let mac = gtk::Entry::new();
+    mac.set_width_chars(18);
+    mac.set_max_length(17);
+    mac.set_placeholder_text(Some("only if the TV is not listed"));
+    mac.set_tooltip_text(Some(
+        "For a TV that is not on this network: its Wi-Fi MAC address, from the TV under Settings > Network > About, \
+         \"Wireless MAC address\" (like 4c:50:dd:21:8b:c4). rokast then finds it over Wi-Fi Direct.",
+    ));
+
     let prefs = load_prefs();
     let monitor = monitors::Picker::new(|l, w| row(l, w), prefs.monitor.clone());
     let sound = sound::Picker::new(sound::from_prefs(&prefs.sound, prefs.audio));
@@ -150,6 +172,7 @@ fn build(app: &gtk::Application) {
     form.set_margin_start(12);
     form.set_margin_end(12);
     form.append(&row("TV", &tv_drop));
+    form.append(&row("TV's Wi-Fi MAC", &mac));
     form.append(&monitor.row);
     form.append(&row("Name on TV", &name));
     form.append(&row("Quality", &res_drop));
@@ -176,6 +199,12 @@ fn build(app: &gtk::Application) {
     let expander = gtk::Expander::new(Some("Details"));
     expander.set_child(Some(&scroll));
     root.append(&expander);
+    // Free and unlocked: this is only a way to say thanks. Opens in the browser, never inside the app.
+    let kofi = gtk::LinkButton::with_label(KOFI, "Enjoying rokast? Buy me a coffee on Ko-fi");
+    kofi.add_css_class("dim-label");
+    kofi.set_halign(gtk::Align::Center);
+    kofi.set_tooltip_text(Some(KOFI));
+    root.append(&kofi);
     window.set_child(Some(&root));
 
     if prefs.width > 0 && prefs.height > 0 {
@@ -192,13 +221,14 @@ fn build(app: &gtk::Application) {
     res_drop.set_selected(prefs.res.min(RES.len() as u32 - 1));
     rate_drop.set_selected(prefs.bitrate.min(BITRATES.len() as u32 - 1));
     name.set_text(&prefs.name);
+    mac.set_text(&prefs.tv_mac);
 
     // Tray icon; None when the desktop has no StatusNotifier host (then closing the window quits, as before).
     let (tray, tray_rx) = tray::spawn();
     update::spawn(&root, &status, tray.clone());
 
     let ui = Rc::new(Ui {
-        window, tv_model, tv_drop, monitor, refresh, res_drop, rate_drop, sound, screen, name, title, detail, spinner, button, log, tray,
+        window, tv_model, tv_drop, monitor, refresh, res_drop, rate_drop, sound, screen, name, mac, title, detail, spinner, button, log, tray,
     });
     let st = Rc::new(RefCell::new(State::default()));
     let (tx, rx) = async_channel::unbounded::<Ev>();
@@ -233,6 +263,18 @@ fn build(app: &gtk::Application) {
     {
         let (ui, st, tx) = (ui.clone(), st.clone(), tx.clone());
         ui.refresh.clone().connect_clicked(move |_| scan(&ui, &st, &tx));
+    }
+    {
+        // red while it is not a MAC; a good one searches again (Enter, or leaving the box) so the TV shows in the list
+        let u = ui.clone();
+        ui.mac.connect_changed(move |_| mark_mac(&u));
+        let (u, s, t) = (ui.clone(), st.clone(), tx.clone());
+        ui.mac.connect_activate(move |_| scan_if_mac_changed(&u, &s, &t));
+        let (u, s, t) = (ui.clone(), st.clone(), tx.clone());
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_leave(move |_| scan_if_mac_changed(&u, &s, &t));
+        ui.mac.add_controller(focus);
+        mark_mac(&ui);
     }
     {
         let (ui2, st, tx) = (ui.clone(), st.clone(), tx.clone());
@@ -311,7 +353,7 @@ fn set_status(ui: &Ui, title: &str, detail: &str, busy: bool) {
 fn set_running(ui: &Ui, running: bool) {
     for w in [ui.tv_drop.upcast_ref::<gtk::Widget>(), ui.monitor.drop.upcast_ref(), ui.res_drop.upcast_ref(),
               ui.rate_drop.upcast_ref(),
-              ui.sound.drop.upcast_ref(), ui.name.upcast_ref(), ui.refresh.upcast_ref()] {
+              ui.sound.drop.upcast_ref(), ui.name.upcast_ref(), ui.mac.upcast_ref(), ui.refresh.upcast_ref()] {
         w.set_sensitive(!running);
     }
     ui.screen.set_sensitive(!running);
@@ -334,9 +376,15 @@ fn scan(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
     set_status(ui, "Searching", "Looking for Roku TVs on your network…", true);
     ui.refresh.set_sensitive(false);
     ui.button.set_sensitive(false);
+    let mac = typed_mac(ui);
+    st.borrow_mut().scanned_mac = Some(mac.clone().unwrap_or_default());
     let tx = tx.clone();
     std::thread::spawn(move || {
-        let res = rokast_cmd(&["list", "--json"]).stderr(Stdio::piped()).output().map_err(|e| e.to_string()).and_then(|o| {
+        let mut cmd = rokast_cmd(&["list", "--json"]);
+        if let Some(mac) = &mac {
+            cmd.env("TV_MAC", mac);
+        }
+        let res = cmd.stderr(Stdio::piped()).output().map_err(|e| e.to_string()).and_then(|o| {
             if o.status.success() {
                 serde_json::from_slice::<Vec<Tv>>(&o.stdout).map_err(|e| e.to_string())
             } else {
@@ -347,7 +395,45 @@ fn scan(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
     });
 }
 
+/// The MAC in the box when it is a good one; None when the box is empty or not a MAC.
+fn typed_mac(ui: &Ui) -> Option<String> {
+    match mac::read(&ui.mac.text()) {
+        mac::Typed::Mac(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// Red box and a hint while what is typed is not a MAC; Start waits for a fix.
+fn mark_mac(ui: &Ui) {
+    let bad = mac::read(&ui.mac.text()) == mac::Typed::Bad;
+    if bad {
+        ui.mac.add_css_class("error");
+        ui.mac.set_secondary_icon_name(Some("dialog-warning-symbolic"));
+        ui.mac.set_secondary_icon_tooltip_text(Some("Not a MAC address. It looks like 4c:50:dd:21:8b:c4: six pairs of 0-9 and a-f."));
+    } else {
+        ui.mac.remove_css_class("error");
+        ui.mac.set_secondary_icon_name(None);
+    }
+    if ui.button.label().is_some_and(|l| l == "Start mirroring") {
+        ui.button.set_sensitive(!bad && ui.tv_model.n_items() > 0);
+    }
+}
+
+fn scan_if_mac_changed(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
+    let mac = mac::read(&ui.mac.text());
+    if mac == mac::Typed::Bad || st.borrow().child.is_some() {
+        return;
+    }
+    let now = typed_mac(ui).unwrap_or_default();
+    if st.borrow().scanned_mac.as_deref() != Some(now.as_str()) {
+        scan(ui, st, tx);
+    }
+}
+
 fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
+    if mac::read(&ui.mac.text()) == mac::Typed::Bad {
+        return set_status(ui, "Check the MAC address", "The TV's Wi-Fi MAC should look like 4c:50:dd:21:8b:c4.", false);
+    }
     let Some(tv) = st.borrow().tvs.get(ui.tv_drop.selected() as usize).cloned() else { return };
     let mut prefs = Prefs {
         target: tv.name.clone(),
@@ -356,6 +442,7 @@ fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
         audio: ui.sound.selected() != "off",
         sound: ui.sound.selected(),
         name: ui.name.text().trim().to_string(),
+        tv_mac: ui.mac.text().trim().to_string(),
         monitor: ui.monitor.selected(),
         ..load_prefs()
     };
@@ -363,6 +450,9 @@ fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
     save_prefs(&prefs);
 
     let mut cmd = rokast_cmd(&["start", &tv.name]);
+    if let Some(mac) = typed_mac(ui) {
+        cmd.env("TV_MAC", mac);
+    }
     cmd.env("BITRATE", BITRATES[prefs.bitrate as usize]).env("AUDIO", &prefs.sound);
     fit::Screen::env(&prefs, &mut cmd);
     if let Some(res) = RES[prefs.res as usize].1 {
@@ -420,15 +510,30 @@ fn stop(ui: &Ui, st: &Rc<RefCell<State>>) {
 fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
     match ev {
         Ev::Tvs(Ok(tvs)) => {
-            let names: Vec<String> = tvs.iter().map(|t| format!("{}  ({}, {})", t.name, t.ip, t.model)).collect();
+            let names: Vec<String> = tvs
+                .iter()
+                .map(|t| match t.ip.as_str() {
+                    "" => format!("{}  (over Wi-Fi Direct, not on this network)", t.name),
+                    ip => format!("{}  ({ip}, {})", t.name, t.model),
+                })
+                .collect();
             ui.tv_model.splice(0, ui.tv_model.n_items(), &names.iter().map(String::as_str).collect::<Vec<_>>());
-            if let Some(i) = tvs.iter().position(|t| t.name == preferred) {
+            // the TV whose MAC was typed, else the one picked last time
+            let typed = typed_mac(ui);
+            let pick = tvs.iter().position(|t| typed.as_deref().is_some_and(|m| t.wifi_mac == m && t.ip.is_empty()));
+            if let Some(i) = pick.or_else(|| tvs.iter().position(|t| t.name == preferred)) {
                 ui.tv_drop.set_selected(i as u32);
             }
             ui.refresh.set_sensitive(true);
-            ui.button.set_sensitive(!tvs.is_empty());
+            ui.button.set_sensitive(!tvs.is_empty() && mac::read(&ui.mac.text()) != mac::Typed::Bad);
             if tvs.is_empty() {
-                set_status(ui, "No TVs found", "Is the Roku on and on the same network as this computer?", false);
+                set_status(
+                    ui,
+                    "No TVs found",
+                    "Is the Roku on and on the same network as this computer? If it is on another network, type its \
+                     Wi-Fi MAC address (TV Settings > Network > About) in the box above.",
+                    false,
+                );
             } else {
                 let n = tvs.len();
                 set_status(ui, "Ready", &format!("{n} TV{} found. Pick one and press Start.", if n == 1 { "" } else { "s" }), false);
@@ -477,8 +582,8 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
             set_running(ui, false);
             ui.button.set_sensitive(!st.borrow().tvs.is_empty());
             match err {
-                Some(e) if !stopping => set_status(ui, "Couldn't mirror", &e, false),
-                _ if code != 0 && !stopping => set_status(ui, "Couldn't mirror", "rokast exited unexpectedly; open Details for the log.", false),
+                Some(e) if !stopping => set_status(ui, "Couldn't mirror", &format!("{e}\n\n{HELP}"), false),
+                _ if code != 0 && !stopping => set_status(ui, "Couldn't mirror", &format!("rokast exited unexpectedly; open Details for the log.\n\n{HELP}"), false),
                 _ => set_status(ui, "Stopped", "Mirroring ended and the connection was cleaned up.", false),
             }
             if quit {

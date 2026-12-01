@@ -3,6 +3,7 @@
 //!
 //! Safety: a P2P peer is only connectable if a Roku on *our own LAN* (ECP :8060) reports the same name AND a wifi
 //! MAC matching the peer's P2P address (first octet | 0x02). Neighbours' TVs merely in radio range never qualify.
+use crate::known::{self, KnownTv};
 use crate::paths::hex;
 use crate::pyfmt::{repr, repr_list};
 use std::collections::BTreeMap;
@@ -62,8 +63,10 @@ pub fn pick<'a>(rokus: &'a [Roku], name: &str) -> Result<&'a Roku, String> {
 
 /// A MAC as typed (a Roku shows it under Settings > Network > About, "Wireless MAC address"): `:` or `-` between
 /// the bytes, any case -> `aa:bb:cc:dd:ee:ff`.
+/// Refuses what no device has: all zeros, and a group address (low bit of the first byte set).
 pub fn normalize_mac(mac: &str) -> Option<String> {
-    mac_bytes(&mac.trim().replace('-', ":")).map(|b| mac_str(&b))
+    let b = mac_bytes(&mac.trim().replace('-', ":"))?;
+    (b.iter().any(|x| *x != 0) && b[0] & 1 == 0).then(|| mac_str(&b))
 }
 
 /// A TV known only by its Wi-Fi MAC (TV_MAC= or `--mac`), for a TV that is not on our LAN. Typing the MAC is the
@@ -83,22 +86,35 @@ pub fn by_mac(mac: &str, name: &str) -> Result<Roku, String> {
 /// The TV to join. Without a MAC: the one LAN Roku called `name` (`pick`). With one: a LAN Roku called `name` still
 /// wins (the app may list LAN TVs next to the TV_MAC one), unless the MAC was asked for explicitly (`--mac`);
 /// otherwise the LAN Roku with that address if there is one (it has an IP for status checks), else the TV by MAC.
-pub fn resolve(rokus: &[Roku], name: &str, mac: &str, mac_first: bool) -> Result<Roku, String> {
+///
+/// A TV that mirrored before (`known`, see known.rs) is found by name when no LAN Roku has that name, so it works
+/// without being on the LAN and without its MAC typed again.
+pub fn resolve(rokus: &[Roku], known: &[KnownTv], name: &str, mac: &str, mac_first: bool) -> Result<Roku, String> {
+    let remembered = || {
+        let on_lan = rokus.iter().any(|r| r.name.to_lowercase() == name.trim().to_lowercase());
+        (!on_lan).then(|| known::find(known, name)).flatten()
+    };
     if mac.trim().is_empty() {
-        return pick(rokus, name).cloned();
+        return pick(rokus, name).cloned().or_else(|e| remembered().ok_or(e));
     }
     if !mac_first && !name.trim().is_empty() {
         if let Ok(r) = pick(rokus, name) {
             return Ok(r.clone());
+        }
+        if let Some(t) = remembered() {
+            return Ok(t);
         }
     }
     let t = by_mac(mac, name)?;
     Ok(rokus.iter().find(|r| r.p2p_mac == t.p2p_mac).cloned().unwrap_or(t))
 }
 
-/// `rokast list`: the LAN Rokus, plus the TV_MAC one (named TARGET) when no LAN Roku has that address.
-pub fn listed(mut rokus: Vec<Roku>, mac: &str, target: &str) -> Vec<Roku> {
-    if let Ok(t) = by_mac(mac, target) {
+/// `rokast list`: the LAN Rokus, plus the TV_MAC one (named TARGET) and the remembered ones, each when no LAN Roku
+/// has that address.
+pub fn listed(mut rokus: Vec<Roku>, known: &[KnownTv], mac: &str, target: &str) -> Vec<Roku> {
+    let extra =
+        by_mac(mac, target).ok().into_iter().chain(known.iter().filter_map(|k| by_mac(&k.wifi_mac, &k.name).ok()));
+    for t in extra {
         if !rokus.iter().any(|r| r.p2p_mac == t.p2p_mac) {
             rokus.push(t);
         }
@@ -231,24 +247,65 @@ mod tests {
     #[test]
     fn test_resolve_off_the_lan_by_mac() {
         // the email of 2026-11-30: the TV is not on the LAN at all
-        let t = resolve(&[], "TV.roku", "00:11:22:33:44:55", false).unwrap();
+        let t = resolve(&[], &[], "TV.roku", "00:11:22:33:44:55", false).unwrap();
         assert_eq!((t.name.as_str(), t.p2p_mac.as_str()), ("TV.roku", "02:11:22:33:44:55"));
-        assert_eq!(resolve(&[], "TV.roku", "", false).unwrap_err(), "target 'TV.roku' matched 0 LAN Rokus; have: []");
+        assert_eq!(
+            resolve(&[], &[], "TV.roku", "", false).unwrap_err(),
+            "target 'TV.roku' matched 0 LAN Rokus; have: []"
+        );
         // a LAN TV picked by name wins over TV_MAC, but not over --mac
-        assert_eq!(resolve(&lan(), "Den", "00:11:22:33:44:55", false).unwrap().name, "Den");
-        assert_eq!(resolve(&lan(), "Den", "00:11:22:33:44:55", true).unwrap().p2p_mac, "02:11:22:33:44:55");
+        assert_eq!(resolve(&lan(), &[], "Den", "00:11:22:33:44:55", false).unwrap().name, "Den");
+        assert_eq!(resolve(&lan(), &[], "Den", "00:11:22:33:44:55", true).unwrap().p2p_mac, "02:11:22:33:44:55");
         // a MAC that is on the LAN after all: that Roku, with its IP
-        let t = resolve(&lan(), "", "4c:50:dd:21:8b:c4", true).unwrap();
+        let t = resolve(&lan(), &[], "", "4c:50:dd:21:8b:c4", true).unwrap();
         assert_eq!((t.name.as_str(), t.ip.as_str()), ("Living Room", "192.0.2.9"));
-        assert!(resolve(&lan(), "Den", "nonsense", true).is_err());
+        assert!(resolve(&lan(), &[], "Den", "nonsense", true).is_err());
+    }
+
+    #[test]
+    fn test_remembered_tv_is_found_by_name_off_the_lan() {
+        let known = [KnownTv { name: "Bedroom".into(), wifi_mac: "10:59:32:aa:bb:cc".into() }];
+        let t = resolve(&[], &known, "bedroom", "", false).unwrap();
+        assert_eq!((t.ip.as_str(), t.p2p_mac.as_str()), ("", "12:59:32:aa:bb:cc"));
+        // on the LAN under that name: the LAN Roku, not the remembered address
+        let mut l = lan();
+        l[1].name = "Bedroom".into();
+        assert_eq!(resolve(&l, &known, "Bedroom", "", false).unwrap().ip, "192.0.2.9");
+        // with TV_MAC set, a remembered name still means that TV
+        let t = resolve(&[], &known, "Bedroom", "00:11:22:33:44:55", false).unwrap();
+        assert_eq!(t.p2p_mac, "12:59:32:aa:bb:cc");
+        // --mac asked for explicitly wins
+        assert_eq!(resolve(&[], &known, "Bedroom", "00:11:22:33:44:55", true).unwrap().p2p_mac, "02:11:22:33:44:55");
+        // unknown names still fail as before
+        assert!(resolve(&[], &known, "Den", "", false).is_err());
+    }
+
+    #[test]
+    fn test_listed_includes_remembered_tvs_not_on_the_lan() {
+        let known = [
+            KnownTv { name: "Bedroom".into(), wifi_mac: "10:59:32:aa:bb:cc".into() },
+            KnownTv { name: "Living Room".into(), wifi_mac: "4c:50:dd:21:8b:c4".into() }, // on the LAN: not twice
+        ];
+        let l = listed(lan(), &known, "", "");
+        assert_eq!(l.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(), ["Living Room", "Den", "Bedroom"]);
+    }
+
+    #[test]
+    fn test_macs_no_device_has_are_refused() {
+        assert_eq!(normalize_mac("4c:50:dd:21:8b:c4").as_deref(), Some("4c:50:dd:21:8b:c4"));
+        assert_eq!(normalize_mac("00:00:00:00:00:00"), None);
+        assert_eq!(normalize_mac("ff:ff:ff:ff:ff:ff"), None);
+        assert_eq!(normalize_mac("4d:50:dd:21:8b:c4"), None, "group address");
+        assert_eq!(normalize_mac("4c:50:dd:21:8b"), None);
+        assert_eq!(normalize_mac("4c:50:dd:21:8b:zz"), None);
     }
 
     #[test]
     fn test_listed_adds_the_tv_mac_tv_once() {
-        assert_eq!(listed(lan(), "", "").len(), 2);
-        assert_eq!(listed(lan(), "nonsense", "").len(), 2);
-        assert_eq!(listed(lan(), "4C:50:DD:21:8B:C4", "x").len(), 2); // already on the LAN
-        let l = listed(vec![], "00:11:22:33:44:55", "Bedroom");
+        assert_eq!(listed(lan(), &[], "", "").len(), 2);
+        assert_eq!(listed(lan(), &[], "nonsense", "").len(), 2);
+        assert_eq!(listed(lan(), &[], "4C:50:DD:21:8B:C4", "x").len(), 2); // already on the LAN
+        let l = listed(vec![], &[], "00:11:22:33:44:55", "Bedroom");
         assert_eq!((l.len(), l[0].name.as_str()), (1, "Bedroom"));
     }
 }

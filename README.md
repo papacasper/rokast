@@ -187,7 +187,12 @@ don't ask again on desktops that support it.
 
 The laptop must be on the same LAN as the TV **once per run** so the tool can verify which TV is
 yours (see Safety). The mirror itself runs over Wi-Fi Direct. If the TV is not on your network (another network, or
-none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > Network > About.
+none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > Network > About. In the app, type
+it in the **TV's Wi-Fi MAC** box (it turns red until it looks like `4c:50:dd:21:8b:c4`, and the TV then shows in the
+list). After a TV has mirrored once, rokast remembers it (`~/.config/rokast/known-tvs.json`), so later runs find it by
+name even when it is not on your network, with no MAC to type; `rokast list` shows it as "not on LAN".
+If a start fails, `rokast doctor --report` collects what is needed for a bug report or a
+[hardware report](https://github.com/papacasper/rokast/issues/new/choose).
 
 ### Configuration (`~/.config/rokast/rokast.conf`)
 
@@ -301,7 +306,8 @@ release by hand once (step 2 above); those versions don't have `rokast update` y
   own LAN (answering Roku ECP on port 8060) reports the same name *and* a Wi-Fi MAC matching the
   peer's P2P address. Neighbours' TVs that are merely in radio range are never used.
   With `TV_MAC` (or `--mac`) you vouch for the TV yourself: rokast uses only the TV with that address, without the
-  network check. Copy it from the TV's own screen.
+  network check. Copy it from the TV's own screen. A TV is remembered (`known-tvs.json`) only after it has played
+  rokast's stream, so a neighbour's TV never gets in by accident.
 - The RTSP listener is bound to the Wi-Fi Direct interface only (`SO_BINDTODEVICE`), never the LAN.
 - DHCP on the TV link installs no default route and no DNS servers.
 - Everything is removed on exit: the patched supplicant, the P2P interface and the DHCP client.

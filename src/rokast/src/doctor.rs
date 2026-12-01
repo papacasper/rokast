@@ -150,17 +150,21 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             Err(e) => c.chk("TV_MAC", false, &e),
         }
     }
+    let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
+    for k in &known {
+        println!("info  remembered TV: {} ({}), mirrors without being on the LAN", k.name, k.wifi_mac);
+    }
     let rokus = match lan::lan_rokus(None, env) {
-        Ok(r) if r.is_empty() && !mac.is_empty() => {
-            println!("info  Rokus on LAN: none (fine with TV_MAC)");
+        Ok(r) if r.is_empty() && !(mac.is_empty() && known.is_empty()) => {
+            println!("info  Rokus on LAN: none (fine with TV_MAC or a remembered TV)");
             r
         }
         Ok(r) => {
             c.chk("Rokus on LAN", !r.is_empty(), "none answered ECP :8060 (TV not on this network? set TV_MAC)");
             r
         }
-        Err(e) if !mac.is_empty() => {
-            println!("info  Rokus on LAN: not searched ({e}; fine with TV_MAC)");
+        Err(e) if !(mac.is_empty() && known.is_empty()) => {
+            println!("info  Rokus on LAN: not searched ({e}; fine with TV_MAC or a remembered TV)");
             vec![]
         }
         Err(e) => {
@@ -170,8 +174,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     };
     let target = &conf["TARGET"];
     if !target.is_empty() && mac.is_empty() {
-        let found = rokus.iter().any(|r| r.name.to_lowercase() == target.to_lowercase());
-        c.chk(&format!("target {} on LAN", repr(target)), found, "");
+        let same = |n: &str| n.to_lowercase() == target.to_lowercase();
+        if known.iter().any(|k| same(&k.name)) && !rokus.iter().any(|r| same(&r.name)) {
+            println!("info  target {} is a remembered TV, not on the LAN now (fine)", repr(target));
+        } else {
+            c.chk(&format!("target {} on LAN", repr(target)), rokus.iter().any(|r| same(&r.name)), "");
+        }
     }
     if report {
         let last = joinlog::latest(env);

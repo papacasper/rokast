@@ -4,6 +4,16 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **The app has a "TV's Wi-Fi MAC" box.** For a TV that is not on your network, type its Wireless MAC address
+  (Settings > Network > About). It is checked as you type (red until it looks like a MAC), the TV then appears in the
+  list, and the box is remembered. Until now this was only possible with `TV_MAC` or `--mac` on the command line.
+- **TVs that have mirrored are remembered** (`~/.config/rokast/known-tvs.json`): mirror to them by name later, also
+  when they are not on your network, with no MAC to type. `rokast list` and `rokast doctor` show them.
+- **MAC addresses are checked harder:** all zeros and group addresses (like `ff:ff:ff:ff:ff:ff`) are refused.
+- **A failed start says what to send.** The command line and the app point to `rokast doctor --report` and the
+  hardware-report issue form.
+- **A Ko-fi link in the app**, for anyone who wants to say thanks. Nothing is locked behind it.
+
 - **Smoother, less delayed picture on Wayland.** On a large or fast (e.g. 2560x1600, 120 Hz) screen the capture
   repeated and skipped frames: every full-size frame was converted in one thread, and frames were then picked by
   when that thread got to them. The desktop is now asked for no more than the TV's frame rate, conversion has its
