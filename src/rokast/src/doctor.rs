@@ -44,6 +44,14 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             gst.is_some_and(|o| o.ok()),
             "install gst-plugin-pipewire / gstreamer1.0-pipewire",
         );
+        if !capture::has_fps_mode() {
+            println!("note  ffmpeg is older than 5.1: capture uses -vsync, which works the same");
+        }
+        if !wayland::has_videoconvertscale() {
+            println!(
+                "note  GStreamer is older than 1.22: capture converts and scales in two steps (a little more CPU)"
+            );
+        }
         match wayland::ScreenCast::new().and_then(|s| s.prop("version")) {
             Ok(v) => c.chk(&format!("screen-sharing portal v{v}"), true, ""),
             Err(e) => c.chk("screen-sharing portal", false, &e),

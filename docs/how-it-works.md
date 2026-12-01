@@ -118,8 +118,11 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    that). It passes the PipeWire fd to GStreamer (`pipewiresrc ! queue ! videoconvertscale ! queue`),
    which writes raw I420 frames of exactly the negotiated size into ffmpeg's stdin, one per screen update (the
    compositor is asked for at most the negotiated rate). ffmpeg stamps them on arrival and makes the rate constant
-   (`-fps_mode cfr`). The encode and RTP side is unchanged. `keepalive-time` makes PipeWire repeat the last frame on a static
-   screen, so the TV keeps getting a steady stream.
+   (`-fps_mode cfr`). The encode and RTP side is unchanged. `keepalive-time` makes PipeWire repeat the last frame on a
+   static screen, so the TV keeps getting a steady stream. Older tools get the same chain with other spellings, asked
+   of the tools themselves at start (`capture::has_fps_mode`, `wayland::has_videoconvertscale`): ffmpeg before 5.1
+   has `-vsync cfr` for `-fps_mode cfr`, and GStreamer before 1.22 has `videoconvert ! videoscale` for
+   `videoconvertscale` (Ubuntu 22.04: ffmpeg 4.4, GStreamer 1.20). `rokast doctor` says when it falls back.
 7. **Picture options (X11).** All change the screen only once the TV plays, save what they changed in
    `$XDG_RUNTIME_DIR/rokast/` first (`fit.json`, `extend.json`) and undo it on stop, SIGTERM, the next start after a
    crash (before the screen is measured, or the capture area would be wrong) or `rokast doctor --fix`.

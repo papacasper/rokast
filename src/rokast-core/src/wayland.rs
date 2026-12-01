@@ -238,6 +238,12 @@ pub fn is_wayland(env: &Env) -> bool {
         || env.get("XDG_SESSION_TYPE").map(String::as_str) == Some("wayland")
 }
 
+/// Does this GStreamer have `videoconvertscale` (1.22+)? Unknown (gst-inspect won't run) counts as yes, so the
+/// start fails on GStreamer itself, with its own message.
+pub fn has_videoconvertscale() -> bool {
+    crate::proc::run(&["gst-inspect-1.0", "videoconvertscale"], &[], Duration::from_secs(30)).is_none_or(|o| o.ok())
+}
+
 /// PipeWire stream -> raw I420 frames of exactly width x height on stdout, at most `fps` of them a second: one per
 /// screen update, as it happens. ffmpeg stamps them on arrival and evens them out to `fps` (capture.rs), so nothing
 /// here retimes frames: a videorate here picked frames by arrival time in a thread that was also converting them,
@@ -249,9 +255,20 @@ pub fn is_wayland(env: &Env) -> bool {
 /// - the queues put capture, conversion and the pipe in a thread each; the first one drops the oldest frame rather
 ///   than fall behind when conversion is slow.
 ///
+/// - `convertscale`: one `videoconvertscale` element (GStreamer 1.22+); without it (Ubuntu 22.04 has 1.20) the same
+///   job is `videoconvert ! videoscale`, which does the same with one more copy of each frame.
+///
 /// `virt`: the stream is a virtual screen; asking for that size right at the source makes the compositor give the
 /// screen that size.
-pub fn gst_cmd(fd: i32, node: u32, width: u32, height: u32, fps: u32, virt: Option<(u32, u32)>) -> Vec<String> {
+pub fn gst_cmd(
+    fd: i32,
+    node: u32,
+    width: u32,
+    height: u32,
+    fps: u32,
+    virt: Option<(u32, u32)>,
+    convertscale: bool,
+) -> Vec<String> {
     let caps = format!("video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1");
     let size = virt.map(|(w, h)| format!(",width={w},height={h}")).unwrap_or_default();
     let queue = |leaky: bool| {
@@ -270,7 +287,11 @@ pub fn gst_cmd(fd: i32, node: u32, width: u32, height: u32, fps: u32, virt: Opti
         "!".into(), format!("video/x-raw{size},max-framerate={fps}/1;video/x-raw{size}"), "!".into(),
     ];
     v.extend(queue(true));
-    v.extend(["!", "videoconvertscale", "add-borders=true", "n-threads=4", "!"].map(String::from));
+    if convertscale {
+        v.extend(["!", "videoconvertscale", "add-borders=true", "n-threads=4", "!"].map(String::from));
+    } else {
+        v.extend(["!", "videoconvert", "n-threads=4", "!", "videoscale", "add-borders=true", "!"].map(String::from));
+    }
     v.extend([caps, "!".into()]);
     v.extend(queue(false));
     v.extend(["!", "fdsink", "fd=1", "sync=false"].map(String::from));
@@ -287,7 +308,7 @@ mod tests {
 
     #[test]
     fn test_gst_delivers_exact_negotiated_frames() {
-        let cmd = gst_cmd(7, 42, 1920, 1080, 30, None);
+        let cmd = gst_cmd(7, 42, 1920, 1080, 30, None, true);
         assert_eq!(cmd[..4], ["gst-launch-1.0", "-q", "pipewiresrc", "fd=7"]);
         assert!(cmd.iter().any(|a| a == "path=42"));
         let caps = "video/x-raw,format=I420,width=1920,height=1080,pixel-aspect-ratio=1/1";
@@ -301,8 +322,20 @@ mod tests {
     }
 
     #[test]
+    fn old_gstreamer_converts_and_scales_in_two_steps() {
+        let cmd = gst_cmd(7, 42, 1920, 1080, 30, None, false);
+        assert!(!cmd.iter().any(|a| a == "videoconvertscale"), "GStreamer before 1.22 has no such element");
+        let at = cmd.iter().position(|a| a == "videoconvert").expect("videoconvert");
+        assert_eq!(cmd[at + 3..at + 5], ["videoscale", "add-borders=true"]);
+        // the rest of the chain is the same as the new one
+        let new = gst_cmd(7, 42, 1920, 1080, 30, None, true);
+        assert_eq!(cmd.len(), new.len() + 2);
+        assert_eq!(cmd[cmd.len() - 3..], ["fdsink", "fd=1", "sync=false"]);
+    }
+
+    #[test]
     fn virtual_screen() {
-        let cmd = gst_cmd(7, 42, 1920, 1080, 60, Some((1920, 1080)));
+        let cmd = gst_cmd(7, 42, 1920, 1080, 60, Some((1920, 1080)), true);
         let at = cmd
             .iter()
             .position(|a| {

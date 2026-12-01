@@ -10,6 +10,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   own threads, and ffmpeg keeps the rate constant, repeating or dropping a frame only when it must.
 - **Sound and picture leave together.** ffmpeg read the sound 50 ms at a time and held the picture back for it;
   it now reads 10 ms at a time (the sound also arrives ~70 ms earlier than before: check **Sound timing**).
+- **Older ffmpeg and GStreamer still work on Wayland.** The new capture chain needs ffmpeg 5.1 and GStreamer 1.22;
+  with older ones (Ubuntu 22.04 has ffmpeg 4.4 and GStreamer 1.20) rokast uses the equivalent older options, and
+  `rokast doctor` says so. Tried on Ubuntu 22.04: a 30 fps source comes out at a steady 60 fps.
 
 ## 0.9.0-beta.1
 

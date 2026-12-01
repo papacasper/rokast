@@ -132,6 +132,26 @@ fn test_raw_stdin_input_for_wayland() {
 }
 
 #[test]
+fn test_old_ffmpeg_uses_vsync_not_fps_mode() {
+    let o = Opts { source: "raw".into(), old_ffmpeg: true, ..Opts::default() };
+    let cmd = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &o);
+    assert!(!cmd.iter().any(|a| a.starts_with("-fps_mode")), "ffmpeg before 5.1 rejects -fps_mode");
+    assert_eq!(at(&cmd, "-vsync"), "cfr");
+    assert_eq!(at(&cmd, "-r:v"), "60");
+}
+
+#[test]
+fn test_help_option_lookup() {
+    let help = "Global options (affect whole program instead of just one file:\n\
+                -vsync <int>        set video sync method globally\n\
+                -fps_mode[:<stream_spec>]  set framerate mode for matching video streams\n\
+                -fpsmax <float>     max fps\n";
+    assert!(help_has_option(help, "fps_mode"));
+    assert!(!help_has_option("-vsync <int>\n-fpsmax <float>\n", "fps_mode"));
+    assert!(!help_has_option("  -x  mentions -fps_mode in prose\n", "fps_mode"));
+}
+
+#[test]
 fn test_sound_in_small_fragments() {
     let o = Opts { monitor: Some("rokast.monitor".into()), ..Opts::default() };
     let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &o);

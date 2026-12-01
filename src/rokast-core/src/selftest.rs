@@ -182,13 +182,17 @@ pub fn run(
         monitor: monitor.clone(),
         audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"])?,
         source: if cast.is_some() { "raw" } else { "x11" }.into(),
+        old_ffmpeg: cast.is_some() && !capture::has_fps_mode(),
         out: Some(out.clone()),
         seconds: Some(seconds),
         geometry,
     };
     let cmd = capture::build_cmd(&n, None, None, &opts);
-    let feeder =
-        cast.as_ref().map(|c| (wayland::gst_cmd(c.raw_fd(), c.node, n.width, n.height, n.fps, c.virt), c.raw_fd()));
+    let feeder = cast.as_ref().map(|c| {
+        let gst =
+            wayland::gst_cmd(c.raw_fd(), c.node, n.width, n.height, n.fps, c.virt, wayland::has_videoconvertscale());
+        (gst, c.raw_fd())
+    });
     let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
     let mut pipe = capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
     let code = match proc::wait_for(pipe.ffmpeg(), Duration::from_secs(u64::from(seconds) + 30)) {

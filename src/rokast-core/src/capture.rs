@@ -191,6 +191,7 @@ pub struct Opts {
     pub monitor: Option<String>, // pulse source for the sound
     pub audio_delay_ms: i32,     // AUDIO_DELAY: negative plays the sound earlier
     pub source: String,          // "x11" | "raw" (I420 frames on stdin: the Wayland path)
+    pub old_ffmpeg: bool,        // ffmpeg before 5.1: no -fps_mode, use -vsync (see has_fps_mode)
     pub out: Option<String>,     // MPEG-TS file instead of RTP (selftest)
     pub seconds: Option<u32>,
     pub geometry: Option<Monitor>, // x11grab only that monitor
@@ -206,11 +207,24 @@ impl Default for Opts {
             monitor: None,
             audio_delay_ms: 0,
             source: "x11".into(),
+            old_ffmpeg: false,
             out: None,
             seconds: None,
             geometry: None,
         }
     }
+}
+
+/// Does this ffmpeg know `-fps_mode`? It came with ffmpeg 5.1; before that the option is `-vsync` (Ubuntu 22.04 has 4.4).
+/// Asked of ffmpeg itself rather than read off its version number, which distributions patch. Unknown (ffmpeg won't
+/// run) counts as yes: the start then fails on ffmpeg itself, with its own message.
+pub fn has_fps_mode() -> bool {
+    let help = proc::run(&["ffmpeg", "-hide_banner", "-h", "full"], &[], Duration::from_secs(20));
+    help.is_none_or(|o| help_has_option(&o.stdout, "fps_mode"))
+}
+
+fn help_has_option(help: &str, name: &str) -> bool {
+    help.lines().any(|l| l.trim_start().strip_prefix('-').is_some_and(|r| r.starts_with(name)))
 }
 
 /// FPS: "tv" (empty too: the negotiated rate) -> None, or "60" -> Some(60).
@@ -284,7 +298,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     if o.source == "raw" {
         // constant frame rate from arrival times: ffmpeg repeats or drops a frame only once the stream is more than
         // a frame off, so a steady 60 fps source passes through one to one and a static screen is filled in
-        add(&["-fps_mode:v", "cfr", "-r:v", &fps]);
+        add(&[if o.old_ffmpeg { "-vsync" } else { "-fps_mode:v" }, "cfr", "-r:v", &fps]);
     }
     let b = o.bitrate.as_str();
     match o.encoder.as_str() {

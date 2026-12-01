@@ -130,13 +130,24 @@ impl Link for RealLink<'_> {
                 monitor: source,
                 audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"]).unwrap_or(0),
                 source: if cast.is_some() { "raw" } else { "x11" }.into(),
+                old_ffmpeg: cast.is_some() && !capture::has_fps_mode(),
                 out: None,
                 seconds: None,
                 geometry,
             };
             let cmd = capture::build_cmd(&sent, Some(ip), Some(port), &opts);
             let feeder = cast.map(|c| {
-                (rokast_core::wayland::gst_cmd(c.raw_fd(), c.node, n.width, n.height, sent.fps, c.virt), c.raw_fd())
+                let convertscale = rokast_core::wayland::has_videoconvertscale();
+                let gst = rokast_core::wayland::gst_cmd(
+                    c.raw_fd(),
+                    c.node,
+                    n.width,
+                    n.height,
+                    sent.fps,
+                    c.virt,
+                    convertscale,
+                );
+                (gst, c.raw_fd())
             });
             if let Some((argv, _)) = &feeder {
                 say(&format!("gst: {}", argv.join(" ")));
