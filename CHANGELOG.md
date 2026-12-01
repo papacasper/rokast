@@ -2,7 +2,9 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.9.0-beta.2
+
+Pre-release for testing: `rokast update` and the update notice skip it; install it from the release page.
 
 - **The app has a "TV's Wi-Fi MAC" box.** For a TV that is not on your network, type its Wireless MAC address
   (Settings > Network > About). It is checked as you type (red until it looks like a MAC), the TV then appears in the
