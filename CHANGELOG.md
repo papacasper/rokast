@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## 0.9.0-beta.3
+
+Pre-release for testing: `rokast update` and the update notice skip it; install it from the release page.
+
+- **Fix: the tarball of a pre-release could not be installed.** `scripts/install` refused a version like
+  `0.9.0-beta.2` ("bad VERSION"). The .deb and .rpm were not affected. Everything else is as in beta.2.
+
 ## 0.9.0-beta.2
 
 Pre-release for testing: `rokast update` and the update notice skip it; install it from the release page.
