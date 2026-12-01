@@ -2,6 +2,15 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Smoother, less delayed picture on Wayland.** On a large or fast (e.g. 2560x1600, 120 Hz) screen the capture
+  repeated and skipped frames: every full-size frame was converted in one thread, and frames were then picked by
+  when that thread got to them. The desktop is now asked for no more than the TV's frame rate, conversion has its
+  own threads, and ffmpeg keeps the rate constant, repeating or dropping a frame only when it must.
+- **Sound and picture leave together.** ffmpeg read the sound 50 ms at a time and held the picture back for it;
+  it now reads 10 ms at a time (the sound also arrives ~70 ms earlier than before: check **Sound timing**).
+
 ## 0.9.0-beta.1
 
 Pre-release for testing: `rokast update` and the update notice skip it; install it from the release page.
