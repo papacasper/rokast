@@ -53,7 +53,7 @@ case "${1:-}" in
 esac
 
 v="$(cat "$src/VERSION")"
-[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "bad VERSION '$v'"
+[[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || die "bad VERSION '$v'"   # X.Y.Z or a pre-release
 dest="$base/versions/$v"
 
 # 1. Binaries: build a git checkout, use the prebuilt ones in a release tarball.
