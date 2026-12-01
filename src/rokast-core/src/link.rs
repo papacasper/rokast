@@ -20,6 +20,10 @@ pub type Peer = BTreeMap<String, String>;
 
 const SH: Duration = Duration::from_secs(30);
 const PEER_TIMEOUT: u64 = 30;
+/// At most this many peers walked when looking one up by `P2P_PEER FIRST/NEXT-` (a busy building has dozens).
+const PEER_WALK: usize = 64;
+/// While the target's details are refused, `p2p_find` is restarted at most this often.
+const REFIND: Duration = Duration::from_secs(5);
 /// Extra time for a join caught mid-way (2026-10-14: Living Room's WPS was ready only on the 2nd scan, ~15 s after
 /// the push, and the 4-way handshake finished 0.2 s after the old deadline, on every attempt).
 const JOIN_GRACE: Duration = Duration::from_secs(10);
@@ -41,6 +45,43 @@ pub fn peer_ready(info: &Peer) -> bool {
 /// The peer's group BSSID, if it reported one.
 pub fn group_bssid(info: &Peer) -> Option<&str> {
     info.get("interface_addr").map(String::as_str).filter(|a| !a.is_empty() && *a != "00:00:00:00:00:00")
+}
+
+/// A supplicant answer that is a refusal (FAIL, FAIL-<reason>, UNKNOWN COMMAND), not data.
+pub fn refused(out: &str) -> bool {
+    let t = out.trim();
+    t == "FAIL" || t.starts_with("FAIL-") || t == "UNKNOWN COMMAND"
+}
+
+/// Why the target never became joinable within `t` seconds, from what the scan saw last.
+/// Only the "not listed" case says "not visible over Wi-Fi Direct" (`stuck_wfd_hint` keys on it): in the other two
+/// the TV is advertising, so a TV restart is not the answer.
+pub fn not_found(
+    name: &str,
+    mac: &str,
+    t: u64,
+    refusal: Option<&str>,
+    unready: Option<&Peer>,
+    seen: &[String],
+) -> String {
+    if let Some(e) = refusal.filter(|_| unready.is_none()) {
+        return format!(
+            "{name} is listed as a Wi-Fi Direct peer, but wpa_supplicant refused its details for {t}s: {e} \
+             (run `rokast doctor --report` and add it to GitHub issue #2)"
+        );
+    }
+    if let Some(p) = unready {
+        let addr = p.get("interface_addr").map_or("none", String::as_str);
+        return format!(
+            "{name} found over Wi-Fi Direct ({mac}) but it named no group to join in {t}s \
+             (interface_addr={addr}, no oper_ssid): is screen mirroring enabled on the TV?"
+        );
+    }
+    let seen = if seen.is_empty() { "none".to_string() } else { seen.join(", ") };
+    format!(
+        "{name} not visible over Wi-Fi Direct in {t}s (looked for {mac}; peers seen: {seen}; \
+         if one of them is this TV under another address, set that address as TV_MAC)"
+    )
 }
 
 /// Our group iface: `p2p-<wifi>-mir`, cut to the 15-character netdev limit.
@@ -116,26 +157,89 @@ pub trait Radio {
         Ok(())
     }
 
+    /// How long `find_peer` scans for the target (tests shorten it).
+    fn peer_timeout(&self) -> Duration {
+        Duration::from_secs(PEER_TIMEOUT)
+    }
+
+    /// The supplicant's `p2p_peer` details for `mac`. wpa_cli prints the supplicant's answer and exits 0 even when
+    /// it is FAIL (wpa_cli.c `_wpa_ctrl_command`), so a refusal is caught from the text, not the exit code
+    /// (GitHub issue #2 follow-up: FAIL read as "no details" and the join timed out as "not visible").
+    /// When asking by address is refused, the peer is looked up the way `p2p_peers` lists it (`P2P_PEER FIRST`,
+    /// then `NEXT-<addr>`), which is the walk that just showed it. Err names the command, interface and answer.
+    fn peer_info(&mut self, dev: &str, mac: &str) -> Result<Peer, String> {
+        let out = self.wpa(dev, &["p2p_peer", mac], true)?;
+        if !refused(&out) {
+            return Ok(parse_peer(&out));
+        }
+        let mut cursor = "FIRST".to_string();
+        for _ in 0..PEER_WALK {
+            let next = self.wpa(dev, &["p2p_peer", &cursor], false).unwrap_or_default();
+            let addr = next.lines().next().unwrap_or_default().trim().to_lowercase();
+            if refused(&next) || addr.is_empty() {
+                break;
+            }
+            if addr == mac {
+                return Ok(parse_peer(&next));
+            }
+            cursor = format!("NEXT-{addr}");
+        }
+        Err(format!("wpa_cli -p {CTRL} -i {dev} p2p_peer {mac} -> {}", out.trim()))
+    }
+
     /// Wait until the allowlisted target is visible as a P2P peer with a group address; its peer info.
+    /// On timeout the error says which step never got there: not listed, listed but its details refused, or found
+    /// without a group.
     fn find_peer(&mut self, dev: &str, target: &Roku) -> Result<Peer, Fail> {
+        let mac = target.p2p_mac.trim().to_lowercase(); // p2p_peers prints lowercase
         self.wpa(dev, &["p2p_find"], true)?;
-        let t0 = Instant::now();
-        let mut look = || -> Result<Peer, Fail> {
-            while t0.elapsed() < Duration::from_secs(PEER_TIMEOUT) {
+        let (t0, limit) = (Instant::now(), self.peer_timeout());
+        let (mut refusal, mut unready, mut seen) = (None::<String>, None::<Peer>, Vec::<String>::new());
+        let mut refind = t0;
+        // Ok(None): timed out, explained below from what was seen
+        let mut look = || -> Result<Option<Peer>, Fail> {
+            loop {
                 let peers = self.wpa(dev, &["p2p_peers"], false)?.to_lowercase(); // empty list -> rc 255
-                if peers.split_whitespace().any(|p| p == target.p2p_mac) {
-                    let info = parse_peer(&self.wpa(dev, &["p2p_peer", &target.p2p_mac], true)?);
-                    if peer_ready(&info) {
-                        return Ok(info);
+                seen = peers.split_whitespace().filter(|p| !refused(p)).map(String::from).collect();
+                if seen.contains(&mac) {
+                    match self.peer_info(dev, &mac) {
+                        Ok(info) if peer_ready(&info) => return Ok(Some(info)),
+                        Ok(info) => unready = Some(info),
+                        Err(e) => {
+                            refusal = Some(e);
+                            if refind.elapsed() >= REFIND {
+                                let _ = self.wpa(dev, &["p2p_find"], false); // the entry may have aged out
+                                refind = Instant::now();
+                            }
+                        }
                     }
+                }
+                if t0.elapsed() >= limit {
+                    return Ok(None);
                 }
                 stop::sleep(Duration::from_secs(1))?;
             }
-            Err(format!("{} not visible over Wi-Fi Direct in {PEER_TIMEOUT}s", target.name).into())
         };
         let res = look();
+        let res = match res {
+            Ok(Some(info)) => Ok(info),
+            Ok(None) => {
+                let names: Vec<String> = seen.iter().take(8).map(|p| self.peer_label(dev, p)).collect();
+                Err(not_found(&target.name, &mac, limit.as_secs(), refusal.as_deref(), unready.as_ref(), &names).into())
+            }
+            Err(e) => Err(e),
+        };
         let _ = self.wpa(dev, &["p2p_stop_find"], false);
         res
+    }
+
+    /// `aa:bb:..:ff 'Name'` for a peer seen in a scan, for the "not visible" error.
+    fn peer_label(&mut self, dev: &str, addr: &str) -> String {
+        let out = self.wpa(dev, &["p2p_peer", addr], false).unwrap_or_default();
+        match parse_peer(&out).get("device_name").filter(|_| !refused(&out)) {
+            Some(n) => format!("{addr} {}", crate::pyfmt::repr(n)),
+            None => addr.to_string(),
+        }
     }
 
     /// Our P2P-client iface and the patched supplicant on it.
@@ -247,7 +351,8 @@ fn evidence(
     a.insert("own_status".into(), json!(parse_peer(&r.own(iface, &["status"], false).unwrap_or_default())));
     a.insert("dev_status".into(), json!(parse_peer(&r.wpa(dev, &["status"], false).unwrap_or_default())));
     let after = r.wpa(dev, &["p2p_peer", &target.p2p_mac], false).unwrap_or_default();
-    a.insert("peer_after".into(), json!(parse_peer(&after)));
+    // a refusal is kept as the text itself: {} would read as "answered, no fields"
+    a.insert("peer_after".into(), if refused(&after) { json!(after.trim()) } else { json!(parse_peer(&after)) });
     fresh(r.own_log(), since)
 }
 

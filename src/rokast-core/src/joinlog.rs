@@ -62,6 +62,12 @@ pub struct JoinLog {
     pub tv: Map<String, Value>,
 }
 
+/// The `result` of a saved summary.json ("error on attempt 1: ..."), for `doctor --report` to print first.
+pub fn headline(summary: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(summary).ok()?;
+    v.get("result").and_then(Value::as_str).filter(|r| !r.is_empty()).map(String::from)
+}
+
 impl JoinLog {
     pub fn new(target: &Map<String, Value>) -> Self {
         let t0 = Instant::now();
@@ -234,5 +240,12 @@ mod tests {
     fn utc_dates() {
         assert_eq!(utc(1_700_000_000), (2023, 11, 14, 22, 13, 20));
         assert_eq!(utc(951_782_400), (2000, 2, 29, 0, 0, 0));
+    }
+
+    #[test]
+    fn headline_is_the_result() {
+        assert_eq!(headline(r#"{"result": "error on attempt 1: x"}"#).as_deref(), Some("error on attempt 1: x"));
+        assert_eq!(headline("not json"), None);
+        assert_eq!(headline(r#"{"result": ""}"#), None);
     }
 }

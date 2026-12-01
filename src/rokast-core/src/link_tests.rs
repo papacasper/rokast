@@ -256,3 +256,213 @@ fn test_peer_ready_needs_a_group_address_or_ssid() {
     assert!(!peer_ready(&p(&[("interface_addr", zero)])));
     assert_eq!(group_bssid(&p(&[("interface_addr", zero)])), None);
 }
+
+// ---- find_peer against wpa_cli answers (GitHub issue #2 follow-up: p2p_peer answering FAIL) ----
+
+/// The real `find_peer`/`peer_info`, with NetworkManager's supplicant scripted: `peers` is what `p2p_peers` lists,
+/// `by_addr` answers `p2p_peer <addr>` (None: FAIL), `walk` is the peer table `P2P_PEER FIRST/NEXT-` walks.
+struct ScriptRadio {
+    env: Env,
+    peers: String,
+    by_addr: Vec<(String, Option<String>)>,
+    walk: Vec<String>,
+    wpa_error: Option<String>,
+    calls: Vec<String>,
+}
+
+impl ScriptRadio {
+    fn new(peers: &str, by_addr: &[(&str, Option<&str>)], walk: &[&str]) -> Self {
+        ScriptRadio {
+            env: Env::new(),
+            peers: peers.into(),
+            by_addr: by_addr.iter().map(|(a, t)| (a.to_string(), t.map(String::from))).collect(),
+            walk: walk.iter().map(|s| s.to_string()).collect(),
+            wpa_error: None,
+            calls: vec![],
+        }
+    }
+}
+
+impl Radio for ScriptRadio {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+    fn root(&self) -> PathBuf {
+        PathBuf::new()
+    }
+    fn sh(&mut self, _: &[&str], _: bool, _: Duration) -> Result<String, String> {
+        Ok(String::new())
+    }
+    fn peer_timeout(&self) -> Duration {
+        Duration::ZERO // one pass, no sleeping
+    }
+    fn group_iface(&mut self) -> Result<String, String> {
+        Ok("p2p-wlo1-mir".into())
+    }
+    fn tv_state(&mut self, _: &str) -> Map<String, Value> {
+        json!({"power_mode": "PowerOn"}).as_object().cloned().unwrap()
+    }
+    fn set_wfd(&mut self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn disconnect(&mut self, _: &str, _: Option<&str>) {}
+    fn wpa(&mut self, dev: &str, args: &[&str], _: bool) -> Result<String, String> {
+        assert_eq!(dev, "p2p-dev-wlo1");
+        self.calls.push(args.join(" "));
+        if let (Some(e), "p2p_peers") = (&self.wpa_error, args[0]) {
+            return Err(e.clone());
+        }
+        let fail = || "FAIL\n".to_string(); // what wpa_cli prints, with exit 0, for a refused command
+        Ok(match (args[0], args.get(1).copied()) {
+            ("p2p_peers", _) => self.peers.clone(),
+            ("p2p_peer", Some("FIRST")) => self.walk.first().cloned().unwrap_or_else(fail),
+            ("p2p_peer", Some(c)) if c.starts_with("NEXT-") => {
+                let i = self.walk.iter().position(|p| p.starts_with(&c[5..]));
+                i.and_then(|i| self.walk.get(i + 1)).cloned().unwrap_or_else(fail)
+            }
+            ("p2p_peer", Some(a)) => {
+                self.by_addr.iter().find(|(x, _)| x == a).and_then(|(_, t)| t.clone()).unwrap_or_else(fail)
+            }
+            _ => "OK".into(),
+        })
+    }
+}
+
+const TV: &str = "aa:bb:cc:dd:ee:ff\ndevice_name=Living Room\ninterface_addr=00:00:00:00:00:00\n\
+                  oper_ssid=DIRECT-roku-XGF-A0FA2A\nlisten_freq=2452\n";
+const OTHER: &str = "4e:11:22:33:44:55\ndevice_name=Neighbour TV\ninterface_addr=4e:11:22:33:44:56\n";
+
+fn find(r: &mut ScriptRadio, mac: &str) -> Result<Peer, String> {
+    let mut t = target();
+    t.p2p_mac = mac.into();
+    match r.find_peer("p2p-dev-wlo1", &t) {
+        Ok(p) => Ok(p),
+        Err(Fail::Err(e)) => Err(e),
+        Err(Fail::Stop) => panic!("not stopped"),
+    }
+}
+
+#[test]
+fn refused_answers() {
+    assert!(refused("FAIL\n") && refused("FAIL-BUSY") && refused("UNKNOWN COMMAND\n"));
+    assert!(!refused("aa:bb:cc:dd:ee:ff\ndevice_name=FAILSAFE") && !refused("OK") && !refused(""));
+}
+
+#[test]
+fn peer_refused_by_address_is_found_by_the_walk_p2p_peers_uses() {
+    let mut r = ScriptRadio::new("4e:11:22:33:44:55\naa:bb:cc:dd:ee:ff", &[("aa:bb:cc:dd:ee:ff", None)], &[OTHER, TV]);
+    let p = find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap();
+    assert_eq!(p["oper_ssid"], "DIRECT-roku-XGF-A0FA2A");
+    assert!(r.calls.contains(&"p2p_peer NEXT-4e:11:22:33:44:55".to_string()));
+}
+
+#[test]
+fn peer_details_refused_says_so_with_command_interface_and_mac() {
+    let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[], &[]);
+    let e = find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap_err();
+    assert!(e.contains("wpa_cli -p /run/wpa_supplicant -i p2p-dev-wlo1 p2p_peer aa:bb:cc:dd:ee:ff -> FAIL"), "{e}");
+    assert!(e.contains("refused its details"), "{e}");
+    // the TV is advertising: no "restart the TV" hint, which keys on "not visible over Wi-Fi Direct"
+    assert!(!e.contains("not visible over Wi-Fi Direct"), "{e}");
+    assert!(stuck_wfd_hint("Living Room", &e, &r.tv_state("")).is_none());
+}
+
+#[test]
+fn target_mac_in_any_case_matches_the_lowercase_peer_list() {
+    let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[("aa:bb:cc:dd:ee:ff", Some(TV))], &[]);
+    assert_eq!(find(&mut r, " AA:BB:CC:DD:EE:FF ").unwrap()["device_name"], "Living Room");
+    assert!(r.calls.contains(&"p2p_peer aa:bb:cc:dd:ee:ff".to_string()));
+}
+
+#[test]
+fn not_listed_names_the_peers_that_were_seen() {
+    let mut r = ScriptRadio::new("4e:11:22:33:44:55", &[("4e:11:22:33:44:55", Some(OTHER))], &[]);
+    let e = find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap_err();
+    assert!(e.starts_with("Living Room not visible over Wi-Fi Direct in 0s (looked for aa:bb:cc:dd:ee:ff"), "{e}");
+    assert!(e.contains("peers seen: 4e:11:22:33:44:55 'Neighbour TV'"), "{e}");
+    let mut empty = ScriptRadio::new("", &[], &[]);
+    assert!(find(&mut empty, "aa:bb:cc:dd:ee:ff").unwrap_err().contains("peers seen: none"));
+}
+
+#[test]
+fn listed_without_a_group_says_so() {
+    let bare = "aa:bb:cc:dd:ee:ff\ndevice_name=Living Room\ninterface_addr=00:00:00:00:00:00\n";
+    let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[("aa:bb:cc:dd:ee:ff", Some(bare))], &[]);
+    let e = find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap_err();
+    assert!(e.contains("named no group to join") && e.contains("interface_addr=00:00:00:00:00:00"), "{e}");
+}
+
+#[test]
+fn a_wpa_cli_that_fails_to_run_is_not_reported_as_a_timeout() {
+    let mut r = ScriptRadio::new("", &[], &[]);
+    r.wpa_error = Some("sudo wpa_cli -p /run/wpa_supplicant -i p2p-dev-wlo1 p2p_peers: did not start".into());
+    assert_eq!(find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap_err(), r.wpa_error.unwrap());
+}
+
+#[test]
+fn refused_details_reach_the_saved_summary() {
+    let t = tempfile::tempdir().unwrap();
+    let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[], &[]);
+    r.env.insert("XDG_CACHE_HOME".into(), t.path().to_string_lossy().into_owned());
+    let err = match connect(&mut r, "p2p-dev-wlo1", &target(), "Laptop", 2, Duration::from_secs(1), &|_| {}) {
+        Err(Fail::Err(e)) => e,
+        _ => panic!("should fail"),
+    };
+    assert!(err.contains("p2p_peer aa:bb:cc:dd:ee:ff -> FAIL"), "{err}");
+    let d = latest(&r.env).unwrap();
+    let s = summary_of(&d).unwrap();
+    assert!(s["result"].as_str().unwrap().contains("refused its details"));
+    assert_eq!(s["attempts"][0]["peer_after"], "FAIL"); // kept as the answer, not as {}
+    let text = std::fs::read_to_string(d.join("summary.json")).unwrap();
+    assert!(crate::joinlog::headline(&text).unwrap().contains("p2p_peer aa:bb:cc:dd:ee:ff -> FAIL"));
+}
+
+/// The real `Radio::wpa` -> `lan::sh_t` path against a stand-in wpa_cli that answers like the real one: it prints
+/// FAIL and exits 0. Before this fix `check: true` let that through and the join timed out as "not visible".
+struct MockCli {
+    env: Env,
+    cli: String,
+}
+
+impl Radio for MockCli {
+    fn env(&self) -> &Env {
+        &self.env
+    }
+    fn root(&self) -> PathBuf {
+        PathBuf::new()
+    }
+    fn sh(&mut self, argv: &[&str], check: bool, t: Duration) -> Result<String, String> {
+        assert_eq!(&argv[..2], ["sudo", "wpa_cli"]);
+        let mut a = vec![self.cli.as_str()];
+        a.extend(&argv[2..]);
+        lan::sh_t(&a, check, t, &self.env)
+    }
+    fn peer_timeout(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+#[test]
+fn mock_wpa_cli_fail_with_exit_0_is_caught() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let cli = t.path().join("wpa_cli");
+    // args: -p CTRL -i DEV CMD [ARG]
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\n[ \"$4\" = p2p-dev-wlo1 ] || { echo 'Failed to connect'; exit 255; }\n\
+         case \"$5 $6\" in\n  'p2p_peers '*) echo aa:bb:cc:dd:ee:ff ;;\n  *) echo FAIL ;;\nesac\nexit 0\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut r = MockCli { env: Env::new(), cli: cli.to_string_lossy().into_owned() };
+    // what the old code did: exit 0, so check=true hands back "FAIL", which parses to no fields
+    let raw = r.wpa("p2p-dev-wlo1", &["p2p_peer", "aa:bb:cc:dd:ee:ff"], true).unwrap();
+    assert_eq!((raw.as_str(), parse_peer(&raw).is_empty()), ("FAIL", true));
+    // now: a clear error naming the command, interface and MAC
+    let e = match r.find_peer("p2p-dev-wlo1", &target()) {
+        Err(Fail::Err(e)) => e,
+        other => panic!("{other:?}"),
+    };
+    assert!(e.contains("-i p2p-dev-wlo1 p2p_peer aa:bb:cc:dd:ee:ff -> FAIL"), "{e}");
+}

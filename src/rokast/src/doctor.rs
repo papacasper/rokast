@@ -213,7 +213,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         let last = joinlog::latest(env);
         println!("last join failure: {}", last.as_ref().map(|p| p.display().to_string()).unwrap_or("none kept".into()));
         if let Some(dir) = last {
-            println!("{}", std::fs::read_to_string(dir.join("summary.json")).unwrap_or_default());
+            let summary = std::fs::read_to_string(dir.join("summary.json")).unwrap_or_default();
+            // the reason first, on its own line: the JSON below is long and the reason is what a report needs
+            if let Some(why) = joinlog::headline(&summary) {
+                println!("last join error: {why}");
+            }
+            println!("{summary}");
         }
         let log = |m: &str| println!("{m}");
         match selftest::run(&conf, mode, 5, None, env, &log) {

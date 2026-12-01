@@ -21,6 +21,13 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   VAAPI cannot encode at all.
 - **`rokast doctor` warns when this computer and the TV's Wi-Fi Direct group are on different channels.** One card
   hops between them while streaming, which shows up as missed beacons and extra delay.
+- **Fix: a TV whose Wi-Fi Direct details wpa_supplicant refused timed out as "not visible over Wi-Fi Direct".**
+  `wpa_cli` prints `FAIL` and still exits 0, so a refused `p2p_peer` read as "no details yet" for 30 s
+  (GitHub issue #2 follow-up). rokast now spots the refusal, looks the TV up the way `p2p_peers` lists it, and if
+  that fails too says so, naming the `wpa_cli` command, interface and address.
+- **A join that finds no TV says why:** not listed at all (with the peers that were seen, by address and name),
+  listed but its details refused, or found without a group to join. `rokast doctor --report` prints that reason on
+  its own line before the saved summary.
 
 ## 0.9.0-beta.3
 
