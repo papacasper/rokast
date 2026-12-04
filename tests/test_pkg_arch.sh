@@ -57,8 +57,9 @@ check() { if eval "$2"; then echo "ok    $1"; else echo "FAIL  $1   [$2]"; fails
 check "package built ($(cd "$t/out" && ls))" '[ -n "$(ls "$t/out")" ]'
 check "makepkg ran check() (cargo tests)" 'grep -q "Starting check()" "$t/makepkg.log" && grep -q "test result: ok" "$t/makepkg.log"'
 # namcap false positives: tools run as subprocesses (it only sees linked libraries), the dynamic loader itself, and
-# bash (in base, so not listed; namcap warns whether or not it is).
-grep -E " (E|W): " "$t/namcap.log" | grep -vE "Dependency included, but may not be needed \('(ffmpeg|iw|dhcpcd|wpa_supplicant|sudo|openssh)'\)|Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'|Referenced library 'bash' is an uninstalled dependency" > "$t/namcap.real" || true
+# bash (in base, so not listed; namcap warns whether or not it is), and /etc/sudoers.d/rokast not being world
+# readable (sudo requires 0440).
+grep -E " (E|W): " "$t/namcap.log" | grep -vE "Dependency included, but may not be needed \('(ffmpeg|iw|dhcpcd|wpa_supplicant|sudo|openssh)'\)|Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'|Referenced library 'bash' is an uninstalled dependency|File \(etc/sudoers\.d/rokast\) does not have the world readable bit set" > "$t/namcap.real" || true
 check "namcap: no errors, no warnings beyond the known false positives" '[ ! -s "$t/namcap.real" ]'
 check "rokast on PATH is the packaged one" 'grep -qx "which=/usr/lib/rokast/scripts/rokast" "$t/run.log"'
 check "privileged helper, polkit policy and rokast group installed" 'grep -qx "helper=ok" "$t/run.log" && grep -qx "policy=ok" "$t/run.log" && grep -qx "group=ok" "$t/run.log"'
