@@ -13,9 +13,34 @@ Pre-release (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`): same steps; it is published a
 The .deb/.rpm carry `X.Y.Z~beta.N` inside (sorts before X.Y.Z), file names keep `X.Y.Z-beta.N`. **No AUR update for a
 pre-release.** Develop it on a branch; merge to main only when it is ready to release (scripts/release needs main).
 
+## Version stages
+
+Versions are semver, `X.Y.Z` with an optional `-alpha.N`, `-beta.N` or `-rc.N` (scripts/release and scripts/install
+accept nothing else). Never a 4-part version (`0.0.0.1`: Cargo refuses it) and never a lower `X.Y.Z` than one already
+published (0.8.2 is on the AUR, 0.9.0-beta.3 on GitHub: `0.0.x` would sort as older, so `rokast update`, pacman, apt
+and dnf would never offer it).
+
+| Stage | Example | Rule: use it when | Published as |
+|---|---|---|---|
+| alpha | `0.10.0-alpha.1` | new features merged, **not yet run on real hardware** (passes `tests/check.sh` and the package tests only) | GitHub pre-release |
+| beta | `0.10.0-beta.1` | feature-complete for this version, **worked on at least one real TV**, waiting on testers | GitHub pre-release |
+| rc | `0.10.0-rc.1` | no known bugs left, testers' reports in, final check before stable | GitHub pre-release |
+| stable | `0.10.0` | the rc had no new problems | GitHub release + AUR |
+
+- Order within one `X.Y.Z`: alpha < beta < rc < stable. A stage can only move forward: once `X.Y.Z-beta.1` is out,
+  the next alpha is in the next version (`0.9.0-beta.3` is out, so the next alpha is `0.10.0-alpha.1`).
+- Bump `N` for each new build of the same stage (`beta.3` -> `beta.4`). Start each stage at `.1`.
+- Pick `X.Y.Z` when the alpha starts: a version that adds features is a minor bump (`0.9.0` -> `0.10.0`); a version
+  that only fixes bugs is a patch bump (`0.9.0` -> `0.9.1`) and may skip alpha.
+- Check before step 1: the new version sorts above every published tag:
+  `printf '%s\n' "$(git tag -l 'v*' | sed 's/^v//')" NEW | sed 's/-/~/' | sort -V | tail -1` prints NEW with `-`
+  written as `~` (the `~` makes `sort -V` put pre-releases before their stable version).
+- Local test builds that are not released (installed from a branch with `scripts/install`) take the next free number
+  of the stage they are at, in `VERSION` on that branch only; do not tag or publish them.
+
 ## Steps
 
-1. Pick the version (semver: fix = patch, feature = minor; a test build is `X.Y.Z-beta.N`). Add a `## X.Y.Z` section at the top of `CHANGELOG.md`
+1. Pick the version by the rules in "Version stages" above. Add a `## X.Y.Z` section at the top of `CHANGELOG.md`
    (user-facing changes, short bullets; rename `## Unreleased` and drop its reminder line if there is one). Commit and push it to main.
 2. `scripts/release X.Y.Z`. It refuses unless on main, clean, in sync with origin, tag new, CHANGELOG section present;
    runs the Rust tests (workspace + desktop app); writes `VERSION` and `ui/Cargo.toml`; commits "Release vX.Y.Z" if anything changed; tags; pushes.
