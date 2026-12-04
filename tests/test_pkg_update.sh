@@ -17,7 +17,7 @@ case "$fmt" in
          inst="dnf install -y -q /pkg/$a" ;;
     *) echo "usage: tests/test_pkg_update.sh deb|rpm" >&2; exit 2 ;;
 esac
-for f in ui/target/release/rokast-ui target/release/rokast; do
+for f in ui/target/release/rokast-ui target/release/rokast target/release/rokast-helper; do
     [ -x "$repo/$f" ] || { echo "test_pkg_update: build $f first" >&2; exit 1; }
 done
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
@@ -32,6 +32,7 @@ for v in 0.9.0 0.9.1; do
     echo "$v" > "$d/VERSION"; cp "$t/signers" "$d/config/release-signers"
     install -Dm755 "$repo/ui/target/release/rokast-ui" "$d/ui/target/release/rokast-ui"
     install -Dm755 "$repo/target/release/rokast" "$d/target/release/rokast"
+    install -Dm755 "$repo/target/release/rokast-helper" "$d/target/release/rokast-helper"
     ROKAST_PREBUILT_SUPPLICANT="$t/sup" "$d/packaging/$fmt/build-$fmt" "$t/pkg" > /dev/null
 done
 mv "$t/pkg/$b" "$t/srv/"

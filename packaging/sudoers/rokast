@@ -1,0 +1,5 @@
+# Members of the rokast group may run only the privileged helper, with no password and no
+# arguments. The helper allow-lists its operations; this file is not a shell. Used when polkit
+# is not installed. Mode must stay 0440 or sudo ignores the file.
+Defaults!/usr/lib/rokast/rokast-helper !requiretty
+%rokast ALL=(root) NOPASSWD: /usr/lib/rokast/rokast-helper ""

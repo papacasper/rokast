@@ -17,6 +17,7 @@ conf="${XDG_CONFIG_HOME:-$HOME/.config}/rokast/rokast.conf"
 hostap="${XDG_CACHE_HOME:-$HOME/.cache}/rokast/hostap-src"   # build-supplicant's checkout
 ui_rel=ui/target/release/rokast-ui
 cli_rel=target/release/rokast
+helper_rel=target/release/rokast-helper
 say() { echo "install: $*"; }
 die() { echo "install: $*" >&2; exit 1; }
 
@@ -69,6 +70,7 @@ else
     fi
 fi
 [ -x "$src/$cli_rel" ] || die "no $cli_rel: install Rust (cargo) to build it, or use a release tarball"
+[ -x "$src/$helper_rel" ] || die "no $helper_rel: rebuild with cargo build --release -p rokast"
 [ -x "$src/$ui_rel" ] || say "no desktop app binary (needs cargo or a release tarball): installing the command line only"
 
 # 2. Copy this release into versions/<v> (tracked files only for a git checkout: never local config or credentials).
@@ -83,6 +85,7 @@ if [ "$src" != "$dest" ]; then
     fi
     if [ -x "$src/$ui_rel" ]; then install -Dm755 "$src/$ui_rel" "$tmp/$ui_rel"; fi
     if [ -x "$src/$cli_rel" ]; then install -Dm755 "$src/$cli_rel" "$tmp/$cli_rel"; fi
+    if [ -x "$src/$helper_rel" ]; then install -Dm755 "$src/$helper_rel" "$tmp/$helper_rel"; fi
     rm -rf "$dest"; mv "$tmp" "$dest"
 fi
 
@@ -138,3 +141,4 @@ say "rokast $v installed: $bindir/rokast -> $dest"
 case ":$PATH:" in *":$bindir:"*) ;; *) say "note: $bindir is not on your PATH" ;; esac
 
 say "done. Check with: rokast doctor"
+say "one password covers a mirror; to skip it: scripts/install-priv, then: sudo usermod -aG rokast ${USER:-you}"

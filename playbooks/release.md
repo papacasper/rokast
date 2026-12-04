@@ -60,7 +60,8 @@ The PKGBUILDs live in `packaging/aur/<pkg>/`; this repo is their source of truth
    `export GIT_SSH_COMMAND="ssh -o KexAlgorithms=curve25519-sha256 -o IPQoS=none -o BatchMode=yes"`. `IPQoS=none` is
    required here (2026-10-14): with SSH's default QoS marks the connection authenticates, then "Connection reset by
    peer" on every clone/push (20 retries failed); without them it works first time. Still retry after 15 s if reset.
-   `git clone ssh://aur@aur.archlinux.org/rokast.git <scratch>/aur-rokast`, copy `PKGBUILD` and `.SRCINFO` in,
+   `git clone ssh://aur@aur.archlinux.org/rokast.git <scratch>/aur-rokast`, copy `PKGBUILD`, `.SRCINFO` and
+   `rokast.install` in,
    `makepkg --verifysource` there (checks the sha256 against the published archive), commit "Update to X.Y.Z", push.
    `rokast-git` only needs a push when its PKGBUILD changes (its pkgver comes from git).
 5. Verify: `curl -s 'https://aur.archlinux.org/rpc/v5/info?arg[]=rokast' | python3 -I -m json.tool` shows Version X.Y.Z-1

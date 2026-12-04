@@ -26,6 +26,13 @@ docker run --rm -v "$rpm:/rokast.rpm:ro" "$image" bash -c '
     echo "version=$(rokast version)"
     echo "kind=$(CHECK_UPDATES=0 rokast version --check --json | sed -n "s/.*\"kind\": \"\([a-z]*\)\".*/\1/p")"
     test -s /usr/lib/rokast/config/release-signers && echo signers=ok
+    test -x /usr/lib/rokast/rokast-helper && echo helper=ok
+    test -f /usr/share/polkit-1/actions/io.github.papacasper.rokast.policy && echo policy=ok
+    test -f /usr/share/polkit-1/rules.d/io.github.papacasper.rokast.rules && echo rules=ok
+    test -f /var/lib/polkit-1/localauthority/10-vendor.d/io.github.papacasper.rokast.pkla && echo pkla=ok
+    test -f /etc/sudoers.d/rokast && echo sudoers=ok
+    getent group rokast >/dev/null && echo group=ok
+    visudo -cf /etc/sudoers.d/rokast >/dev/null && echo sudoers_syntax=ok
     rokast doctor 2>&1
     echo "doctor_exit=$?"
     echo "missing=$(ldd /usr/lib/rokast/wpa_supplicant /usr/lib/rokast/ui/target/release/rokast-ui | grep -c "not found")"
@@ -48,6 +55,14 @@ check "rokast on PATH is the packaged one" 'grep -qx "which=/usr/lib/rokast/scri
 check "version $v" 'grep -qx "version=$v" "$t/run.log"'
 check "install kind is rpm (rokast update hands it to the package manager)" 'grep -qx "kind=rpm" "$t/run.log"'
 check "release signers shipped" 'grep -qx "signers=ok" "$t/run.log"'
+check "privileged helper installed" 'grep -qx "helper=ok" "$t/run.log"'
+check "polkit policy and rokast group rule installed" 'grep -qx "policy=ok" "$t/run.log" && grep -qx "rules=ok" "$t/run.log" && grep -qx "pkla=ok" "$t/run.log"'
+check "sudoers fallback installed and valid" 'grep -qx "sudoers=ok" "$t/run.log" && grep -qx "sudoers_syntax=ok" "$t/run.log"'
+check "rokast group created" 'grep -qx "group=ok" "$t/run.log"'
+check "doctor: privileged helper" 'grep -qx "ok    privileged helper: /usr/lib/rokast/rokast-helper" "$t/run.log"'
+check "doctor: polkit policy" 'grep -qx "ok    polkit policy" "$t/run.log"'
+check "doctor: rokast group rule" 'grep -qx "ok    rokast group rule" "$t/run.log"'
+check "doctor: sudoers fallback" 'grep -qx "ok    sudoers fallback" "$t/run.log"'
 check "doctor runs to the end (no traceback)" 'grep -q "^doctor_exit=" "$t/run.log" && ! grep -q Traceback "$t/run.log"'
 check "doctor: tools from Requires" '[ "$(grep -cxE "ok    (ffmpeg|wpa_cli|dhcpcd|iw) installed" "$t/run.log")" = 4 ]'
 check "doctor: packaged supplicant found, stamp ok" 'grep -qx "ok    patched wpa_supplicant ok: /usr/lib/rokast/wpa_supplicant" "$t/run.log"'

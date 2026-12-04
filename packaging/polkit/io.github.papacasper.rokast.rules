@@ -1,0 +1,7 @@
+// Members of the rokast group run the privileged helper with no password prompt.
+// The helper only performs an allow-listed set of Wi-Fi Direct operations; this is not a shell.
+polkit.addRule(function(action, subject) {
+    if (action.id == "io.github.papacasper.rokast.helper" && subject.isInGroup("rokast")) {
+        return polkit.Result.YES;
+    }
+});

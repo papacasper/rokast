@@ -10,7 +10,7 @@ pkg="${1:-rokast}"; out="${2:-}"
 command -v docker >/dev/null || { echo "test_pkg_arch: skipped (docker missing)"; exit 0; }
 t="$(mktemp -d)"; trap 'rm -rf "$t"' EXIT
 mkdir -p "$t/pkg" "$t/out"
-cp "$repo/packaging/aur/$pkg/PKGBUILD" "$t/pkg/"
+cp "$repo/packaging/aur/$pkg/PKGBUILD" "$repo/packaging/aur/$pkg/"*.install "$t/pkg/"
 if [ "$pkg" = rokast ]; then
     v="$(sed -n 's/^pkgver=//p' "$t/pkg/PKGBUILD")"
     mkdir -p "$t/a/rokast-$v"
@@ -38,6 +38,9 @@ docker run --rm -v "$t:/t" -v "$repo:/repo:ro" archlinux:base-devel bash -euc '
     pacman -U --noconfirm "$p" >/dev/null
     cp "$p" /t/out/
     {
+        test -x /usr/lib/rokast/rokast-helper && echo helper=ok
+        test -f /usr/share/polkit-1/actions/io.github.papacasper.rokast.policy && echo policy=ok
+        getent group rokast >/dev/null && echo group=ok
         echo "which=$(readlink -f "$(command -v rokast)")"
         echo "version=$(rokast version)"
         # namcap needs Python and so does ffmpeg (vapoursynth): look at the depends of the package and files
@@ -58,6 +61,7 @@ check "makepkg ran check() (cargo tests)" 'grep -q "Starting check()" "$t/makepk
 grep -E " (E|W): " "$t/namcap.log" | grep -vE "Dependency included, but may not be needed \('(ffmpeg|iw|dhcpcd|wpa_supplicant|sudo|openssh)'\)|Unused shared library '/usr/lib64/ld-linux-x86-64.so.2'|Referenced library 'bash' is an uninstalled dependency" > "$t/namcap.real" || true
 check "namcap: no errors, no warnings beyond the known false positives" '[ ! -s "$t/namcap.real" ]'
 check "rokast on PATH is the packaged one" 'grep -qx "which=/usr/lib/rokast/scripts/rokast" "$t/run.log"'
+check "privileged helper, polkit policy and rokast group installed" 'grep -qx "helper=ok" "$t/run.log" && grep -qx "policy=ok" "$t/run.log" && grep -qx "group=ok" "$t/run.log"'
 check "no Python in its depends" 'grep -qx "python_deps=0" "$t/run.log"'
 check "no installed rokast file mentions Python" 'grep -qx "python_files=0" "$t/run.log"'
 check "version $v" 'grep -qx "version=$v" "$t/run.log"'

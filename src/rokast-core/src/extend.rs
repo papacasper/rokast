@@ -1,6 +1,6 @@
 //! SCREEN=extend: the TV becomes a second screen beside the laptop instead of a copy of it (X11).
 //! "full": a free video port on an Intel/AMD GPU is made to look connected (debugfs `edid_override` + `force`, as
-//! root through sudo) with an EDID of the TV's size; X then has a real output that windows open and maximise on, and
+//! root through the privileged helper) with an EDID of the TV's size; X then has a real output that windows open and maximise on, and
 //! rokast captures its area. "basic" (no such port, debugfs blocked): the X screen grows and `--setmonitor` declares
 //! the TV's area; ffmpeg captures it, but desktops ignore it for placing windows, so they are dragged over by hand.
 //! What was changed is written to $XDG_RUNTIME_DIR/rokast/extend.json first, so a crash is undone by the next start
