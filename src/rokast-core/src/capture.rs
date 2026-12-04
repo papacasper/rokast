@@ -13,6 +13,54 @@ use std::time::Duration;
 pub const ENCODERS: [&str; 4] = ["h264_nvenc", "h264_vaapi", "libx264", "libopenh264"];
 pub const BETTER_ENCODER: &str = "full ffmpeg (Fedora: RPM Fusion's ffmpeg) has libx264, sharper at the same bitrate";
 pub const VAAPI_DEVICE: &str = "/dev/dri/renderD128";
+/// QP when h264_vaapi cannot do CBR. The free Intel driver often only has CQP; 23 is a sharp screen picture.
+pub const VAAPI_CQP_QP: u8 = 23;
+/// Kernel UDP send buffer for the RTP socket. The default is ~200 KB, which at 4 Mbit/s is several hundred
+/// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
+pub const RTP_BUFFER_BYTES: u32 = 65_536;
+/// How far one stream may run ahead of the other in the muxer, in microseconds. ffmpeg's default is 10 seconds:
+/// video is stamped from the wall clock and audio from the sound device, and a skew between those clocks holds
+/// picture until the sound "catches up".
+pub const INTERLEAVE_US: u32 = 100_000;
+
+/// CBR is what the stream asks for. CQP is the h264_vaapi fallback when the driver rejects CBR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RateControl {
+    #[default]
+    Cbr,
+    Cqp,
+}
+
+/// The encoder `start` will actually run, after a probe that encodes a few frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncoderChoice {
+    pub name: String,
+    pub rc: RateControl,
+    /// Set when this is not what was asked for (VAAPI CBR unavailable, or VAAPI failed and a software encoder is used).
+    pub note: Option<String>,
+}
+
+impl EncoderChoice {
+    /// `h264_vaapi CBR` / `h264_vaapi CQP`, or the bare name for the others.
+    pub fn label(&self) -> String {
+        if self.name == "h264_vaapi" {
+            let rc = match self.rc {
+                RateControl::Cbr => "CBR",
+                RateControl::Cqp => "CQP",
+            };
+            format!("{} {rc}", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+}
+
+/// What one probe encode did. `error` is ffmpeg's last line when it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub ok: bool,
+    pub error: String,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Monitor {
@@ -93,6 +141,99 @@ pub fn probe_args(encoder: &str) -> Vec<String> {
     a.into_iter().map(String::from).collect()
 }
 
+/// h264_vaapi opened with the rate control rokast will actually use, encoding a handful of frames.
+/// The plain `probe_args` encode lets the driver pick a mode, so a driver that only has CQP still "works" and then
+/// the real stream fails on `-rc_mode CBR`.
+pub fn vaapi_probe_args(rc: RateControl) -> Vec<String> {
+    let qp = VAAPI_CQP_QP.to_string();
+    let mut a = vec![
+        "-vaapi_device",
+        VAAPI_DEVICE,
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=640x360:r=30",
+        "-vf",
+        "format=nv12,hwupload",
+        "-c:v",
+        "h264_vaapi",
+        "-bf",
+        "0",
+        "-async_depth",
+        "1",
+        "-frames:v",
+        "5",
+    ];
+    match rc {
+        RateControl::Cbr => a.extend(["-rc_mode", "CBR", "-b:v", "1M", "-maxrate", "1M", "-bufsize", "1M"]),
+        RateControl::Cqp => a.extend(["-rc_mode", "CQP", "-qp", qp.as_str()]),
+    }
+    a.into_iter().map(String::from).collect()
+}
+
+fn last_ffmpeg_line(stderr: &str) -> String {
+    let line =
+        stderr.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("frame=")).unwrap_or("encode failed");
+    line.chars().take(240).collect()
+}
+
+/// Shown when CBR cannot be used. Names the non-free Intel driver: the free one reports CQP only on UHD 620.
+pub fn vaapi_cbr_note(cbr_error: &str, using: &str) -> String {
+    let err = if cbr_error.is_empty() { "encode failed" } else { cbr_error };
+    format!(
+        "h264_vaapi CBR encode failed ({err}). The free Intel VA-API driver often supports only CQP; \
+         install the non-free intel-media-driver (Debian/Ubuntu package intel-media-va-driver-non-free) for CBR. {using}"
+    )
+}
+
+/// `wanted` is `auto` or an encoder name. `probe` encodes a few frames; for h264_vaapi it is called twice at most,
+/// first CBR (what the stream uses) then CQP. A VAAPI failure falls through to libx264, then libopenh264.
+pub fn choose_encoder(
+    wanted: &str,
+    mut probe: impl FnMut(&str, RateControl) -> Probe,
+) -> Result<EncoderChoice, String> {
+    if wanted != "auto" && wanted != "h264_vaapi" {
+        return Ok(EncoderChoice { name: wanted.into(), rc: RateControl::Cbr, note: None });
+    }
+    let order: &[&str] = if wanted == "auto" { &ENCODERS } else { &["h264_vaapi", "libx264", "libopenh264"] };
+    let mut cbr_err = None;
+    let mut cqp_err = None;
+    for enc in order {
+        if *enc == "h264_vaapi" {
+            let cbr = probe(enc, RateControl::Cbr);
+            if cbr.ok {
+                return Ok(EncoderChoice { name: (*enc).into(), rc: RateControl::Cbr, note: None });
+            }
+            cbr_err = Some(cbr.error);
+            let cqp = probe(enc, RateControl::Cqp);
+            if cqp.ok {
+                let using = format!("Using h264_vaapi with CQP (qp {VAAPI_CQP_QP}).");
+                return Ok(EncoderChoice {
+                    name: (*enc).into(),
+                    rc: RateControl::Cqp,
+                    note: Some(vaapi_cbr_note(cbr_err.as_deref().unwrap_or(""), &using)),
+                });
+            }
+            cqp_err = Some(cqp.error);
+            continue;
+        }
+        if probe(enc, RateControl::Cbr).ok {
+            let note = match (&cbr_err, &cqp_err) {
+                (Some(cbr), Some(cqp)) => Some(vaapi_cbr_note(cbr, &format!("CQP also failed ({cqp}). Using {enc}."))),
+                _ => None,
+            };
+            return Ok(EncoderChoice { name: (*enc).into(), rc: RateControl::Cbr, note });
+        }
+    }
+    match (cbr_err, cqp_err) {
+        (Some(cbr), Some(cqp)) => Err(vaapi_cbr_note(
+            &cbr,
+            &format!("CQP also failed ({cqp}). No software H.264 encoder worked either (install ffmpeg with libx264; Fedora: ffmpeg from RPM Fusion)."),
+        )),
+        _ => Err("no working H.264 encoder (install ffmpeg with libx264; Fedora: ffmpeg from RPM Fusion)".into()),
+    }
+}
+
 /// The default sink's monitor, the sound to send (None without PulseAudio/PipeWire-pulse).
 pub fn default_monitor() -> Option<String> {
     let o = proc::run(&["pactl", "get-default-sink"], &[], Duration::from_secs(10)).filter(proc::Output::ok)?;
@@ -112,21 +253,23 @@ pub fn x11_monitors(display: &str, env: &Env) -> String {
     proc::run(&["xrandr", "--listmonitors"], &envs, Duration::from_secs(10)).map(|o| o.stdout).unwrap_or_default()
 }
 
+fn run_probe(encoder: &str, rc: RateControl) -> Probe {
+    let owned = if encoder == "h264_vaapi" { vaapi_probe_args(rc) } else { probe_args(encoder) };
+    let mut argv = vec!["ffmpeg", "-hide_banner", "-loglevel", "error"];
+    argv.extend(owned.iter().map(String::as_str));
+    argv.extend(["-f", "null", "-"]);
+    match proc::run(&argv, &[], Duration::from_secs(30)) {
+        Some(o) if o.ok() => Probe { ok: true, error: String::new() },
+        Some(o) => Probe { ok: false, error: last_ffmpeg_line(&o.stderr) },
+        None => Probe { ok: false, error: "ffmpeg did not finish".into() },
+    }
+}
+
 /// `wanted` itself, or for "auto" the first encoder that actually encodes here.
-pub fn pick_encoder(wanted: &str) -> Result<String, String> {
-    if wanted != "auto" {
-        return Ok(wanted.into());
-    }
-    for enc in ENCODERS {
-        let args = probe_args(enc);
-        let mut argv = vec!["ffmpeg", "-hide_banner", "-loglevel", "error"];
-        argv.extend(args.iter().map(String::as_str));
-        argv.extend(["-f", "null", "-"]);
-        if proc::run(&argv, &[], Duration::from_secs(30)).is_some_and(|o| o.ok()) {
-            return Ok(enc.into());
-        }
-    }
-    Err("no working H.264 encoder (install ffmpeg with libx264; Fedora: ffmpeg from RPM Fusion)".into())
+/// h264_vaapi is only chosen after a few frames encode with CBR (the mode the stream uses). If the driver
+/// rejects CBR, CQP is tried, then libx264. `note` says which, and names the non-free Intel driver.
+pub fn pick_encoder(wanted: &str) -> Result<EncoderChoice, String> {
+    choose_encoder(wanted, run_probe)
 }
 
 /// ffmpeg, optionally fed by a GStreamer PipeWire capture (the Wayland path).
@@ -148,14 +291,35 @@ impl Pipeline {
     }
 }
 
+fn watch_ffmpeg(child: &mut Child, env: &Env) {
+    if crate::timing::enabled(env) {
+        crate::timing::spawn_watch(None::<std::process::ChildStderr>, child.stderr.take(), -1);
+    }
+}
+
 /// Start ffmpeg; with `feeder` (gst argv and the PipeWire fd it reads) gst's stdout becomes ffmpeg's stdin.
+/// `ROKAST_TIMING=1` captures both stderrs and the bytes waiting in the pipe (see `timing`).
 pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String], i32)>) -> std::io::Result<Pipeline> {
+    let timing = crate::timing::enabled(env);
     let xauth = format!("{}/.Xauthority", home(env)); // the session's own cookie file
     let mut ff = Command::new(&cmd[0]);
     ff.args(&cmd[1..]).env("DISPLAY", display).env("XAUTHORITY", xauth);
-    let Some((gst_argv, fd)) = feeder else { return Ok(Pipeline { procs: vec![ff.spawn()?] }) };
+    if timing {
+        ff.stderr(Stdio::piped());
+    }
+    let Some((gst_argv, fd)) = feeder else {
+        let mut child = ff.spawn()?;
+        watch_ffmpeg(&mut child, env);
+        return Ok(Pipeline { procs: vec![child] });
+    };
     let mut gst = Command::new(&gst_argv[0]);
     gst.args(&gst_argv[1..]).stdout(Stdio::piped());
+    if timing {
+        gst.stderr(Stdio::piped());
+        for (k, v) in crate::timing::gst_env() {
+            gst.env(k, v);
+        }
+    }
     // SAFETY: only fcntl between fork and exec (async-signal-safe): keep the portal's fd open in gst (pass_fds).
     unsafe {
         gst.pre_exec(move || {
@@ -169,12 +333,25 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
     let out = g.stdout.take().expect("piped"); // ffmpeg owns the read end; gst gets SIGPIPE if ffmpeg dies
                                                // a frame is megabytes and a pipe holds 64 kB by default: the most an unprivileged pipe may be (never fatal)
                                                // SAFETY: fcntl on a pipe fd this process owns.
+    let raw = std::os::fd::AsRawFd::as_raw_fd(&out);
     unsafe {
-        libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&out), libc::F_SETPIPE_SZ, 1 << 20);
+        libc::fcntl(raw, libc::F_SETPIPE_SZ, 1 << 20);
     }
+    let probe = if timing { crate::timing::dup_cloexec(raw) } else { -1 };
     match ff.stdin(Stdio::from(out)).spawn() {
-        Ok(f) => Ok(Pipeline { procs: vec![g, f] }),
+        Ok(mut f) => {
+            if timing {
+                let gst_err = g.stderr.take();
+                let ff_err = f.stderr.take();
+                crate::timing::spawn_watch(gst_err, ff_err, probe);
+            }
+            Ok(Pipeline { procs: vec![g, f] })
+        }
         Err(e) => {
+            if probe >= 0 {
+                // SAFETY: close of a dup this process still owns; spawn failed before the watch thread took it.
+                unsafe { libc::close(probe) };
+            }
             proc::terminate(&mut g, Duration::from_secs(1));
             Err(e)
         }
@@ -195,6 +372,8 @@ pub struct Opts {
     pub out: Option<String>,     // MPEG-TS file instead of RTP (selftest)
     pub seconds: Option<u32>,
     pub geometry: Option<Monitor>, // x11grab only that monitor
+    pub rc: RateControl,           // h264_vaapi: CBR, or CQP when the driver has no CBR
+    pub timing: bool,              // ROKAST_TIMING: -debug_ts so the watch thread can stamp stages
 }
 
 impl Default for Opts {
@@ -211,6 +390,8 @@ impl Default for Opts {
             out: None,
             seconds: None,
             geometry: None,
+            rc: RateControl::Cbr,
+            timing: false,
         }
     }
 }
@@ -259,15 +440,25 @@ fn level_flag(level: &str) -> &str {
 
 /// Negotiated + target -> ffmpeg argv.
 pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>, o: &Opts) -> Vec<String> {
-    let gop = n.fps.to_string(); // 1s GOP: sink can resync/IDR-request cheaply
+    let gop = n.fps.to_string(); // 1s GOP, and no B-frames below: a shorter GOP does not cut steady-state delay
+                                 // (the decoder shows each frame as it arrives) and spends bits on a weak link
     let display = o.display.split('.').next().unwrap_or(""); // ":0.0" (inherited $DISPLAY) -> ":0"
     let vaapi = o.encoder == "h264_vaapi";
     let mut cmd: Vec<String> = Vec::new();
     let mut add = |items: &[&str]| cmd.extend(items.iter().map(|s| s.to_string()));
-    add(&["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay"]);
+    // -flags low_delay here applies to the input. The encoder gets its own copy further down: that is the one
+    // that sets the H.264 low-delay constraint. -debug_ts is info-level, so timing raises the log level to match.
+    let loglevel = if o.timing { "info" } else { "warning" };
+    add(&["ffmpeg", "-hide_banner", "-loglevel", loglevel, "-nostdin", "-fflags", "nobuffer", "-flags", "low_delay"]);
+    if o.timing {
+        add(&["-debug_ts"]);
+    }
     if vaapi {
         add(&["-vaapi_device", VAAPI_DEVICE]);
     }
+    // Don't let the demuxer queue the default 8 frames (~266 ms at 30 fps) ahead of the encoder, and don't spend
+    // the default 5 s analyzeduration on a live source whose format is already given.
+    add(&["-probesize", "32", "-analyzeduration", "0", "-thread_queue_size", "2"]);
     let (w, h, fps) = (n.width, n.height, n.fps.to_string());
     if o.source == "raw" {
         // frames come as the screen updates (wayland.rs): stamp each on arrival; the output side makes that CFR
@@ -292,9 +483,18 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         }
         add(&["-f", "pulse", "-i", m]);
     }
-    let fmt = if vaapi { "format=nv12,hwupload" } else { "format=yuv420p" };
-    let vf = format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{fmt}");
-    add(&["-map", "0:v", "-vf", &vf]);
+    // Wayland frames are already exactly w x h and letterboxed (wayland::gst_cmd). Scaling them again is a full
+    // extra copy on the encode path. x11grab still scales: the monitor is often a different size from the TV.
+    let vf = if o.source == "raw" {
+        vaapi.then(|| "format=nv12,hwupload".to_string())
+    } else {
+        let fmt = if vaapi { "format=nv12,hwupload" } else { "format=yuv420p" };
+        Some(format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{fmt}"))
+    };
+    add(&["-map", "0:v"]);
+    if let Some(vf) = vf.as_deref() {
+        add(&["-vf", vf]);
+    }
     if o.source == "raw" {
         // constant frame rate from arrival times: ffmpeg repeats or drops a frame only once the stream is more than
         // a frame off, so a steady 60 fps source passes through one to one and a static screen is filled in
@@ -324,7 +524,28 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             "-forced-idr",
             "1",
         ]),
-        "h264_vaapi" => add(&["-c:v", "h264_vaapi", "-rc_mode", "CBR", "-b:v", b, "-maxrate", b, "-bf", "0"]),
+        // async_depth defaults to 2 frames inside the driver. bufsize matches the other encoders' 1 Mbit VBV;
+        // without it the driver picks a large CPB and the decoder-side buffer grows with it.
+        "h264_vaapi" if o.rc == RateControl::Cqp => {
+            let qp = VAAPI_CQP_QP.to_string();
+            add(&["-c:v", "h264_vaapi", "-rc_mode", "CQP", "-qp", &qp, "-bf", "0", "-async_depth", "1"]);
+        }
+        "h264_vaapi" => add(&[
+            "-c:v",
+            "h264_vaapi",
+            "-rc_mode",
+            "CBR",
+            "-b:v",
+            b,
+            "-maxrate",
+            b,
+            "-bufsize",
+            "1M",
+            "-bf",
+            "0",
+            "-async_depth",
+            "1",
+        ]),
         // no presets/tune; no B-frames by design; skipping frames would stall the TV
         "libopenh264" => add(&["-c:v", "libopenh264", "-b:v", b, "-maxrate", b, "-allow_skip_frames", "0"]),
         _ => add(&[
@@ -342,8 +563,12 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             "1M",
             "-bf",
             "0",
+            "-x264-params",
+            "aud=1",
         ]),
     }
+    // On the output, so the encoder (not the raw/x11 input) is marked low-delay: no reordered frames.
+    add(&["-flags", "low_delay"]);
     let level = level_flag(&n.level);
     let baseline = n.profile == "baseline";
     if vaapi {
@@ -366,7 +591,8 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         }
         add(&["-ar", "48000", "-ac", "2", "-af", "aresample=async=1:first_pts=0"]);
     }
-    add(&["-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1"]);
+    let interleave = INTERLEAVE_US.to_string();
+    add(&["-muxdelay", "0", "-muxpreload", "0", "-max_interleave_delta", &interleave, "-flush_packets", "1"]);
     add(&["-mpegts_flags", "+resend_headers", "-pat_period", "0.2"]);
     if let Some(out) = o.out.as_deref().filter(|s| !s.is_empty()) {
         if let Some(s) = o.seconds.filter(|s| *s > 0) {
@@ -376,7 +602,11 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     } else {
         let ip = sink_ip.unwrap_or("None");
         let lp = server_port.map(|p| p.to_string()).unwrap_or_else(|| "None".into());
-        add(&["-f", "rtp_mpegts", &format!("rtp://{ip}:{}?localport={lp}&pkt_size=1316", n.rtp_port)]);
+        add(&[
+            "-f",
+            "rtp_mpegts",
+            &format!("rtp://{ip}:{}?localport={lp}&pkt_size=1316&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port),
+        ]);
     }
     cmd
 }

@@ -20,6 +20,7 @@ pub mod selftest;
 pub mod selfupdate;
 pub mod session;
 pub mod stop;
+pub mod timing;
 pub mod update;
 pub mod wayland;
 pub mod wfd;

@@ -135,7 +135,11 @@ pub fn run(
         return Err("ffprobe not found (it comes with ffmpeg)".into());
     }
     let n = negotiated(&conf["RES"])?;
-    let encoder = capture::pick_encoder(&conf["ENCODER"])?;
+    let choice = capture::pick_encoder(&conf["ENCODER"])?;
+    if let Some(note) = &choice.note {
+        log(note);
+    }
+    let encoder = choice.name.clone();
     let monitor = crate::audio::plain_source(&conf["AUDIO"], env)?;
     let tmp = match out {
         Some(_) => None,
@@ -154,8 +158,11 @@ pub fn run(
     let of = if conf["MONITOR"].is_empty() { String::new() } else { format!(" of {}", conf["MONITOR"]) };
     let sound = monitor.as_ref().map(|m| format!("from {m}")).unwrap_or("off".into());
     log(&format!(
-        "selftest: {mode} capture{of}, {encoder}, {}x{}@{}, audio {sound}, {seconds}s -> {out}",
-        n.width, n.height, n.fps
+        "selftest: {mode} capture{of}, {}, {}x{}@{}, audio {sound}, {seconds}s -> {out}",
+        choice.label(),
+        n.width,
+        n.height,
+        n.fps
     ));
     let mut cast = None;
     if mode == "wayland" {
@@ -186,6 +193,8 @@ pub fn run(
         out: Some(out.clone()),
         seconds: Some(seconds),
         geometry,
+        rc: choice.rc,
+        timing: crate::timing::enabled(env),
     };
     let cmd = capture::build_cmd(&n, None, None, &opts);
     let feeder = cast.as_ref().map(|c| {
@@ -203,9 +212,10 @@ pub fn run(
     drop(cast); // closes the portal session
     if code != "0" {
         log(&format!("selftest: FAIL ffmpeg exited with {code} (its messages are above)"));
-        if encoder == "h264_vaapi" {
-            log("selftest: hint: VAAPI needs your GPU's VA-API driver (intel-media-driver for recent Intel, \
-                 Mesa VA-API for AMD); ENCODER=libx264 works everywhere");
+        if encoder.starts_with("h264_vaapi") {
+            log("selftest: hint: VAAPI needs your GPU's VA-API driver. On Intel the free build often cannot do \
+                 CBR; install the non-free intel-media-driver (Debian/Ubuntu: intel-media-va-driver-non-free). \
+                 ENCODER=libx264 works everywhere");
         }
         return Ok(false);
     }

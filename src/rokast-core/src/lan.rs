@@ -1,6 +1,8 @@
 //! Finding Rokus on our own LAN over ECP (:8060), and the shell helpers the p2p side uses.
+use crate::known::KnownTv;
 use crate::p2p::{p2p_mac_of, Roku, CTRL};
 use crate::{proc, Env};
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -150,6 +152,103 @@ pub fn lan_rokus(prefix: Option<&str>, env: &Env) -> Result<Vec<Roku>, String> {
     Ok(rokus)
 }
 
+/// MHz the interface is associated on, from `iw dev IFACE link` (`freq: 2437`). None when it is not connected.
+pub fn parse_link_freq(text: &str) -> Option<u32> {
+    text.lines().find_map(|ln| {
+        let rest = ln.trim().strip_prefix("freq:")?;
+        rest.trim().parse().ok()
+    })
+}
+
+/// The TV's group channel from `p2p_peer`. `oper_freq` is the group when it is up; otherwise the listen channel,
+/// which on these TVs is the channel the group uses. Zero means "not set".
+pub fn peer_freq(peer: &BTreeMap<String, String>) -> Option<u32> {
+    let num = |k: &str| peer.get(k).and_then(|s| s.parse::<u32>().ok()).filter(|n| *n > 0);
+    num("oper_freq").or_else(|| num("listen_freq"))
+}
+
+/// 2.4 GHz and 5 GHz channel number for a centre frequency, when it lands on a standard channel.
+pub fn mhz_to_channel(mhz: u32) -> Option<u32> {
+    if (2412..=2472).contains(&mhz) && (mhz - 2412).is_multiple_of(5) {
+        return Some((mhz - 2412) / 5 + 1);
+    }
+    if mhz == 2484 {
+        return Some(14);
+    }
+    if (5000..=5885).contains(&mhz) && mhz.is_multiple_of(5) {
+        return Some((mhz - 5000) / 5);
+    }
+    None
+}
+
+pub fn freq_label(mhz: u32) -> String {
+    match mhz_to_channel(mhz) {
+        Some(ch) => format!("{mhz} MHz (channel {ch})"),
+        None => format!("{mhz} MHz"),
+    }
+}
+
+/// (name, p2p MAC) to compare against the home channel. A TARGET limits the list to that TV.
+pub fn channel_targets(target: &str, known: &[KnownTv], rokus: &[Roku]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let push = |out: &mut Vec<(String, String)>, name: &str, mac: &str| {
+        if mac.is_empty() || out.iter().any(|(_, m)| m == mac) {
+            return;
+        }
+        out.push((name.to_string(), mac.to_string()));
+    };
+    let want = |n: &str| target.is_empty() || n.eq_ignore_ascii_case(target);
+    for r in rokus.iter().filter(|r| want(&r.name)) {
+        push(&mut out, &r.name, &r.p2p_mac);
+    }
+    for k in known.iter().filter(|k| want(&k.name)) {
+        if let Some(mac) = p2p_mac_of(&k.wifi_mac) {
+            push(&mut out, &k.name, &mac);
+        }
+    }
+    out
+}
+
+/// One doctor line about the home channel versus the TVs whose group channel we could read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChannelLine {
+    Ok(String),
+    Note(String),
+}
+
+/// `tvs` is (name, group MHz or None when the peer cache has no frequency). No lines when nothing could be compared.
+pub fn channel_lines(home_mhz: u32, tvs: &[(String, Option<u32>)]) -> Vec<ChannelLine> {
+    let mut differ = Vec::new();
+    let mut matched = false;
+    for (name, freq) in tvs {
+        let Some(tv) = freq else { continue };
+        if *tv == home_mhz {
+            matched = true;
+        } else {
+            differ.push((name.clone(), *tv));
+        }
+    }
+    if !differ.is_empty() {
+        return differ
+            .into_iter()
+            .map(|(name, tv)| {
+                ChannelLine::Note(format!(
+                    "Wi-Fi channel: this computer is on {} but {name}'s Wi-Fi Direct group is on {}. \
+                     One Wi-Fi card has to hop between them while streaming (missed beacons, extra delay). \
+                     Put this computer on the same channel as the TV.",
+                    freq_label(home_mhz),
+                    freq_label(tv)
+                ))
+            })
+            .collect();
+    }
+    if matched {
+        vec![ChannelLine::Ok(format!("Wi-Fi channel {} matches the TV's Wi-Fi Direct group", freq_label(home_mhz)))]
+    } else {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +307,41 @@ mod tests {
         assert_eq!(wifi_of("p2p-dev-wlo1 wlo1", "p2p-dev-wlo1"), "wlo1");
         assert_eq!(wifi_of("p2p-dev-wlp0s20 wlp0s20f3 wlp0s20f4", "p2p-dev-wlp0s20"), "wlp0s20"); // ambiguous
         assert!(p2p_dev_of("wlo1").is_err());
+    }
+
+    #[test]
+    fn wifi_channel_differs_from_the_tv_group() {
+        let link = "Connected to aa:bb:cc:dd:ee:ff (on wlp2s0)\n\tSSID: home\n\tfreq: 5220\n\tsignal: -40 dBm\n";
+        assert_eq!(parse_link_freq(link), Some(5220));
+        assert_eq!(parse_link_freq("Not connected.\n"), None);
+        let mut peer = BTreeMap::new();
+        peer.insert("oper_freq".into(), "0".into());
+        peer.insert("listen_freq".into(), "2437".into());
+        assert_eq!(peer_freq(&peer), Some(2437));
+        peer.insert("oper_freq".into(), "2437".into());
+        assert_eq!(peer_freq(&peer), Some(2437));
+        assert_eq!(mhz_to_channel(5220), Some(44));
+        assert_eq!(mhz_to_channel(2437), Some(6));
+        assert_eq!(mhz_to_channel(2484), Some(14));
+        let lines = channel_lines(5220, &[("Living Room".into(), Some(2437))]);
+        match &lines[..] {
+            [ChannelLine::Note(s)] => {
+                assert!(s.contains("channel 44") && s.contains("channel 6"), "{s}");
+                assert!(s.contains("Wi-Fi Direct"), "{s}");
+            }
+            other => panic!("expected one warning, got {other:?}"),
+        }
+        assert!(matches!(channel_lines(2437, &[("TV".into(), Some(2437))])[..], [ChannelLine::Ok(_)]));
+        assert!(channel_lines(2437, &[("TV".into(), None)]).is_empty());
+        let known = [KnownTv { name: "Den".into(), wifi_mac: "4c:50:dd:21:8b:c4".into() }];
+        let roku = Roku {
+            ip: String::new(),
+            name: "Den".into(),
+            model: String::new(),
+            wifi_mac: "4c:50:dd:21:8b:c4".into(),
+            p2p_mac: "4e:50:dd:21:8b:c4".into(),
+        };
+        assert_eq!(channel_targets("den", &known, std::slice::from_ref(&roku)).len(), 1); // same MAC once
+        assert!(channel_targets("Other", &known, std::slice::from_ref(&roku)).is_empty());
     }
 }

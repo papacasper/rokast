@@ -109,6 +109,11 @@ left click toggles the window; menu = status, Start/Stop, Show/Hide, Quit. With 
   `wps_pbc any` plus a scan for that SSID (`group_bssid`/`peer_ready` in link.rs).
 - `no such interface` on a long Wi-Fi name (issue #3, `wlp0s20f3`): the control socket is cut to 15 chars,
   `p2p-dev-wlp0s20`; `lan::wifi_of` maps it back to the one real interface that starts with the cut name.
+- Input lag that survives both encoders and a matched Wi-Fi channel: `ROKAST_TIMING=1 rokast start` prints capture,
+  encode and send once a second. Small `capture_ms` / `pipe_bytes` / `encode_ms` with a still-late picture is the
+  network or the TV's player (the WFD parameters have no buffer field). `rokast doctor` warns when the computer and
+  the TV's Wi-Fi Direct group are on different channels. VAAPI is probed in CBR; the free Intel driver often only has
+  CQP and doctor names `intel-media-va-driver-non-free`.
 - Sound out of step with the picture by a fixed amount (2026-10-13, Living Room: picture first): TV-side latency, not
   capture (x11grab and pulse start within ~35 ms of each other). Fix with `AUDIO_DELAY=<ms>` (negative = sound earlier),
   which is `-itsoffset` on the pulse input; verified with a click at 1.0 s moving to 0.75 s at `-250`. If it grows
