@@ -64,6 +64,38 @@ pub fn parse_debug_ts(line: &str) -> Option<TsMark> {
     })
 }
 
+/// ffmpeg's own per-frame latency (ffmpeg 7.1+): `muxer <-` lines end in `latency(total:72.3ms, encode 70.2ms/97%)`,
+/// listing the slowest stages. Only video (`vost#`). Its frame numbering differs per stage, so this is the only
+/// reliable per-frame figure on new ffmpeg; older ffmpeg has no `latency(` and falls back to [`parse_debug_ts`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MuxLatency {
+    pub total_ms: f64,
+    /// The slowest stage named, and its milliseconds (`encode`, `demux-decode`, `filter-encode`, ...).
+    pub slowest: Option<(String, f64)>,
+}
+
+pub fn parse_mux_latency(line: &str) -> Option<MuxLatency> {
+    if !line.contains("muxer <-") || !line.contains("vost#") {
+        return None;
+    }
+    let inner = line.split_once("latency(")?.1.split(')').next()?;
+    let mut parts = inner.split(", ");
+    let total_ms: f64 = parts.next()?.strip_prefix("total:")?.strip_suffix("ms")?.parse().ok()?;
+    let slowest = parts
+        .filter_map(|p| {
+            let (name, rest) = p.rsplit_once(' ')?;
+            let ms: f64 = rest.split("ms").next()?.parse().ok()?;
+            Some((name.trim_end_matches(':').to_string(), ms))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    Some(MuxLatency { total_ms, slowest })
+}
+
+/// Any `-debug_ts` stage line (video or audio, every stage): folded or dropped, never forwarded line by line.
+fn is_debug_ts(line: &str) -> bool {
+    line.contains("pts_time:") && (line.contains(" -> ") || line.contains(" <- "))
+}
+
 /// A GStreamer latency-tracer record: nanoseconds a buffer took, and the element names at each end.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GstLatency {
@@ -119,6 +151,9 @@ pub struct Timing {
     pub t_capture_in_ms: Option<u128>,
     pub t_encode_out_ms: Option<u128>,
     pub t_send_ms: Option<u128>,
+    /// ffmpeg's own capture-to-send figure for the last video frame (new ffmpeg only).
+    pub ffmpeg_ms: Option<f64>,
+    pub slowest: Option<(String, f64)>,
     last_send_ms: Option<u128>,
 }
 
@@ -138,6 +173,17 @@ impl Timing {
 
     /// Fold one ffmpeg debug line, stamped with milliseconds since the watch started.
     pub fn on_ffmpeg(&mut self, line: &str, at_ms: u128) {
+        if let Some(lat) = parse_mux_latency(line) {
+            self.video_frames += 1;
+            self.ffmpeg_ms = Some(lat.total_ms);
+            self.slowest = lat.slowest;
+            self.t_send_ms = Some(at_ms);
+            if let Some(prev) = self.last_send_ms {
+                self.send_gap_ms = Some(at_ms.saturating_sub(prev));
+            }
+            self.last_send_ms = Some(at_ms);
+            return;
+        }
         let Some(mark) = parse_debug_ts(line) else { return };
         let slot = self.remember(&mark.pts);
         if slot.pts_time.is_empty() {
@@ -193,13 +239,15 @@ impl Timing {
         let dur = |v: Option<u128>| v.map(|n| n.to_string()).unwrap_or_else(|| "na".into());
         let bytes = pipe_bytes.map(|n| n.to_string()).unwrap_or_else(|| "na".into());
         let summary = format!(
-            "timing: summary capture_ms={} qcap_ms={} qout_ms={} pipe_bytes={} encode_ms={} mux_ms={} send_gap_ms={} video_frames={}",
+            "timing: summary capture_ms={} qcap_ms={} qout_ms={} pipe_bytes={} encode_ms={} mux_ms={} ffmpeg_ms={} slowest={} send_gap_ms={} video_frames={}",
             ms(self.capture_ns),
             ms(self.qcap_ns),
             ms(self.qout_ns),
             bytes,
             dur(self.encode_ms),
             dur(self.mux_ms),
+            self.ffmpeg_ms.map(|v| format!("{v:.0}")).unwrap_or_else(|| "na".into()),
+            self.slowest.as_ref().map(|(n, v)| format!("{n}:{v:.0}")).unwrap_or_else(|| "na".into()),
             dur(self.send_gap_ms),
             self.video_frames
         );
@@ -226,7 +274,7 @@ fn pipe_bytes(fd: i32) -> Option<i32> {
 
 fn forward_ffmpeg(line: &str) {
     // debug_ts lines are folded into the summary; the progress line is one long \r-updated status
-    if parse_debug_ts(line).is_some() || line.len() > 400 || line.contains("bitrate=") {
+    if is_debug_ts(line) || line.len() > 400 || line.contains("bitrate=") {
         return;
     }
     let line = line.trim();
@@ -393,5 +441,41 @@ mod tests {
             "{summary}"
         );
         assert!(parse_gst_latency("ERROR: pipewiresrc failed").is_none());
+    }
+
+    // real ffmpeg 9.0 lines (x11grab -> h264_nvenc), 2026-12-05
+    const MUX9: &str = "[vost#0:0/h264_nvenc @ 0x55616ffab240] muxer <- pts:600000 pts_time:6.666667 dts:600000 dts_time:6.666667 duration:3000 duration_time:0.0333333 size:12500 latency(total:72.269ms, encode 70.21ms/97%)";
+    const MUX9_TWO: &str = "[vost#0:0/h264_nvenc @ 0x1] muxer <- pts:3000 pts_time:0.0333333 dts:3000 dts_time:0.0333333 duration:3000 duration_time:0.0333333 size:69865 latency(total:134.763ms, filter 25.954ms/19%, filter-encode: 99.717ms/73%)";
+    const AUDIO9: &str = "[aost#0:1/aac @ 0x1] muxer <- pts:1292160 pts_time:14.357333 dts:1292160 dts_time:14.357333 duration:1920 duration_time:0.0213333 size:6 latency(total:0.067ms, encode-mux: 0.067ms/100%)";
+
+    #[test]
+    fn ffmpeg9_mux_latency() {
+        let l = parse_mux_latency(MUX9).unwrap();
+        assert!((l.total_ms - 72.269).abs() < 1e-9);
+        assert_eq!(l.slowest, Some(("encode".to_string(), 70.21)));
+        let two = parse_mux_latency(MUX9_TWO).unwrap();
+        assert_eq!(two.slowest.unwrap().0, "filter-encode");
+        assert_eq!(parse_mux_latency(AUDIO9), None);
+        assert_eq!(parse_mux_latency("[vost#0:0 @ 0x1] muxer <- pts:1 pts_time:0.1"), None);
+        // old ffmpeg
+    }
+
+    #[test]
+    fn ffmpeg9_summary_counts_frames() {
+        let mut t = Timing::default();
+        t.on_ffmpeg(AUDIO9, 5);
+        t.on_ffmpeg(MUX9, 10);
+        t.on_ffmpeg(MUX9, 43);
+        assert_eq!(t.video_frames, 2);
+        assert_eq!(t.send_gap_ms, Some(33));
+        let [summary, _] = t.lines(None);
+        assert!(summary.contains(" ffmpeg_ms=72 slowest=encode:70 send_gap_ms=33 video_frames=2"), "{summary}");
+    }
+
+    #[test]
+    fn debug_ts_lines_are_not_forwarded() {
+        assert!(is_debug_ts(MUX9) && is_debug_ts(AUDIO9));
+        assert!(is_debug_ts("[af#0:1 @ 0x1] filter_raw -> pts:692160 pts_time:14.42 time_base:1/48000"));
+        assert!(!is_debug_ts("Stream #0:0 -> #0:0 (rawvideo (native) -> h264 (h264_nvenc))"));
     }
 }

@@ -31,7 +31,7 @@ const RES: [(&str, Option<&str>); 4] = [
     ("720p 60 fps", Some("720p60,720p30")),
     ("720p 30 fps", Some("720p30")),
 ];
-const BITRATES: [&str; 4] = ["4M", "8M", "12M", "20M"];
+const BITRATES: [&str; 6] = ["2M", "3M", "4M", "8M", "12M", "20M"]; // order: config.rs Prefs.rates
 const CSS: &str = "
 .status-title { font-size: 20pt; font-weight: 800; }
 .status-detail { opacity: 0.75; }
@@ -140,7 +140,9 @@ fn build(app: &gtk::Application) {
     tv_drop.set_hexpand(true);
     let res_drop = gtk::DropDown::from_strings(&RES.map(|r| r.0));
     let rate_drop = gtk::DropDown::from_strings(&BITRATES.map(|b| b.trim_end_matches('M')).map(|b| match b {
-        "4" => "4 Mbit/s (weak Wi-Fi)",
+        "2" => "2 Mbit/s (least delay)",
+        "3" => "3 Mbit/s (weak Wi-Fi)",
+        "4" => "4 Mbit/s",
         "8" => "8 Mbit/s",
         "12" => "12 Mbit/s",
         _ => "20 Mbit/s (sharpest)",
@@ -569,6 +571,9 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
                     "error" => st.borrow_mut().last_error = Some(detail.to_string()),
                     _ => {}
                 }
+            } else if let Some(note) = line.strip_prefix("note: channel: ") {
+                // printed just after "streaming": add it under "Your screen is on the TV"
+                ui.detail.set_text(&format!("{}\n\nThis may lag: {note}", ui.detail.text()));
             } else if line.starts_with("p2p: join attempt") {
                 ui.detail.set_text(&format!("{} The TV didn't answer yet, trying again…", line.trim_start_matches("p2p: ")));
             }

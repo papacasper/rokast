@@ -169,6 +169,13 @@ impl Link for RealLink<'_> {
                 Ok(false) => {}
                 Err(e) => say(&format!("could not remember the TV in {}: {e}", known.display())),
             }
+            // the TV picks its group channel each time: say so when it is not the one this computer is on
+            let freq =
+                |dev: &str| lan::parse_info_freq(&lan::sh(&["iw", "dev", dev, "info"], false, env).unwrap_or_default());
+            let home = lan::wifi_iface(env).ok().and_then(|w| freq(&w));
+            if let Some(note) = lan::channel_mismatch(home, freq(iface)) {
+                say(&format!("note: {note}"));
+            }
             Ok(())
         };
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();

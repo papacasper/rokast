@@ -521,6 +521,12 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             "0",
             "-rc-lookahead",
             "0",
+            // without these NVENC holds finished frames before handing them out: measured 69 ms -> 4 ms per frame
+            // at 1080p30 (ffmpeg 9.0, -debug_ts muxer latency). -delay is the output delay in frames.
+            "-delay",
+            "0",
+            "-zerolatency",
+            "1",
             "-forced-idr",
             "1",
         ]),

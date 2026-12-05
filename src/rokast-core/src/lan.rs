@@ -160,6 +160,31 @@ pub fn parse_link_freq(text: &str) -> Option<u32> {
     })
 }
 
+/// The channel of an interface from `iw dev <iface> info` (`channel 44 (5220 MHz), width: ...`).
+pub fn parse_info_freq(text: &str) -> Option<u32> {
+    text.lines().find_map(|ln| {
+        let rest = ln.trim().strip_prefix("channel ")?;
+        let mhz = rest.split_once('(')?.1.split_once(" MHz")?.0;
+        mhz.trim().parse().ok()
+    })
+}
+
+/// The `note:` printed once streaming, when this computer's Wi-Fi and the TV's Wi-Fi Direct group are on different
+/// channels (the TV picks the group channel each time). One card then switches between them many times a second,
+/// which adds delay. None when they match or either is unknown (not on Wi-Fi: nothing to switch).
+pub fn channel_mismatch(home_mhz: Option<u32>, group_mhz: Option<u32>) -> Option<String> {
+    let (home, group) = (home_mhz?, group_mhz?);
+    (home != group).then(|| {
+        format!(
+            "channel: this computer's Wi-Fi is on {} but the TV picked {} for mirroring. The Wi-Fi card switches \
+             between them, which adds delay. Disconnect this computer from its Wi-Fi network (or use a cable) \
+             while mirroring.",
+            freq_label(home),
+            freq_label(group)
+        )
+    })
+}
+
 /// The TV's group channel from `p2p_peer`. `oper_freq` is the group when it is up; otherwise the listen channel,
 /// which on these TVs is the channel the group uses. Zero means "not set".
 pub fn peer_freq(peer: &BTreeMap<String, String>) -> Option<u32> {
@@ -256,6 +281,20 @@ mod tests {
     const INFO: &str = "<device-info>\n<udn>x</udn>\n<model-name>Roku TV</model-name>\n\
                         <wifi-mac>4C:50:DD:21:8B:C4</wifi-mac>\n<friendly-device-name>TCL</friendly-device-name>\n\
                         <user-device-name>Living Room</user-device-name>\n</device-info>";
+
+    #[test]
+    fn channel_mismatch_note() {
+        let wlo1 =
+            "Interface wlo1\n\tifindex 3\n\ttype managed\n\tchannel 44 (5220 MHz), width: 80 MHz, center1: 5210 MHz";
+        let group =
+            "Interface p2p-wlo1-mir\n\ttype P2P-client\n\tchannel 1 (2412 MHz), width: 20 MHz, center1: 2412 MHz";
+        assert_eq!(parse_info_freq(wlo1), Some(5220));
+        assert_eq!(parse_info_freq(group), Some(2412));
+        let n = channel_mismatch(Some(5220), Some(2412)).unwrap();
+        assert!(n.starts_with("channel: ") && n.contains("(channel 44)") && n.contains("(channel 1)"), "{n}");
+        assert_eq!(channel_mismatch(Some(5220), Some(5220)), None);
+        assert_eq!(channel_mismatch(None, Some(2412)), None);
+    }
 
     #[test]
     fn test_parse_device_info() {

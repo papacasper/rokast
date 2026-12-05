@@ -264,3 +264,12 @@ fn probe() {
     assert_eq!(probe_args("libx264").join(" "), "-f lavfi -i testsrc2=s=640x360:d=0.2 -c:v libx264");
     assert_eq!(probe_args("h264_vaapi")[..2], ["-vaapi_device", VAAPI_DEVICE]);
 }
+
+#[test]
+fn nvenc_hands_out_each_frame_at_once() {
+    let o = Opts { encoder: "h264_nvenc".into(), ..Opts::default() };
+    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("1.2.3.4"), Some(1), &o);
+    assert_eq!(at(&cmd, "-delay"), "0");
+    assert_eq!(at(&cmd, "-zerolatency"), "1");
+    assert_eq!(at(&cmd, "-bf"), "0");
+}

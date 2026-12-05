@@ -8,7 +8,11 @@ use std::process::{Command, Stdio};
 pub struct Prefs {
     pub target: String,
     pub res: u32,
+    /// Position in the app's bitrate list (main.rs BITRATES); which list it counts in is `rates`.
     pub bitrate: u32,
+    /// 0: saved by an app whose list was 4/8/12/20 Mbit/s; 1: 2/3/4/8/12/20 (2 and 3 added for weak Wi-Fi).
+    #[serde(default)]
+    pub rates: u32,
     pub audio: bool,
     /// AUDIO value (tv, both, off, app:<x>, device:<sink>); empty in pre-0.6 prefs: `audio` decides.
     #[serde(default)]
@@ -80,7 +84,17 @@ pub fn load_prefs() -> Prefs {
     std::fs::read_to_string(prefs_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Prefs { bitrate: 1, audio: true, ..Default::default() })
+        .map(migrate)
+        .unwrap_or(Prefs { bitrate: 3, rates: 1, audio: true, ..Default::default() })
+}
+
+/// Saved bitrate positions from the 4-entry list point at the same rate in the 6-entry one (2 entries in front).
+fn migrate(mut p: Prefs) -> Prefs {
+    if p.rates == 0 {
+        p.bitrate += 2;
+        p.rates = 1;
+    }
+    p
 }
 
 pub fn save_prefs(p: &Prefs) {
@@ -127,4 +141,18 @@ pub fn conf_value(key: &str) -> String {
         .filter_map(|l| l.split('#').next()?.trim().strip_prefix(key)?.trim_start().strip_prefix('=').map(|v| v.trim().to_string()))
         .last()
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_bitrate_choice_keeps_its_rate() {
+        let old: Prefs = serde_json::from_str(r#"{"target":"Living Room","res":0,"bitrate":1,"audio":true}"#).unwrap();
+        let p = migrate(old);
+        assert_eq!((p.bitrate, p.rates), (3, 1)); // 8M in 4/8/12/20 is 8M in 2/3/4/8/12/20
+        let again = migrate(p);
+        assert_eq!(again.bitrate, 3, "migrates once");
+    }
 }

@@ -277,7 +277,7 @@ ROKAST_TIMING=1 rokast selftest --seconds 10
 ```
 
 ```
-timing: summary capture_ms=12 qcap_ms=4 qout_ms=1 pipe_bytes=0 encode_ms=6 mux_ms=8 send_gap_ms=33 video_frames=30
+timing: summary capture_ms=12 qcap_ms=4 qout_ms=1 pipe_bytes=0 encode_ms=6 mux_ms=8 ffmpeg_ms=9 slowest=encode:6 send_gap_ms=33 video_frames=30
 timing: frame pts_time=1.234 t_capture_in_ms=1000 t_encode_out_ms=1006 t_send_ms=1008
 ```
 
@@ -287,6 +287,9 @@ timing: frame pts_time=1.234 t_capture_in_ms=1000 t_encode_out_ms=1006 t_send_ms
   1920x1080 frame is 3,110,400. A number that keeps growing means encode is behind capture.
 - `encode_ms`: frame read by ffmpeg → packet out of the encoder.
 - `mux_ms`: frame read → packet handed to UDP (encode plus the MPEG-TS mux).
+- `ffmpeg_ms` / `slowest`: ffmpeg's own frame-read → send figure and its slowest stage (ffmpeg 7.1 and newer print
+  it; on those, `encode_ms` / `mux_ms` stay `na` because each stage numbers frames differently). `slowest=encode:65`
+  at 30 fps means the encoder is holding frames.
 - `send_gap_ms`: time between video packets (about 33 at 30 fps, 17 at 60, when the sender is keeping up).
 - The `frame` line is one sample from that second. The `t_*` numbers are milliseconds since the pipeline started, so
   `t_send_ms - t_capture_in_ms` is the same delay as `mux_ms`.

@@ -4,6 +4,13 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **About 65 ms less delay on NVIDIA.** NVENC held each finished frame back by about two frames; it now hands it
+  out at once (`-delay 0 -zerolatency 1`). Measured on an RTX laptop at 1080p30: 69 ms to 4 ms per frame.
+- **`ROKAST_TIMING=1` works with ffmpeg 7.1 and newer.** It reported `na` and 0 frames there, and printed every
+  ffmpeg timestamp line; it now reads ffmpeg's own per-frame latency (`ffmpeg_ms`, `slowest`).
+- **A warning when the TV picks a different Wi-Fi channel** than this computer's network, printed (and shown in the
+  app) once mirroring starts. The TV chooses its channel each time, so this can change between sessions.
+- **The app offers 2 and 3 Mbit/s** for weak Wi-Fi. A bitrate chosen before keeps the same rate.
 - **One admin password per mirror, or none.** Starting a mirror asked twice, because the network setup ran many
   separate `sudo` commands. Those steps now go through one privileged helper. Polkit asks once per session;
   members of the `rokast` group are not asked. The password is never stored. Without polkit, the same helper is
