@@ -302,7 +302,8 @@ fn wpa_ok(own: bool, iface: &str, args: &[String]) -> Result<(), String> {
 fn nm_cmd(a: &[&str]) -> Result<(), String> {
     let ok = match a {
         ["status"] | ["p2p_find"] | ["p2p_peers"] | ["p2p_stop_find"] => true,
-        ["p2p_peer", mac] => mac_ok(mac),
+        // FIRST / NEXT-<mac>: walking the peer table when a direct p2p_peer is refused (link.rs, issue #2)
+        ["p2p_peer", peer] => mac_ok(peer) || *peer == "FIRST" || peer.strip_prefix("NEXT-").is_some_and(mac_ok),
         ["set", "device_name", name] => device_name_ok(name),
         ["set", "wifi_display", "1"] => true,
         ["set", "device_type", "10-0050F204-5"] => true,
@@ -1354,6 +1355,8 @@ mod tests {
             vec!["p2p_peers"],
             vec!["p2p_stop_find"],
             vec!["p2p_peer", "4e:50:dd:21:8b:c4"],
+            vec!["p2p_peer", "FIRST"],
+            vec!["p2p_peer", "NEXT-4e:50:dd:21:8b:c4"],
             vec!["set", "device_name", "My Laptop"],
             vec!["set", "wifi_display", "1"],
             vec!["wfd_subelem_set", "0", "000601101c440032"],
@@ -1428,6 +1431,8 @@ mod tests {
             vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "save_config"],
             vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "set", "password", "secret"],
             vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "wps_pbc", "any"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "p2p_peer", "NEXT-zz"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "p2p_peer", "LAST"],
             vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir", "p2p_find"],
             vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir", "set_network", "0", "ssid", "zz"],
             vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir", "wps_pbc", "not-a-mac"],
