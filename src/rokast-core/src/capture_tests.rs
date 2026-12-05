@@ -283,11 +283,9 @@ fn nvenc_hands_out_each_frame_at_once() {
 }
 
 #[test]
-fn ffmpeg_exit_restarts_then_fails() {
-    assert_eq!(on_ffmpeg_exit("exit status: 234", true, 0), OnExit::Restart(1));
-    assert_eq!(on_ffmpeg_exit("exit status: 234", true, 2), OnExit::Restart(3));
-    let OnExit::Fail(e) = on_ffmpeg_exit("exit status: 234", true, 3) else { panic!("gives up after 3") };
-    assert!(e.contains("exit status: 234") && e.contains("3 restarts"), "{e}");
-    let OnExit::Fail(w) = on_ffmpeg_exit("signal: 13", false, 0) else { panic!("wayland is not restarted") };
-    assert!(w.contains("nothing is being sent to the TV") && !w.contains("restarts"), "{w}");
+fn ffmpeg_lost_message() {
+    assert_eq!(
+        ffmpeg_lost("signal: 9 (SIGKILL)"),
+        "ffmpeg stopped (signal: 9 (SIGKILL)): nothing was being sent to the TV"
+    );
 }

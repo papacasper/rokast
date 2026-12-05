@@ -8,26 +8,40 @@ pub trait Link {
     /// Stream on `iface` until the session ends; sets `played` once the stream started.
     fn stream(&mut self, iface: &str, played: &mut bool) -> Result<(), Fail>;
     fn disconnect(&mut self);
+    /// True once if the last stream started and then lost ffmpeg: worth joining again.
+    fn take_lost(&mut self) -> bool {
+        false
+    }
 }
 
+/// Times a session joins the TV again after its stream was lost (ffmpeg stopped while the TV played).
+pub const MAX_RECONNECTS: u32 = 3;
+
 /// Join and stream; if that fails before the stream ever started, tear the link down and do it all once more
-/// (status: retrying). A failure after streaming began is not retried: the TV or the user ended it.
+/// (status: retrying). A failure after streaming began is not retried (the TV or the user ended it), unless the
+/// stream was lost on our side (`take_lost`): then it joins again, up to MAX_RECONNECTS (status: reconnecting).
 pub fn join_and_stream(link: &mut dyn Link, target: &str, say: &dyn Fn(&str), rounds: u32) -> Result<(), Fail> {
-    for r in 1..=rounds {
+    let (mut round, mut reconnects) = (1, 0);
+    loop {
         say(&format!("status: joining {target}"));
         say("joining the TV's Wi-Fi Direct group...");
         let mut played = false;
         let res = link.connect().and_then(|iface| link.stream(&iface, &mut played));
         match res {
             Ok(()) => return Ok(()),
-            Err(Fail::Err(e)) if !played && r < rounds => {
+            Err(Fail::Err(e)) if played && link.take_lost() && reconnects < MAX_RECONNECTS => {
+                reconnects += 1;
+                say(&format!("status: reconnecting {e}"));
+                link.disconnect();
+            }
+            Err(Fail::Err(e)) if !played && round < rounds => {
+                round += 1;
                 say(&format!("status: retrying {e}"));
                 link.disconnect();
             }
             Err(e) => return Err(e),
         }
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -40,6 +54,7 @@ mod tests {
         stream_fails: bool,
         played: bool,
         disc: u32,
+        lost: bool,
     }
 
     impl Link for Fake {
@@ -56,12 +71,15 @@ mod tests {
         fn disconnect(&mut self) {
             self.disc += 1;
         }
+        fn take_lost(&mut self) -> bool {
+            self.lost
+        }
     }
 
     /// (stdout, error, disconnects)
     fn run(connects: &[Result<&str, &str>], stream_fails: bool, played: bool) -> (String, Option<String>, u32) {
         let connects = connects.iter().map(|r| r.map(String::from).map_err(Fail::from)).collect();
-        let mut f = Fake { connects, stream_fails, played, disc: 0 };
+        let mut f = Fake { connects, stream_fails, played, disc: 0, lost: false };
         let out = RefCell::new(String::new());
         let say = |m: &str| out.borrow_mut().push_str(&format!("{m}\n"));
         let res = join_and_stream(&mut f, "Living Room", &say, 2);
@@ -113,8 +131,30 @@ mod tests {
 
     #[test]
     fn a_stop_is_not_retried() {
-        let mut f = Fake { connects: vec![Err(Fail::Stop)], stream_fails: false, played: false, disc: 0 };
+        let mut f = Fake { connects: vec![Err(Fail::Stop)], stream_fails: false, played: false, disc: 0, lost: false };
         assert_eq!(join_and_stream(&mut f, "TV", &|_| {}, 2), Err(Fail::Stop));
         assert_eq!(f.disc, 0);
+    }
+
+    #[test]
+    fn lost_stream_joins_again_up_to_the_limit() {
+        let connects = (0..5).map(|_| Ok("p2p-wlo1-mir".to_string())).collect();
+        let mut f = Fake { connects, stream_fails: true, played: true, disc: 0, lost: true };
+        let out = RefCell::new(String::new());
+        let say = |m: &str| out.borrow_mut().push_str(&format!("{m}\n"));
+        let res = join_and_stream(&mut f, "Living Room", &say, 2);
+        assert!(matches!(res, Err(Fail::Err(_))));
+        let out = out.into_inner();
+        assert_eq!(out.matches("status: reconnecting").count(), MAX_RECONNECTS as usize, "{out}");
+        assert_eq!(f.disc, MAX_RECONNECTS);
+        assert!(!out.contains("status: retrying"));
+    }
+
+    #[test]
+    fn stream_ended_by_the_tv_is_not_joined_again() {
+        let (out, err, disc) = run(&[Ok("p2p-wlo1-mir"), Ok("p2p-wlo1-mir")], true, true);
+        assert!(err.is_some());
+        assert!(!out.contains("status: reconnecting") && !out.contains("status: retrying"));
+        assert_eq!(disc, 0);
     }
 }

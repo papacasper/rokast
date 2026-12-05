@@ -273,28 +273,10 @@ fn secs(ms: i32) -> String {
     format!("{:.3}", f64::from(ms) / 1000.0)
 }
 
-/// Restarts of an ffmpeg that exits while the TV is playing, before the mirror gives up.
-pub const MAX_RESTARTS: u32 = 3;
-
-/// What to do when ffmpeg has exited while the TV was playing.
-#[derive(Debug, PartialEq, Eq)]
-pub enum OnExit {
-    /// Start it again with the same command; the number is this restart (1-based).
-    Restart(u32),
-    /// End the mirror with this error (the app shows "Couldn't mirror" instead of a frozen picture).
-    Fail(String),
-}
-
-/// `restartable`: plain ffmpeg (X11). The Wayland path also has GStreamer on the screen-cast fd, so it ends.
-pub fn on_ffmpeg_exit(status: &str, restartable: bool, restarts: u32) -> OnExit {
-    if restartable && restarts < MAX_RESTARTS {
-        return OnExit::Restart(restarts + 1);
-    }
-    let why = if restartable { format!(", {MAX_RESTARTS} restarts did not keep it running") } else { String::new() };
-    OnExit::Fail(format!(
-        "ffmpeg stopped ({status}){why}: nothing is being sent to the TV. Its last lines are in the log \
-         (rokast doctor --report)"
-    ))
+/// The error when ffmpeg exits while the TV is playing. The session joins the TV again (session.rs): restarting
+/// ffmpeg alone brought the picture back on a Roku but not the sound.
+pub fn ffmpeg_lost(status: &str) -> String {
+    format!("ffmpeg stopped ({status}): nothing was being sent to the TV")
 }
 
 /// ffmpeg, optionally fed by a GStreamer PipeWire capture (the Wayland path).

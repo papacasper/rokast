@@ -12,7 +12,7 @@ use rokast_core::stop::{self, Fail};
 use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
 use rokast_core::{lan, p2p::Roku, update};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::process::exit;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -27,14 +27,6 @@ fn say(m: &str) {
     println!("{m}");
 }
 
-/// The running ffmpeg and what it takes to start it again.
-struct Running {
-    pipeline: Pipeline,
-    cmd: Vec<String>,
-    restartable: bool,
-    restarts: u32,
-}
-
 struct RealLink<'a> {
     radio: Wpa,
     dev: String,
@@ -46,6 +38,7 @@ struct RealLink<'a> {
     router: Router,     // its Drop restores the sound in any exit path
     fitter: Fitter,     // and this one the screen mode
     extender: Extender, // and this one the TV screen (SCREEN=extend)
+    lost: bool,         // the last stream lost ffmpeg while the TV played (session.rs joins again)
 }
 
 impl Link for RealLink<'_> {
@@ -67,21 +60,14 @@ impl Link for RealLink<'_> {
         let mut lease: Option<Receiver<_>> = Some(rx);
         let mut deadline: Option<Instant> = None;
         // ffmpeg once the TV plays, shared with `poll`, which notices when it exits (it used to freeze the picture)
-        let ff: RefCell<Option<Running>> = RefCell::new(None);
-        let (penv, display) = (self.radio.env.clone(), self.conf["DISPLAY"].clone());
+        let ff: RefCell<Option<Pipeline>> = RefCell::new(None);
+        let lost = Cell::new(false);
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
-            if let Some(r) = ff.borrow_mut().as_mut() {
-                if let Ok(Some(st)) = r.pipeline.ffmpeg().try_wait() {
-                    match capture::on_ffmpeg_exit(&st.to_string(), r.restartable, r.restarts) {
-                        capture::OnExit::Restart(n) => {
-                            say(&format!("ffmpeg stopped ({st}); starting it again ({n}/{})", capture::MAX_RESTARTS));
-                            r.pipeline =
-                                capture::start(&r.cmd, &display, &penv, None).map_err(|e| format!("ffmpeg: {e}"))?;
-                            r.restarts = n;
-                        }
-                        capture::OnExit::Fail(e) => return Err(e.into()),
-                    }
+            if let Some(p) = ff.borrow_mut().as_mut() {
+                if let Ok(Some(st)) = p.ffmpeg().try_wait() {
+                    lost.set(true); // session.rs joins the TV again: a restarted ffmpeg alone left the Roku silent
+                    return Err(capture::ffmpeg_lost(&st.to_string()).into());
                 }
             }
             if let Some(rx) = &lease {
@@ -184,8 +170,7 @@ impl Link for RealLink<'_> {
             *played = true;
             let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
             let pipeline = capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
-            let restartable = feeder.is_none();
-            *ff.borrow_mut() = Some(Running { pipeline, cmd, restartable, restarts: 0 });
+            *ff.borrow_mut() = Some(pipeline);
             let a = if audio { n.audio.as_str() } else { "no audio" };
             status("streaming", &format!("{}x{}@{} {a}", n.width, n.height, sent.fps));
             // it played: remember it, so it can be mirrored to again by name, off the LAN, without typing its MAC
@@ -207,9 +192,10 @@ impl Link for RealLink<'_> {
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
         let res = src.serve(&l, &mut poll, &mut on_play);
-        if let Some(mut r) = ff.into_inner() {
-            r.pipeline.terminate(Duration::from_secs(5));
+        if let Some(mut p) = ff.into_inner() {
+            p.terminate(Duration::from_secs(5));
         }
+        self.lost = lost.get();
         self.router.restore(); // before a retry joins again, and so the laptop has its sound back at once
         self.fitter.restore();
         self.extender.restore();
@@ -218,6 +204,10 @@ impl Link for RealLink<'_> {
 
     fn disconnect(&mut self) {
         self.radio.disconnect(&self.dev, None);
+    }
+
+    fn take_lost(&mut self) -> bool {
+        std::mem::take(&mut self.lost)
     }
 }
 
@@ -321,6 +311,7 @@ fn steps(
         router,
         fitter,
         extender,
+        lost: false,
     };
     session::join_and_stream(&mut real, &target.name, &say, 2)
 }
