@@ -61,7 +61,7 @@ const XRANDR: &str =
 fn test_rtp_output_and_profile() {
     let o = Opts { monitor: Some("m.monitor".into()), ..Opts::default() };
     let cmd = build_cmd(&neg(1920, 1080, 30, "baseline"), Some("192.168.49.2"), Some(22222), &o);
-    assert_eq!(cmd.last().unwrap(), "rtp://192.168.49.2:19000?localport=22222&pkt_size=1316");
+    assert_eq!(cmd.last().unwrap(), "rtp://192.168.49.2:19000?localport=22222&pkt_size=1316&buffer_size=65536");
     assert_eq!(at(&cmd, "-profile:v"), "baseline");
     assert!(cmd.iter().any(|a| a == "pulse"));
     assert!(!cmd.iter().any(|a| a == "-itsoffset"));
@@ -84,6 +84,71 @@ fn test_vaapi_uploads_frames_to_gpu() {
     let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &opts("h264_vaapi"));
     assert!(idx(&cmd, "-vaapi_device") < idx(&cmd, "-i"));
     assert!(at(&cmd, "-vf").ends_with("format=nv12,hwupload"));
+    assert_eq!(at(&cmd, "-bufsize"), "1M");
+    assert_eq!(at(&cmd, "-async_depth"), "1");
+    assert_eq!(at(&cmd, "-max_interleave_delta"), "100000");
+}
+
+#[test]
+fn vaapi_cqp_when_the_driver_has_no_cbr() {
+    let o = Opts { rc: RateControl::Cqp, ..opts("h264_vaapi") };
+    let cmd = build_cmd(&neg(1280, 720, 30, "high"), Some("192.168.49.2"), Some(1), &o);
+    assert_eq!(at(&cmd, "-rc_mode"), "CQP");
+    assert_eq!(at(&cmd, "-qp"), "23");
+    assert!(!cmd.iter().any(|a| a == "-bufsize"), "CQP has no VBV buffer");
+}
+
+#[test]
+fn encoder_choice_falls_back_when_cbr_fails() {
+    let fail = |msg: &str| Probe { ok: false, error: msg.into() };
+    let ok = Probe { ok: true, error: String::new() };
+    let cbr = choose_encoder("h264_vaapi", |enc, rc| {
+        assert_eq!(enc, "h264_vaapi");
+        assert_eq!(rc, RateControl::Cbr);
+        ok.clone()
+    })
+    .unwrap();
+    assert_eq!(cbr.label(), "h264_vaapi CBR");
+    assert!(cbr.note.is_none());
+    let mut calls = Vec::new();
+    let cqp = choose_encoder("h264_vaapi", |enc, rc| {
+        calls.push((enc.to_string(), rc));
+        if rc == RateControl::Cbr {
+            fail("Driver does not support CBR RC mode (supported modes: CQP)")
+        } else {
+            ok.clone()
+        }
+    })
+    .unwrap();
+    assert_eq!(cqp.rc, RateControl::Cqp);
+    let note = cqp.note.expect("CBR failure is reported");
+    assert!(note.contains("intel-media-driver") && note.contains("intel-media-va-driver-non-free"), "{note}");
+    assert!(note.contains("CQP"), "{note}");
+    let soft = choose_encoder("auto", |enc, rc| {
+        if enc == "h264_nvenc" {
+            return fail("no nvenc");
+        }
+        if enc == "h264_vaapi" {
+            return fail(if rc == RateControl::Cbr { "no CBR" } else { "no device" });
+        }
+        if enc == "libx264" {
+            return ok.clone();
+        }
+        fail("no")
+    })
+    .unwrap();
+    assert_eq!(soft.name, "libx264");
+    assert!(soft.note.as_deref().unwrap().contains("Using libx264."), "{:?}", soft.note);
+    assert_eq!(choose_encoder("libx264", |_, _| fail("not called")).unwrap().name, "libx264");
+    let _ = calls;
+}
+
+#[test]
+fn video_input_queue_is_two_frames() {
+    let cmd = build_cmd(&neg(1280, 720, 30, "high"), Some("1.2.3.4"), Some(1), &Opts::default());
+    assert_eq!(at(&cmd, "-thread_queue_size"), "2");
+    assert!(idx(&cmd, "-thread_queue_size") < idx(&cmd, "x11grab"));
+    assert_eq!(at(&cmd, "-probesize"), "32");
 }
 
 #[test]
@@ -125,6 +190,12 @@ fn test_raw_stdin_input_for_wayland() {
     assert_eq!(&cmd[i..i + 9], want);
     // frames arrive as the screen updates: stamped on arrival, made constant-rate on the way out
     assert_eq!(cmd[i - 3..i], ["-use_wallclock_as_timestamps", "1", "-f"]);
+    // already exactly 1280x720 from GStreamer: no second scale
+    assert!(!cmd.iter().any(|a| a == "-vf"));
+    let timed = Opts { source: "raw".into(), timing: true, ..Opts::default() };
+    let cmd = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &timed);
+    assert_eq!(at(&cmd, "-loglevel"), "info");
+    assert!(cmd.iter().any(|a| a == "-debug_ts"));
     assert_eq!(at(&cmd, "-fps_mode:v"), "cfr");
     assert_eq!(at(&cmd, "-r:v"), "60");
     let x11 = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &Opts::default());

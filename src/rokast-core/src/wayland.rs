@@ -271,12 +271,22 @@ pub fn gst_cmd(
 ) -> Vec<String> {
     let caps = format!("video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1");
     let size = virt.map(|(w, h)| format!(",width={w},height={h}")).unwrap_or_default();
-    let queue = |leaky: bool| {
-        let mut q = vec!["queue", "max-size-buffers=2", "max-size-bytes=0", "max-size-time=0"];
+    // The first queue is leaky and holds 2 buffers: conversion can be a frame behind without blocking PipeWire
+    // (a blocked screen-cast consumer makes the compositor keep extra buffers, which is more delay). The queue
+    // after conversion holds 1: every buffer there is a finished frame waiting to be written, so 2 was a frame
+    // of delay for nothing. Names are what ROKAST_TIMING's latency tracer reports.
+    let queue = |name: &str, buffers: u8, leaky: bool| {
+        let mut q = vec![
+            "queue".to_string(),
+            format!("name={name}"),
+            format!("max-size-buffers={buffers}"),
+            "max-size-bytes=0".into(),
+            "max-size-time=0".into(),
+        ];
         if leaky {
-            q.push("leaky=downstream");
+            q.push("leaky=downstream".into());
         }
-        q.into_iter().map(String::from).collect::<Vec<_>>()
+        q
     };
     #[rustfmt::skip]
     let mut v: Vec<String> = vec![
@@ -286,14 +296,14 @@ pub fn gst_cmd(
         "keepalive-time=100".into(), "always-copy=true".into(),
         "!".into(), format!("video/x-raw{size},max-framerate={fps}/1;video/x-raw{size}"), "!".into(),
     ];
-    v.extend(queue(true));
+    v.extend(queue("qcap", 2, true));
     if convertscale {
         v.extend(["!", "videoconvertscale", "add-borders=true", "n-threads=4", "!"].map(String::from));
     } else {
         v.extend(["!", "videoconvert", "n-threads=4", "!", "videoscale", "add-borders=true", "!"].map(String::from));
     }
     v.extend([caps, "!".into()]);
-    v.extend(queue(false));
+    v.extend(queue("qout", 1, false));
     v.extend(["!", "fdsink", "fd=1", "sync=false"].map(String::from));
     v
 }
@@ -318,7 +328,10 @@ mod tests {
         assert!(cmd.iter().any(|a| a == "video/x-raw,max-framerate=30/1;video/x-raw"));
         assert!(!cmd.iter().any(|a| a == "videorate" || a.contains("width=1920,height=1080,max")));
         let q = cmd.iter().position(|a| a == "queue").expect("a queue after the source");
-        assert!(cmd[q..q + 5].contains(&"leaky=downstream".to_string()));
+        assert!(cmd[q..q + 6].contains(&"leaky=downstream".to_string()));
+        assert!(cmd[q..q + 6].contains(&"name=qcap".to_string()));
+        assert!(cmd.iter().any(|a| a == "name=qout"));
+        assert!(cmd.iter().any(|a| a == "max-size-buffers=1"));
     }
 
     #[test]

@@ -8,6 +8,19 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   separate `sudo` commands. Those steps now go through one privileged helper. Polkit asks once per session;
   members of the `rokast` group are not asked. The password is never stored. Without polkit, the same helper is
   started once through `sudo`.
+- **Less delay in the capture and send path.** The video input queue is 2 frames instead of 8, the queue in front of
+  ffmpeg holds 1 frame, VAAPI keeps a single frame in flight and uses the same 1 Mbit rate-control buffer as the other
+  encoders, the muxer will not hold more than 100 ms waiting on the other stream (it would hold 10 s), and the RTP
+  socket buffer is capped at 64 KB. Wayland frames are no longer scaled a second time. A 1 second GOP and no B-frames
+  are unchanged: with no B-frames the GOP does not add steady-state delay.
+- **`ROKAST_TIMING=1`** prints capture, encode and send timestamps and the queue between GStreamer and ffmpeg once a
+  second, on stderr, during `rokast start` and `rokast selftest`. See the README.
+- **`rokast doctor` actually encodes a few frames with h264_vaapi in CBR**, which is what the stream uses. The free
+  Intel driver often only has CQP and used to be reported as fine. Doctor says so and names the non-free
+  intel-media-driver (`intel-media-va-driver-non-free` on Debian/Ubuntu). The stream then uses CQP, or libx264 if
+  VAAPI cannot encode at all.
+- **`rokast doctor` warns when this computer and the TV's Wi-Fi Direct group are on different channels.** One card
+  hops between them while streaming, which shows up as missed beacons and extra delay.
 
 ## 0.9.0-beta.3
 

@@ -46,6 +46,8 @@ fn build_cmd(a: &Value) -> Vec<String> {
         out: opt_str(&o["out"]),
         seconds: o["seconds"].as_u64().map(|x| x as u32),
         geometry,
+        rc: capture::RateControl::Cbr,
+        timing: false,
     };
     let port = a["server_port"].as_u64().map(|p| p as u16);
     capture::build_cmd(&neg(&a["n"]), a["sink_ip"].as_str(), port, &opts)

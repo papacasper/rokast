@@ -89,8 +89,11 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     match capture::pick_encoder(&conf["ENCODER"]) {
         Ok(enc) => {
-            c.chk(&format!("encoder {enc} (ENCODER={})", conf["ENCODER"]), true, "");
-            if enc == "libopenh264" {
+            if let Some(note) = &enc.note {
+                println!("note  {note}");
+            }
+            c.chk(&format!("encoder {} (ENCODER={})", enc.label(), conf["ENCODER"]), true, "");
+            if enc.name == "libopenh264" {
                 println!("note  {}", capture::BETTER_ENCODER);
             }
         }
@@ -205,6 +208,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             c.chk(&format!("target {} on LAN", repr(target)), rokus.iter().any(|r| same(&r.name)), "");
         }
     }
+    wifi_channels(env, target, &known, &rokus);
     if report {
         let last = joinlog::latest(env);
         println!("last join failure: {}", last.as_ref().map(|p| p.display().to_string()).unwrap_or("none kept".into()));
@@ -218,4 +222,38 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         }
     }
     std::process::exit(if c.ok { 0 } else { 1 })
+}
+
+/// Warn when this computer's Wi-Fi channel and the TV's Wi-Fi Direct group channel differ. One card hops between
+/// them while streaming (missed beacons, extra delay). Quiet when either channel is unknown: a cold peer cache
+/// is not a failure, and a laptop that is not on Wi-Fi is not hopping.
+fn wifi_channels(
+    env: &rokast_core::Env,
+    target: &str,
+    known: &[rokast_core::known::KnownTv],
+    rokus: &[rokast_core::p2p::Roku],
+) {
+    let Ok(dev) = lan::p2p_dev_iface(env) else { return };
+    let Ok(wifi) = lan::wifi_iface(env) else { return };
+    let link = lan::sh(&["iw", "dev", &wifi, "link"], false, env).unwrap_or_default();
+    let Some(home) = lan::parse_link_freq(&link) else { return };
+    let targets = lan::channel_targets(target, known, rokus);
+    if targets.is_empty() {
+        return;
+    }
+    let tvs: Vec<(String, Option<u32>)> = targets
+        .into_iter()
+        .map(|(name, mac)| {
+            let text =
+                lan::sh(&["sudo", "wpa_cli", "-p", rokast_core::p2p::CTRL, "-i", &dev, "p2p_peer", &mac], false, env)
+                    .unwrap_or_default();
+            (name, lan::peer_freq(&rokast_core::p2p::parse_peer(&text)))
+        })
+        .collect();
+    for line in lan::channel_lines(home, &tvs) {
+        match line {
+            lan::ChannelLine::Ok(s) => println!("ok    {s}"),
+            lan::ChannelLine::Note(s) => println!("note  {s}"),
+        }
+    }
 }

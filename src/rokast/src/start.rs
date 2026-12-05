@@ -32,6 +32,7 @@ struct RealLink<'a> {
     target: Roku,
     conf: &'a Conf,
     geometry: Option<Monitor>,
+    rc: capture::RateControl,
     cast: Option<&'a ScreenCast>,
     router: Router,     // its Drop restores the sound in any exit path
     fitter: Fitter,     // and this one the screen mode
@@ -135,6 +136,8 @@ impl Link for RealLink<'_> {
                 out: None,
                 seconds: None,
                 geometry,
+                rc: self.rc,
+                timing: rokast_core::timing::enabled(&self.radio.env),
             };
             let cmd = capture::build_cmd(&sent, Some(ip), Some(port), &opts);
             let feeder = cast.map(|c| {
@@ -221,8 +224,11 @@ fn steps(
     say(&format!("target: {} ({ip}, p2p {})", target.name, target.p2p_mac));
     stop::check()?;
     let enc = capture::pick_encoder(&conf["ENCODER"])?; // probe before joining: the TV's RTSP window is short
-    conf.insert("ENCODER".into(), enc.clone());
-    say(&format!("encoder: {enc}"));
+    if let Some(note) = &enc.note {
+        say(note);
+    }
+    conf.insert("ENCODER".into(), enc.name.clone());
+    say(&format!("encoder: {}", enc.label()));
     stop::check()?;
     let router = Router::new(&conf["AUDIO"], &ctx.env)?; // a bad AUDIO= fails here, before joining
     if audio::recover(&ctx.env) {
@@ -277,6 +283,7 @@ fn steps(
         target: target.clone(),
         conf,
         geometry,
+        rc: enc.rc,
         cast: cast.as_ref(),
         router,
         fitter,
