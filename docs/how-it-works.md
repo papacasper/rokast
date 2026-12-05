@@ -124,8 +124,9 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    size, so ffmpeg does not scale them a second time. The encode and RTP side is the same low-delay setup on X11:
    no B-frames, no lookahead, a 1 second GOP (shorter does not cut steady-state delay when there are no B-frames, and
    it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
-   The muxer will not hold more than 100 ms of one stream waiting for the other (ffmpeg's default is 10 s, and the
-   video clock and the audio clock are not the same clock). The RTP socket send buffer is capped at 64 KB. h264_vaapi
+   The muxer keeps ffmpeg's default interleaving: the sound's timestamps trail the picture's by about 110 ms, and a
+   smaller cap (tried: 100 ms) sent packets out of order and the rtp muxer aborted. NVENC runs with `-delay 0
+   -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. h264_vaapi
    is probed with those CBR settings; a driver that only has CQP (the free Intel build) is used in CQP, or libx264 if
    VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`). `keepalive-time`
    makes PipeWire repeat the last frame on a static screen, so the TV keeps getting a steady stream. Older tools get

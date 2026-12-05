@@ -4,6 +4,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Fix: the picture froze after about 30 seconds** (beta.6, ffmpeg "non monotonically increasing dts"). The muxer
+  no longer caps how far picture may run ahead of sound: the sound's timestamps trail by about 110 ms, so the cap
+  sent packets out of order once NVENC stopped holding frames. With sound on, the picture waits for it again.
 - **About 65 ms less delay on NVIDIA.** NVENC held each finished frame back by about two frames; it now hands it
   out at once (`-delay 0 -zerolatency 1`). Measured on an RTX laptop at 1080p30: 69 ms to 4 ms per frame.
 - **`ROKAST_TIMING=1` works with ffmpeg 7.1 and newer.** It reported `na` and 0 frames there, and printed every

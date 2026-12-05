@@ -18,10 +18,6 @@ pub const VAAPI_CQP_QP: u8 = 23;
 /// Kernel UDP send buffer for the RTP socket. The default is ~200 KB, which at 4 Mbit/s is several hundred
 /// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
 pub const RTP_BUFFER_BYTES: u32 = 65_536;
-/// How far one stream may run ahead of the other in the muxer, in microseconds. ffmpeg's default is 10 seconds:
-/// video is stamped from the wall clock and audio from the sound device, and a skew between those clocks holds
-/// picture until the sound "catches up".
-pub const INTERLEAVE_US: u32 = 100_000;
 
 /// CBR is what the stream asks for. CQP is the h264_vaapi fallback when the driver rejects CBR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -597,8 +593,10 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         }
         add(&["-ar", "48000", "-ac", "2", "-af", "aresample=async=1:first_pts=0"]);
     }
-    let interleave = INTERLEAVE_US.to_string();
-    add(&["-muxdelay", "0", "-muxpreload", "0", "-max_interleave_delta", &interleave, "-flush_packets", "1"]);
+    // No -max_interleave_delta cap: the sound's stamps trail the picture's by ~110 ms (measured, PulseAudio
+    // monitor), so a smaller cap lets a video packet out before older audio, and the rtp muxer then aborts on
+    // non-monotonic dts ("Conversion failed!" after ~30 s, picture frozen). ffmpeg's default holds instead.
+    add(&["-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1"]);
     add(&["-mpegts_flags", "+resend_headers", "-pat_period", "0.2"]);
     if let Some(out) = o.out.as_deref().filter(|s| !s.is_empty()) {
         if let Some(s) = o.seconds.filter(|s| *s > 0) {

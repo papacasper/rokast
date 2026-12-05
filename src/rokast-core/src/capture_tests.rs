@@ -86,7 +86,7 @@ fn test_vaapi_uploads_frames_to_gpu() {
     assert!(at(&cmd, "-vf").ends_with("format=nv12,hwupload"));
     assert_eq!(at(&cmd, "-bufsize"), "1M");
     assert_eq!(at(&cmd, "-async_depth"), "1");
-    assert_eq!(at(&cmd, "-max_interleave_delta"), "100000");
+    assert!(!cmd.iter().any(|a| a == "-max_interleave_delta"), "a cap below the audio lag crashes the rtp muxer");
 }
 
 #[test]
