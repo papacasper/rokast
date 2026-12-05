@@ -56,6 +56,7 @@ jobs:
           git archive --prefix="$name/" HEAD | tar -x -C dist
           install -Dm755 ui/target/release/rokast-ui "dist/$name/ui/target/release/rokast-ui"
           install -Dm755 target/release/rokast "dist/$name/target/release/rokast"
+          install -Dm755 target/release/rokast-helper "dist/$name/target/release/rokast-helper"
           tar -C dist -czf "$name-x86_64-linux.tar.gz" "$name"
           cp ui/target/release/rokast-ui rokast-ui-x86_64-linux
           sha256sum "$name-x86_64-linux.tar.gz" rokast-ui-x86_64-linux "rokast_${v}_amd64.deb" \

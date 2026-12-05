@@ -23,6 +23,7 @@ release() {   # release <version>: a tarball-like folder (no .git) with a stub p
     mkdir -p "$d/ui/target/release"
     printf '#!/bin/sh\necho stub-ui %s\n' "$1" > "$d/ui/target/release/rokast-ui"; chmod +x "$d/ui/target/release/rokast-ui"
     install -Dm755 "$repo/target/release/rokast" "$d/target/release/rokast"
+    install -Dm755 "$repo/target/release/rokast-helper" "$d/target/release/rokast-helper"
     echo "$d"
 }
 inst() { PATH="/usr/bin:/bin" "$1/scripts/install" "${@:2}" > "$t/out" 2>&1 || { cat "$t/out"; return 1; }; }

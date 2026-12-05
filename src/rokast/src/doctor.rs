@@ -138,6 +138,30 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             c.chk("TV screen", false, "a crashed session left the TV screen in place: run rokast doctor --fix");
         }
     }
+    let privs = rokast_core::privops::install_status(env);
+    match &privs.helper {
+        Some(p) => c.chk(&format!("privileged helper: {}", p.display()), true, ""),
+        None => c.chk("privileged helper", false, "rokast-helper is missing; rebuild or reinstall rokast"),
+    }
+    // A package (or scripts/install-priv) ships the policy. A git checkout that has not installed it still
+    // works: one sudo of the helper. Don't fail doctor for that.
+    let installed = privs.packaged || privs.policy || privs.sudoers || privs.rules || privs.pkla;
+    if installed {
+        let policy_bad = "reinstall rokast (the polkit policy is missing or not auth_admin_keep)";
+        c.chk("polkit policy", privs.policy, policy_bad);
+        c.chk("rokast group rule", privs.rules && privs.pkla, "reinstall rokast (polkit rule for the rokast group)");
+        c.chk("sudoers fallback", privs.sudoers, "reinstall rokast (/etc/sudoers.d/rokast)");
+    } else {
+        println!(
+            "note  one password prompt per mirror; scripts/install-priv installs polkit and lets the rokast group skip it"
+        );
+    }
+    if privs.in_group && (privs.rules || privs.pkla || privs.sudoers) {
+        println!("note  rokast group: this account can skip the admin password");
+    } else if privs.rules || privs.pkla || privs.sudoers {
+        let user = env.get("USER").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("USER");
+        println!("note  skip the password: sudo usermod -aG rokast {user}   (then log out and back in)");
+    }
     match lan::p2p_dev_iface(env) {
         Ok(_) => c.chk("p2p-dev interface", true, ""),
         Err(e) => c.chk("p2p-dev interface", false, &e),

@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **One admin password per mirror, or none.** Starting a mirror asked twice, because the network setup ran many
+  separate `sudo` commands. Those steps now go through one privileged helper. Polkit asks once per session;
+  members of the `rokast` group are not asked. The password is never stored. Without polkit, the same helper is
+  started once through `sudo`.
+
 ## 0.9.0-beta.3
 
 Pre-release for testing: `rokast update` and the update notice skip it; install it from the release page.

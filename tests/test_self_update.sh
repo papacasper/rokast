@@ -35,6 +35,7 @@ tree() {   # tree <version>: a release folder like the tarball's (tracked files,
     mkdir -p "$d/ui/target/release"
     printf '#!/bin/sh\necho stub-ui %s\n' "$1" > "$d/ui/target/release/rokast-ui"; chmod +x "$d/ui/target/release/rokast-ui"
     install -Dm755 "$cli" "$d/target/release/rokast"
+    install -Dm755 "$repo/target/release/rokast-helper" "$d/target/release/rokast-helper"
     echo "$d"
 }
 

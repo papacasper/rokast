@@ -58,7 +58,7 @@ with the output of `rokast doctor --report`.
 
 Limitations:
 - Needs **NetworkManager** with Wi-Fi P2P available (`sudo ls /run/wpa_supplicant` shows `p2p-dev-<wifi>`).
-- Uses `sudo` for the network setup (interface creation, wpa_supplicant, dhcpcd).
+- Uses a privileged helper for the network setup (interface creation, wpa_supplicant, dhcpcd). One admin password per run; members of the `rokast` group are not asked, and the password is never stored.
 - VAAPI needs your GPU's VA-API driver: `intel-media-driver` (Intel Broadwell and newer; the old `libva-intel-driver`
   does not support recent chips) or Mesa's VA-API driver (AMD). `ENCODER=auto` only picks VAAPI if a test encode
   succeeds, otherwise it falls back to libx264.
@@ -134,6 +134,16 @@ Then run `rokast doctor`. Update with your package manager (or a newer package).
    (Without installing, everything also runs straight from the folder: `scripts/build-supplicant` once, then
    `scripts/rokast ...`.)
 
+   **Password.** A mirror asks for your password once, through polkit (or once through `sudo` where polkit is not
+   installed). It is not saved. To skip the prompt, join the `rokast` group and log out and back in:
+
+   ```bash
+   sudo usermod -aG rokast "$USER"    # packages create the group; from a git clone, run scripts/install-priv first
+   ```
+
+   `scripts/install-priv` installs the helper, the polkit policy and a sudoers rule that allows only that helper.
+   `rokast doctor` reports whether they are installed.
+
 ## Desktop app
 
 A small GTK 4 window (written in Rust) for people who'd rather click: pick the TV, quality,
@@ -161,7 +171,7 @@ scripts/install        # (step 2) builds it, or uses the release tarball's prebu
 rokast ui              # or launch from the menu; `rokast ui --tray` to start in the tray
 ```
 
-Without passwordless sudo, it asks for your password in a dialog (`zenity` or `kdialog`).
+It asks for your password once per mirror (a system dialog, or `zenity` / `kdialog` where polkit is not available). Members of the `rokast` group are not asked.
 Your last choices, the window size and whether Details is open are remembered in `~/.config/rokast/ui.json`.
 
 ## Usage
@@ -270,7 +280,7 @@ keeps its own desktop. `EXTEND_SIDE` puts it `left`, `above` or `below` instead.
 away and windows on it come back to the laptop; after a crash the next `rokast start` or `rokast doctor --fix` removes it.
 
 How: on X11 rokast makes a free video port of the laptop's Intel or AMD graphics look connected, with a screen
-description of the TV's size (a kernel debug setting, written as root through the same `sudo` used for Wi-Fi), so
+description of the TV's size (a kernel debug setting, written as root through the same privileged helper used for Wi-Fi), so
 the desktop treats it like a real monitor. `rokast doctor` (with `SCREEN=extend`) says whether this works here:
 **full**, or **basic** when there is no free port (NVIDIA-only laptops) or the kernel blocks debug settings
 (lockdown under some Secure Boot setups). In basic mode the TV area exists and is shown, but windows don't open or

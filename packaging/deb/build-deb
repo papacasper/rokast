@@ -38,5 +38,7 @@ Description: mirror your Linux screen to a Roku TV over native Miracast
  on the TV, and your normal Wi-Fi connection stays up. Includes a GTK 4
  desktop app with a tray icon; run "rokast doctor" to check your setup.
 EOF
+install -Dm755 "$root/packaging/deb/postinst" "$d/DEBIAN/postinst"
+printf '%s\n' /etc/sudoers.d/rokast > "$d/DEBIAN/conffiles"
 dpkg-deb --root-owner-group -Zxz --build "$d" "$out/rokast_${v}_amd64.deb" >/dev/null
 echo "$out/rokast_${v}_amd64.deb"

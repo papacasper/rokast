@@ -1,0 +1,1667 @@
+//! One privileged process for a whole mirror, instead of a `sudo` per command.
+//!
+//! `rokast start` used to run about twenty separate `sudo`s (`iw`, `ip`, `wpa_cli`, `dhcpcd`, `tee`, …).
+//! The desktop app sets `SUDO_ASKPASS`, so each of those was its own password dialog (sudo's timestamp does not
+//! always cover them: two overlap before the ticket is written, and a later cleanup is a new ticket). The
+//! password is never stored. The unprivileged process starts `rokast-helper` once:
+//!
+//!   * `pkexec`, with the shipped policy (`auth_admin_keep`: one prompt, remembered for the polkit session)
+//!     and a rule that lets the `rokast` group through with no prompt;
+//!   * if polkit cannot ask (not installed, no agent), one `sudo` of that same binary. `/etc/sudoers.d/rokast`
+//!     is `NOPASSWD` for the group and names only this binary, with no arguments.
+//!
+//! The helper then reads allow-listed requests on stdin until the mirror exits. It rebuilds every command
+//! itself (no shell, no caller-supplied argv) and refuses anything that is not a Wi-Fi Direct step rokast
+//! already performs: interface names, a MAC, the fixed `/run/rokast` files, a checked supplicant binary, and
+//! the two debugfs files `SCREEN=extend` writes.
+
+use crate::paths;
+use crate::proc;
+use crate::{p2p, Env};
+use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, ErrorKind, IsTerminal, Read, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::io::AsRawFd;
+use std::path::{Component, Path, PathBuf};
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+pub const PACKAGED_HELPER: &str = "/usr/lib/rokast/rokast-helper";
+const POLICY_PATH: &str = "/usr/share/polkit-1/actions/io.github.papacasper.rokast.policy";
+const RULES_PATH: &str = "/usr/share/polkit-1/rules.d/io.github.papacasper.rokast.rules";
+const PKLA_PATH: &str = "/var/lib/polkit-1/localauthority/10-vendor.d/io.github.papacasper.rokast.pkla";
+const SUDOERS_PATH: &str = "/etc/sudoers.d/rokast";
+const ACTION_ID: &str = "io.github.papacasper.rokast.helper";
+const SECURE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+/// Polkit's text agent must not run: the helper's stdin is the request pipe, and pkexec would read the
+/// password from it. The desktop agent (or, if there is none, one `sudo`) asks instead.
+const PKEXEC_AGENT_OFF: &str = "--disable-internal-agent";
+const MAX_LINE: usize = 64 * 1024;
+const MAX_CAPTURE: usize = 2 * 1024 * 1024;
+
+/// The supplicant config `start_own` writes. Kept here so the helper and the caller cannot drift.
+pub fn own_wpa_conf() -> String {
+    format!("ctrl_interface={}/ctrl\nupdate_config=0\np2p_disabled=1\n", p2p::OWN)
+}
+
+fn own_file(name: &str) -> String {
+    format!("{}/{name}", p2p::OWN)
+}
+
+/// A request the helper will consider. Every path it acts on is rebuilt from these fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum Op {
+    LsCtrl,
+    Wpa { own: bool, iface: String, args: Vec<String> },
+    ReadLog,
+    ReadPid,
+    WriteConf { text: String },
+    WriteForce { card: u32, connector: String, text: String },
+    WriteEdid { card: u32, connector: String, hex: String },
+    DebugfsExists { card: u32, connector: String },
+    IwAdd { wifi: String, iface: String },
+    IwType { iface: String },
+    IwDel { iface: String },
+    IpAddr { iface: String, mac: String },
+    IpUp { iface: String },
+    IpFlush { iface: String },
+    RmOwn,
+    MkdirOwn,
+    StartSupplicant { bin: String, iface: String },
+    KillOwn,
+    DhcpcdStop { iface: String },
+    DhcpcdLease { iface: String, timeout: u64 },
+}
+
+#[derive(Serialize, Deserialize)]
+struct Request {
+    id: u64,
+    timeout_ms: u64,
+    op: Op,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Response {
+    id: u64,
+    ok: bool,
+    code: i32,
+    stdout: String,
+    stderr: String,
+    error: String,
+}
+
+#[derive(Debug)]
+struct CmdResult {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+/// `IFNAMSIZ` is 16 including the trailing NUL, so 15 characters. No path separators, so a name cannot
+/// escape into another sysfs entry.
+fn iface_ok(name: &str) -> bool {
+    (1..=15).contains(&name.len())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+        && name != "."
+        && name != ".."
+        && !name.contains("..")
+}
+
+fn mac_ok(mac: &str) -> bool {
+    let mut parts = mac.split(':');
+    (0..6).all(|_| parts.next().is_some_and(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit())))
+        && parts.next().is_none()
+}
+
+/// The interface rokast created (`p2p-<wifi>-…`), never the real wifi and never NetworkManager's `p2p-dev-*`.
+fn group_iface(name: &str) -> Result<(), String> {
+    if iface_ok(name) && name.starts_with("p2p-") && !name.starts_with("p2p-dev-") {
+        Ok(())
+    } else {
+        Err("rejected: interface is not a rokast group iface".into())
+    }
+}
+
+/// `wpa_cli -i`: NetworkManager's `p2p-dev-*` or our group iface. Never the station iface.
+fn p2p_ctl_iface(name: &str) -> Result<(), String> {
+    if iface_ok(name) && name.starts_with("p2p-") {
+        Ok(())
+    } else {
+        Err("rejected: interface is not a P2P iface".into())
+    }
+}
+
+/// The real wifi `iw … interface add` hangs the new iface off.
+fn phy_iface(name: &str) -> Result<(), String> {
+    if iface_ok(name) && !name.starts_with("p2p-") {
+        Ok(())
+    } else {
+        Err("rejected: not a physical wifi interface".into())
+    }
+}
+
+fn device_name_ok(name: &str) -> bool {
+    (1..=32).contains(&name.len()) && name.chars().all(|c| c == ' ' || (!c.is_control() && c != '/' && c != '\\'))
+}
+
+fn hex_ok(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len() <= max && s.len().is_multiple_of(2) && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn unhex(s: &str) -> Result<Vec<u8>, String> {
+    if !hex_ok(s, 4096) {
+        return Err("rejected: not hex".into());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&s[i..i + 2], 16).map_err(|_| "rejected: not hex".into()))
+        .collect()
+}
+
+fn connector_ok(name: &str) -> bool {
+    let Some(rest) =
+        ["HDMI-A-", "HDMI-", "DP-", "DVI-I-", "DVI-D-", "DVI-A-", "DVI-"].iter().find_map(|p| name.strip_prefix(p))
+    else {
+        return false;
+    };
+    (1..=2).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn debugfs_ids(card: u32, connector: &str) -> Result<(), String> {
+    if card > 63 || !connector_ok(connector) {
+        Err("rejected: debugfs path".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn debugfs_path(card: u32, connector: &str, file: &str) -> Result<PathBuf, String> {
+    debugfs_ids(card, connector)?;
+    if file != "force" && file != "edid_override" {
+        return Err("rejected: debugfs file".into());
+    }
+    Ok(PathBuf::from(format!("/sys/kernel/debug/dri/{card}/{connector}/{file}")))
+}
+
+/// EDID 1.3 (128 bytes, header, checksum) or the literal `reset` that clears an override.
+fn edid_ok(data: &[u8]) -> bool {
+    data == b"reset"
+        || (data.len() == 128
+            && data[..8] == [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00]
+            && data.iter().fold(0u8, |a, b| a.wrapping_add(*b)) == 0)
+}
+
+/// Absolute path of a patched wpa_supplicant rokast itself would run. The trust walk (owner, mode) is separate:
+/// a matching suffix under `/tmp` must still be refused.
+fn supplicant_shape(path: &str) -> bool {
+    let p = Path::new(path);
+    if !p.is_absolute() || path.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    if p.components().any(|c| !matches!(c, Component::RootDir | Component::Normal(_))) {
+        return false;
+    }
+    let s = path.trim_end_matches('/');
+    s == paths::PACKAGED_SUPPLICANT
+        || s.ends_with("/rokast/supplicant/wpa_supplicant")
+        || s.ends_with("/vendor/hostap-src/wpa_supplicant/wpa_supplicant")
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NodeKind {
+    File,
+    Dir,
+}
+
+/// One path component of a binary we are about to exec as root.
+/// World-writable is always refused (someone else could swap the file). A directory the invoking user owns
+/// may be group-writable (home directories often are); a root-owned directory and the binary itself may not.
+fn node_ok(uid: u32, mode: u32, kind: NodeKind, invoker: u32) -> bool {
+    if mode & 0o002 != 0 {
+        return false;
+    }
+    match kind {
+        NodeKind::File => {
+            let exec = mode & 0o111 != 0;
+            let group_w = mode & 0o020 != 0;
+            exec && !group_w && (uid == 0 || uid == invoker)
+        }
+        NodeKind::Dir => {
+            if uid == invoker {
+                true
+            } else {
+                uid == 0 && mode & 0o020 == 0
+            }
+        }
+    }
+}
+
+fn invoker_uid() -> u32 {
+    for key in ["PKEXEC_UID", "SUDO_UID"] {
+        if let Some(id) = std::env::var(key).ok().and_then(|s| s.parse().ok()) {
+            return id;
+        }
+    }
+    // SAFETY: getuid has no preconditions.
+    unsafe { libc::getuid() }
+}
+
+/// Canonicalize `path` and refuse it unless every component is a real directory the invoker (or root) owns,
+/// and the file itself is the patched supplicant, executable, and not writable by anyone else.
+fn trust_supplicant(path: &Path, invoker: u32) -> Result<PathBuf, String> {
+    let text = path.to_string_lossy();
+    if !supplicant_shape(&text) {
+        return Err("rejected: supplicant path".into());
+    }
+    let canon = path.canonicalize().map_err(|_| "rejected: supplicant is not executable".to_string())?;
+    if !supplicant_shape(&canon.to_string_lossy()) {
+        return Err("rejected: supplicant path escapes the allowlist".into());
+    }
+    let mut acc = PathBuf::from("/");
+    let comps: Vec<_> = canon.components().collect();
+    for (i, c) in comps.iter().enumerate() {
+        let Component::Normal(name) = c else {
+            if matches!(c, Component::RootDir) {
+                continue;
+            }
+            return Err("rejected: supplicant path".into());
+        };
+        acc.push(name);
+        let meta = fs::symlink_metadata(&acc).map_err(|e| format!("rejected: supplicant path: {e}"))?;
+        if meta.file_type().is_symlink() {
+            return Err("rejected: symlink in supplicant path".into());
+        }
+        let last = i + 1 == comps.len();
+        if last && !meta.is_file() {
+            return Err("rejected: supplicant is not a file".into());
+        }
+        let kind = if last { NodeKind::File } else { NodeKind::Dir };
+        if !node_ok(meta.uid(), meta.mode(), kind, invoker) {
+            return Err(format!("rejected: untrusted path {}", acc.display()));
+        }
+    }
+    Ok(canon)
+}
+
+fn wpa_ok(own: bool, iface: &str, args: &[String]) -> Result<(), String> {
+    p2p_ctl_iface(iface)?;
+    if args.len() > 6 {
+        return Err("rejected: wpa_cli command not allowed".into());
+    }
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    if own {
+        own_cmd(&a)
+    } else {
+        nm_cmd(&a)
+    }
+}
+
+fn nm_cmd(a: &[&str]) -> Result<(), String> {
+    let ok = match a {
+        ["status"] | ["p2p_find"] | ["p2p_peers"] | ["p2p_stop_find"] => true,
+        ["p2p_peer", mac] => mac_ok(mac),
+        ["set", "device_name", name] => device_name_ok(name),
+        ["set", "wifi_display", "1"] => true,
+        ["set", "device_type", "10-0050F204-5"] => true,
+        ["wfd_subelem_set", "0", ie] => *ie == p2p::WFD_SOURCE_IE,
+        ["p2p_prov_disc", mac, "pbc", "join"] => mac_ok(mac),
+        ["p2p_group_remove", iface] => group_iface(iface).is_ok(),
+        _ => false,
+    };
+    ok.then_some(()).ok_or_else(|| "rejected: wpa_cli command not allowed".into())
+}
+
+fn own_cmd(a: &[&str]) -> Result<(), String> {
+    let ok = match a {
+        ["status"] | ["terminate"] | ["list_networks"] => true,
+        ["set_network", id, "ssid", hex] => id_ok(id) && hex_ok(hex, 64),
+        ["set_network", id, "scan_ssid", "1"] => id_ok(id),
+        ["vendor_elem_add", "13", hex] => hex_ok(hex, 512),
+        ["wps_pbc", "any"] => true,
+        ["wps_pbc", mac] => mac_ok(mac),
+        _ => false,
+    };
+    ok.then_some(()).ok_or_else(|| "rejected: wpa_cli command not allowed".into())
+}
+
+fn id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 3
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && id.parse::<u32>().ok().is_some_and(|n| n <= 32)
+}
+
+/// Argument rules only. The supplicant binary's ownership is checked in `vetted` (it needs the filesystem).
+fn shape_ok(op: &Op) -> Result<(), String> {
+    match op {
+        Op::LsCtrl | Op::ReadLog | Op::ReadPid | Op::RmOwn | Op::MkdirOwn | Op::KillOwn => Ok(()),
+        Op::Wpa { own, iface, args } => wpa_ok(*own, iface, args),
+        Op::WriteConf { text } => {
+            if text == &own_wpa_conf() {
+                Ok(())
+            } else {
+                Err("rejected: wpa.conf contents".into())
+            }
+        }
+        Op::WriteForce { card, connector, text } => {
+            debugfs_ids(*card, connector)?;
+            if text == "on" || text == "unspecified" {
+                Ok(())
+            } else {
+                Err("rejected: force value".into())
+            }
+        }
+        Op::WriteEdid { card, connector, hex } => {
+            debugfs_ids(*card, connector)?;
+            let data = unhex(hex)?;
+            if edid_ok(&data) {
+                Ok(())
+            } else {
+                Err("rejected: edid".into())
+            }
+        }
+        Op::DebugfsExists { card, connector } => debugfs_ids(*card, connector),
+        Op::IwAdd { wifi, iface } => {
+            phy_iface(wifi)?;
+            group_iface(iface)
+        }
+        Op::IwType { iface }
+        | Op::IwDel { iface }
+        | Op::IpUp { iface }
+        | Op::IpFlush { iface }
+        | Op::DhcpcdStop { iface } => group_iface(iface),
+        Op::IpAddr { iface, mac } => {
+            group_iface(iface)?;
+            if mac_ok(mac) {
+                Ok(())
+            } else {
+                Err("rejected: mac".into())
+            }
+        }
+        Op::StartSupplicant { bin, iface } => {
+            group_iface(iface)?;
+            if supplicant_shape(bin) {
+                Ok(())
+            } else {
+                Err("rejected: supplicant path".into())
+            }
+        }
+        Op::DhcpcdLease { iface, timeout } => {
+            group_iface(iface)?;
+            if (1..=120).contains(timeout) {
+                Ok(())
+            } else {
+                Err("rejected: dhcp timeout".into())
+            }
+        }
+    }
+}
+
+fn vetted(op: &Op) -> Result<(), String> {
+    shape_ok(op)?;
+    if let Op::StartSupplicant { bin, .. } = op {
+        trust_supplicant(Path::new(bin), invoker_uid())?;
+    }
+    Ok(())
+}
+
+fn after_sudo<'a>(argv: &'a [&str]) -> Result<&'a [&'a str], String> {
+    match argv {
+        ["sudo", "-A", rest @ ..] if !rest.is_empty() => Ok(rest),
+        ["sudo", rest @ ..] if !rest.is_empty() => Ok(rest),
+        _ => Err("rejected: command is not allowed".into()),
+    }
+}
+
+fn parse_debugfs(path: &str) -> Result<(u32, String, String), String> {
+    let Some(rest) = path.strip_prefix("/sys/kernel/debug/dri/") else {
+        return Err("rejected: debugfs path".into());
+    };
+    let mut parts = rest.split('/');
+    let (Some(card), Some(conn), Some(file), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return Err("rejected: debugfs path".into());
+    };
+    let card: u32 = card.parse().map_err(|_| "rejected: debugfs path".to_string())?;
+    debugfs_ids(card, conn)?;
+    if file != "force" && file != "edid_override" {
+        return Err("rejected: debugfs file".into());
+    }
+    Ok((card, conn.to_string(), file.to_string()))
+}
+
+/// `sudo …` as rokast builds it today, or an error if it is not one of those commands.
+fn parse_sudo(argv: &[&str]) -> Result<Op, String> {
+    let op = parse_inner(argv)?;
+    shape_ok(&op)?;
+    Ok(op)
+}
+
+fn parse_inner(argv: &[&str]) -> Result<Op, String> {
+    let a = after_sudo(argv)?;
+    if let ["ls", ctrl] = a {
+        return if *ctrl == p2p::CTRL { Ok(Op::LsCtrl) } else { Err("rejected: command is not allowed".into()) };
+    }
+    if let ["cat", path] = a {
+        return if *path == own_file("supplicant.log") {
+            Ok(Op::ReadLog)
+        } else if *path == own_file("pid") {
+            Ok(Op::ReadPid)
+        } else {
+            Err("rejected: command is not allowed".into())
+        };
+    }
+    if let ["rm", "-rf", path] = a {
+        return if *path == p2p::OWN { Ok(Op::RmOwn) } else { Err("rejected: command is not allowed".into()) };
+    }
+    if let ["mkdir", "-p", "-m", "0700", path] = a {
+        return if *path == p2p::OWN { Ok(Op::MkdirOwn) } else { Err("rejected: command is not allowed".into()) };
+    }
+    if let ["kill", pid] = a {
+        return if !pid.is_empty() && pid.len() <= 10 && pid.bytes().all(|b| b.is_ascii_digit()) {
+            Ok(Op::KillOwn) // the number is ignored: only the pid file's wpa_supplicant is signalled
+        } else {
+            Err("rejected: command is not allowed".into())
+        };
+    }
+    if let ["test", "-e", path] = a {
+        let (card, connector, file) = parse_debugfs(path)?;
+        return if file == "edid_override" {
+            Ok(Op::DebugfsExists { card, connector })
+        } else {
+            Err("rejected: debugfs file".into())
+        };
+    }
+    if let ["iw", "dev", wifi, "interface", "add", iface, "type", "__p2pcl"] = a {
+        return Ok(Op::IwAdd { wifi: (*wifi).into(), iface: (*iface).into() });
+    }
+    if let ["iw", "dev", iface, "set", "type", "__p2pcl"] = a {
+        return Ok(Op::IwType { iface: (*iface).into() });
+    }
+    if let ["iw", "dev", iface, "del"] = a {
+        return Ok(Op::IwDel { iface: (*iface).into() });
+    }
+    if let ["ip", "link", "set", iface, "address", mac] = a {
+        return Ok(Op::IpAddr { iface: (*iface).into(), mac: (*mac).into() });
+    }
+    if let ["ip", "link", "set", iface, "up"] = a {
+        return Ok(Op::IpUp { iface: (*iface).into() });
+    }
+    if let ["ip", "addr", "flush", "dev", iface] = a {
+        return Ok(Op::IpFlush { iface: (*iface).into() });
+    }
+    if let ["dhcpcd", "-x", iface] = a {
+        return Ok(Op::DhcpcdStop { iface: (*iface).into() });
+    }
+    if let ["dhcpcd", "-4", "-1", "-t", t, "--nogateway", "--noipv4ll", "--nohook", "resolv.conf", iface] = a {
+        let timeout: u64 = t.parse().map_err(|_| "rejected: dhcp timeout".to_string())?;
+        return Ok(Op::DhcpcdLease { iface: (*iface).into(), timeout });
+    }
+    if let ["wpa_cli", "-p", ctrl, "-i", iface, args @ ..] = a {
+        let own = if *ctrl == p2p::CTRL {
+            false
+        } else if *ctrl == own_file("ctrl") {
+            true
+        } else {
+            return Err("rejected: wpa_cli control socket".into());
+        };
+        return Ok(Op::Wpa { own, iface: (*iface).into(), args: args.iter().map(|s| (*s).to_string()).collect() });
+    }
+    if let ["env", "WPA_FORCE_P2P_GROUP=1", bin, "-B", "-K", "-d", "-t", "-D", "nl80211", "-i", iface, "-c", conf, "-f", log, "-P", pid] =
+        a
+    {
+        if *conf != own_file("wpa.conf") || *log != own_file("supplicant.log") || *pid != own_file("pid") {
+            return Err("rejected: supplicant arguments".into());
+        }
+        return Ok(Op::StartSupplicant { bin: (*bin).into(), iface: (*iface).into() });
+    }
+    Err("rejected: command is not allowed".into())
+}
+
+/// `sudo tee PATH` as `sudo_write` builds it: only our conf and the two debugfs files.
+fn parse_write(path: &str, data: &[u8]) -> Result<Op, String> {
+    if data.len() > 4096 {
+        return Err("rejected: write is too large".into());
+    }
+    let op = if path == own_file("wpa.conf") {
+        let text = std::str::from_utf8(data).map_err(|_| "rejected: wpa.conf contents".to_string())?;
+        Op::WriteConf { text: text.to_string() }
+    } else {
+        let (card, connector, file) = parse_debugfs(path)?;
+        match file.as_str() {
+            "force" => {
+                let text = std::str::from_utf8(data).map_err(|_| "rejected: force value".to_string())?;
+                Op::WriteForce { card, connector, text: text.to_string() }
+            }
+            "edid_override" => Op::WriteEdid { card, connector, hex: paths::hex(data) },
+            _ => return Err("rejected: debugfs file".into()),
+        }
+    };
+    shape_ok(&op)?;
+    Ok(op)
+}
+
+fn tool(name: &str) -> Result<PathBuf, String> {
+    SECURE_PATH
+        .split(':')
+        .map(|d| Path::new(d).join(name))
+        .find(|p| paths::is_executable(p))
+        .ok_or_else(|| format!("{name} not found"))
+}
+
+fn run_cmd(bin: &[PathBuf], args: &[&str], timeout: Duration, env: &[(&str, &str)]) -> CmdResult {
+    let mut cmd = Command::new(&bin[0]);
+    cmd.args(args).env_clear().env("PATH", SECURE_PATH).envs(env.iter().copied());
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return CmdResult { code: 127, stdout: String::new(), stderr: e.to_string() },
+    };
+    // Read concurrently: a full pipe would stall the child, and wait_for would then kill it.
+    let stdout = read_pipe(child.stdout.take(), MAX_CAPTURE);
+    let stderr = read_pipe(child.stderr.take(), 64 * 1024);
+    let status = proc::wait_for(&mut child, timeout);
+    let code = status.as_ref().map(proc::returncode).unwrap_or(-1);
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    CmdResult { code, stdout: stdout.join().unwrap_or_default(), stderr: stderr.join().unwrap_or_default() }
+}
+
+fn read_pipe(pipe: Option<impl Read + Send + 'static>, cap: usize) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        if let Some(r) = pipe {
+            let _ = r.take(cap as u64).read_to_end(&mut b);
+        }
+        String::from_utf8_lossy(&b).into_owned()
+    })
+}
+
+fn execute(op: &Op, timeout: Duration) -> Result<CmdResult, String> {
+    // Re-check here: the process on the other end of the pipe is not trusted just because it authenticated.
+    vetted(op)?;
+    match op {
+        Op::LsCtrl => Ok(ls_ctrl()),
+        Op::ReadLog => read_own_cmd("supplicant.log"),
+        Op::ReadPid => read_own_cmd("pid"),
+        Op::WriteConf { text } => write_own("wpa.conf", text.as_bytes(), 0o600).map(|()| ok_empty()),
+        Op::WriteForce { card, connector, text } => {
+            write_debugfs(*card, connector, "force", text.as_bytes()).map(|()| ok_empty())
+        }
+        Op::WriteEdid { card, connector, hex } => {
+            let data = unhex(hex)?;
+            write_debugfs(*card, connector, "edid_override", &data).map(|()| ok_empty())
+        }
+        Op::DebugfsExists { card, connector } => Ok(debugfs_exists(*card, connector)),
+        Op::IwAdd { wifi, iface } => {
+            let iw = tool("iw")?;
+            Ok(run_cmd(&[iw], &["dev", wifi, "interface", "add", iface, "type", "__p2pcl"], timeout, &[]))
+        }
+        Op::IwType { iface } => {
+            let iw = tool("iw")?;
+            Ok(run_cmd(&[iw], &["dev", iface, "set", "type", "__p2pcl"], timeout, &[]))
+        }
+        Op::IwDel { iface } => {
+            let iw = tool("iw")?;
+            Ok(run_cmd(&[iw], &["dev", iface, "del"], timeout, &[]))
+        }
+        Op::IpAddr { iface, mac } => {
+            let ip = tool("ip")?;
+            Ok(run_cmd(&[ip], &["link", "set", iface, "address", mac], timeout, &[]))
+        }
+        Op::IpUp { iface } => {
+            let ip = tool("ip")?;
+            Ok(run_cmd(&[ip], &["link", "set", iface, "up"], timeout, &[]))
+        }
+        Op::IpFlush { iface } => {
+            let ip = tool("ip")?;
+            Ok(run_cmd(&[ip], &["addr", "flush", "dev", iface], timeout, &[]))
+        }
+        Op::RmOwn => rm_own(),
+        Op::MkdirOwn => mkdir_own(),
+        Op::StartSupplicant { bin, iface } => {
+            let bin = trust_supplicant(Path::new(bin), invoker_uid())?;
+            Ok(run_cmd(
+                &[bin],
+                &[
+                    "-B",
+                    "-K",
+                    "-d",
+                    "-t",
+                    "-D",
+                    "nl80211",
+                    "-i",
+                    iface,
+                    "-c",
+                    &own_file("wpa.conf"),
+                    "-f",
+                    &own_file("supplicant.log"),
+                    "-P",
+                    &own_file("pid"),
+                ],
+                timeout,
+                &[("WPA_FORCE_P2P_GROUP", "1")],
+            ))
+        }
+        Op::KillOwn => kill_own(),
+        Op::DhcpcdStop { iface } => {
+            let dhcpcd = tool("dhcpcd")?;
+            Ok(run_cmd(&[dhcpcd], &["-x", iface], timeout, &[]))
+        }
+        Op::DhcpcdLease { iface, timeout: lease } => {
+            let dhcpcd = tool("dhcpcd")?;
+            let t = lease.to_string();
+            Ok(run_cmd(
+                &[dhcpcd],
+                &["-4", "-1", "-t", &t, "--nogateway", "--noipv4ll", "--nohook", "resolv.conf", iface],
+                timeout,
+                &[],
+            ))
+        }
+        Op::Wpa { own, iface, args } => {
+            let wpa = tool("wpa_cli")?;
+            let ctrl = if *own { own_file("ctrl") } else { p2p::CTRL.to_string() };
+            let mut a = vec!["-p", ctrl.as_str(), "-i", iface.as_str()];
+            a.extend(args.iter().map(String::as_str));
+            Ok(run_cmd(&[wpa], &a, timeout, &[]))
+        }
+    }
+}
+
+fn ok_empty() -> CmdResult {
+    CmdResult { code: 0, stdout: String::new(), stderr: String::new() }
+}
+
+fn ls_ctrl() -> CmdResult {
+    match fs::read_dir(p2p::CTRL) {
+        Ok(rd) => {
+            let mut names: Vec<_> =
+                rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            names.sort();
+            CmdResult { code: 0, stdout: names.join("\n"), stderr: String::new() }
+        }
+        Err(e) => CmdResult { code: 2, stdout: String::new(), stderr: e.to_string() },
+    }
+}
+
+fn read_own(name: &str) -> Result<String, String> {
+    if name.contains('/') || name.contains('\0') {
+        return Err("rejected: bad name".into());
+    }
+    let path = Path::new(p2p::OWN).join(name);
+    let canon = path.canonicalize().map_err(|e| e.to_string())?;
+    if canon.parent() != Some(Path::new(p2p::OWN)) || canon.file_name().and_then(|s| s.to_str()) != Some(name) {
+        return Err("rejected: path escapes /run/rokast".into());
+    }
+    let data = fs::read(&canon).map_err(|e| e.to_string())?;
+    if data.len() > MAX_CAPTURE {
+        return Err("rejected: file is too large".into());
+    }
+    Ok(String::from_utf8_lossy(&data).into_owned())
+}
+
+fn read_own_cmd(name: &str) -> Result<CmdResult, String> {
+    match read_own(name) {
+        Ok(stdout) => Ok(CmdResult { code: 0, stdout, stderr: String::new() }),
+        Err(e) if e.starts_with("rejected:") => Err(e),
+        Err(e) => Ok(CmdResult { code: 1, stdout: String::new(), stderr: e }),
+    }
+}
+
+fn dir_is_own_runtime(meta: &fs::Metadata) -> bool {
+    meta.is_dir() && !meta.file_type().is_symlink()
+}
+
+fn write_own(name: &str, data: &[u8], mode: u32) -> Result<(), String> {
+    if name.contains('/') || name.contains('\0') || name == "." || name == ".." {
+        return Err("rejected: bad name".into());
+    }
+    let dir = Path::new(p2p::OWN);
+    let meta = fs::symlink_metadata(dir).map_err(|e| format!("{dir}: {e}", dir = p2p::OWN))?;
+    if !dir_is_own_runtime(&meta) {
+        return Err("rejected: /run/rokast is not a directory".into());
+    }
+    let path = dir.join(name);
+    if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err("rejected: refusing to follow a symlink".into());
+    }
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(mode)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn write_debugfs(card: u32, connector: &str, file: &str, data: &[u8]) -> Result<(), String> {
+    let path = debugfs_path(card, connector, file)?;
+    match fs::symlink_metadata(&path) {
+        Ok(m) if m.file_type().is_symlink() => return Err("rejected: refusing to follow a symlink".into()),
+        Ok(_) => {}
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    // O_TRUNC matches `tee`. O_NOFOLLOW: a symlink planted in debugfs is not a file we follow.
+    let mut f = OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn debugfs_exists(card: u32, connector: &str) -> CmdResult {
+    match debugfs_path(card, connector, "edid_override").and_then(|p| {
+        fs::symlink_metadata(&p).map_err(|e| e.to_string())?;
+        Ok(())
+    }) {
+        Ok(()) => ok_empty(),
+        Err(e) => CmdResult { code: 1, stdout: String::new(), stderr: e },
+    }
+}
+
+fn rm_own() -> Result<CmdResult, String> {
+    let p = Path::new(p2p::OWN);
+    match fs::symlink_metadata(p) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(ok_empty()),
+        Err(e) => Ok(CmdResult { code: 1, stdout: String::new(), stderr: e.to_string() }),
+        Ok(m) if m.file_type().is_symlink() => Err("rejected: /run/rokast is a symlink".into()),
+        Ok(_) => {
+            fs::remove_dir_all(p).map_err(|e| e.to_string())?;
+            Ok(ok_empty())
+        }
+    }
+}
+
+fn mkdir_own() -> Result<CmdResult, String> {
+    let p = Path::new(p2p::OWN);
+    if let Ok(m) = fs::symlink_metadata(p) {
+        if m.file_type().is_symlink() {
+            return Err("rejected: /run/rokast is a symlink".into());
+        }
+        if !m.is_dir() {
+            return Err("rejected: /run/rokast is not a directory".into());
+        }
+    }
+    fs::create_dir_all(p).map_err(|e| e.to_string())?;
+    fs::set_permissions(p, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    Ok(ok_empty())
+}
+
+/// Signal only the pid recorded for our supplicant, and only if that process is wpa_supplicant.
+/// The pid in the request is ignored, so this cannot be pointed at pid 1 or an unrelated process.
+fn kill_own() -> Result<CmdResult, String> {
+    let text = match read_own("pid") {
+        Ok(t) => t,
+        Err(e) if e.starts_with("rejected:") => return Err(e),
+        Err(e) => return Ok(CmdResult { code: 1, stdout: String::new(), stderr: e }),
+    };
+    let pid: i32 = match text.trim().parse() {
+        Ok(p) if p > 1 => p,
+        _ => return Err("rejected: pid file is not a supplicant pid".into()),
+    };
+    let comm = fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+    if comm.trim() != "wpa_supplicant" {
+        return Err("rejected: pid is not wpa_supplicant".into());
+    }
+    // SAFETY: pid was read from our own pid file and its comm is wpa_supplicant; SIGTERM only.
+    let rc = unsafe { libc::kill(pid, libc::SIGTERM) };
+    if rc == 0 {
+        Ok(ok_empty())
+    } else {
+        Ok(CmdResult { code: 1, stdout: String::new(), stderr: io::Error::last_os_error().to_string() })
+    }
+}
+
+fn respond(id: u64, result: Result<CmdResult, String>) -> String {
+    let (code, stdout, stderr, error) = match result {
+        Ok(r) => (r.code, r.stdout, r.stderr, String::new()),
+        Err(e) => (1, String::new(), String::new(), e),
+    };
+    serde_json::to_string(&Response { id, ok: error.is_empty() && code == 0, code, stdout, stderr, error })
+        .unwrap_or_default()
+}
+
+/// Helper entry point. Prints one ready line, then answers JSON requests until stdin closes.
+/// Dies with the parent so a killed `rokast start` does not leave a root process behind.
+pub fn serve() -> ! {
+    die_with_parent();
+    let mut out = io::stdout();
+    let _ = writeln!(out, r#"{{"ready":true}}"#);
+    let _ = out.flush();
+    let stdin = io::stdin();
+    let mut stdin = stdin.lock();
+    loop {
+        let mut line = String::new();
+        match stdin.read_line(&mut line) {
+            Ok(0) => std::process::exit(0),
+            Ok(_) if line.len() > MAX_LINE => {
+                let _ = writeln!(out, "{}", respond(0, Err("rejected: request is too large".into())));
+                let _ = out.flush();
+                std::process::exit(1);
+            }
+            Ok(_) => {
+                let line = line.trim_end_matches(['\n', '\r']);
+                if line.is_empty() {
+                    continue;
+                }
+                let (id, result) = match serde_json::from_str::<Request>(line) {
+                    Ok(req) if (1..=180_000).contains(&req.timeout_ms) => {
+                        (req.id, execute(&req.op, Duration::from_millis(req.timeout_ms)))
+                    }
+                    Ok(req) => (req.id, Err("rejected: bad timeout".into())),
+                    Err(_) => (0, Err("rejected: bad request".into())),
+                };
+                if writeln!(out, "{}", respond(id, result)).is_err() || out.flush().is_err() {
+                    std::process::exit(0);
+                }
+            }
+            Err(_) => std::process::exit(0),
+        }
+    }
+}
+
+fn die_with_parent() {
+    // SAFETY: PR_SET_PDEATHSIG takes a signal number; it only affects this process.
+    unsafe {
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
+        if libc::getppid() == 1 {
+            libc::exit(0);
+        }
+    }
+}
+
+// --- client: one helper for this process -----------------------------------
+
+struct Session {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: ChildStdout,
+    pending: Vec<u8>,
+    stderr: Arc<Mutex<String>>,
+    stderr_done: Arc<Mutex<bool>>,
+    next_id: u64,
+}
+
+fn set_nonblock(fd: i32, on: bool) {
+    // SAFETY: fd is the stdout pipe of a child we spawned; F_GETFL/F_SETFL only change its flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags >= 0 {
+            let flags = if on { flags | libc::O_NONBLOCK } else { flags & !libc::O_NONBLOCK };
+            libc::fcntl(fd, libc::F_SETFL, flags);
+        }
+    }
+}
+
+fn drain_stderr(mut err: ChildStderr) -> (Arc<Mutex<String>>, Arc<Mutex<bool>>) {
+    let text = Arc::new(Mutex::new(String::new()));
+    let done = Arc::new(Mutex::new(false));
+    let (t, d) = (text.clone(), done.clone());
+    std::thread::spawn(move || {
+        let mut tmp = [0u8; 1024];
+        loop {
+            match err.read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let mut g = t.lock().unwrap_or_else(|e| e.into_inner());
+                    g.push_str(&String::from_utf8_lossy(&tmp[..n]));
+                    if g.len() > 8000 {
+                        let keep = g.len() - 8000;
+                        g.drain(..keep);
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        *d.lock().unwrap_or_else(|e| e.into_inner()) = true;
+    });
+    (text, done)
+}
+
+struct AuthFail {
+    code: Option<i32>,
+    message: String,
+    elapsed: Duration,
+}
+
+impl Session {
+    fn read_line(&mut self, deadline: Instant) -> Result<String, AuthFail> {
+        loop {
+            if let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
+                let line: Vec<u8> = self.pending.drain(..=i).collect();
+                let line = &line[..line.len() - 1];
+                return Ok(String::from_utf8_lossy(line).into_owned());
+            }
+            if self.pending.len() > MAX_LINE {
+                return Err(self.fail("helper: response too large"));
+            }
+            let mut tmp = [0u8; 8192];
+            match self.stdout.read(&mut tmp) {
+                Ok(0) => return Err(self.fail_closed()),
+                Ok(n) => self.pending.extend_from_slice(&tmp[..n]),
+                Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
+                    if Instant::now() >= deadline {
+                        let _ = self.child.kill();
+                        let _ = self.child.wait();
+                        return Err(self.fail("helper: timed out waiting for authentication"));
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => return Err(self.fail(&e.to_string())),
+            }
+        }
+    }
+
+    fn fail(&mut self, message: &str) -> AuthFail {
+        let code = self.child.try_wait().ok().flatten().map(|s| proc::returncode(&s));
+        AuthFail { code, message: self.decorate(message), elapsed: Duration::ZERO }
+    }
+
+    fn fail_closed(&mut self) -> AuthFail {
+        let code = self.child.wait().ok().map(|s| proc::returncode(&s));
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < deadline && !*self.stderr_done.lock().unwrap_or_else(|e| e.into_inner()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        AuthFail { code, message: self.decorate("helper exited before it was ready"), elapsed: Duration::ZERO }
+    }
+
+    fn decorate(&self, message: &str) -> String {
+        let err = self.stderr.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let err = err.trim();
+        if err.is_empty() {
+            message.to_string()
+        } else {
+            format!("{message}: {err}")
+        }
+    }
+
+    fn call(&mut self, op: &Op, timeout: Duration) -> Result<CmdResult, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        let timeout_ms = timeout.as_millis().clamp(1, 180_000) as u64;
+        let req = Request { id, timeout_ms, op: op.clone() };
+        let mut line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+        line.push('\n');
+        self.stdin.write_all(line.as_bytes()).map_err(|e| format!("helper: {e}"))?;
+        self.stdin.flush().map_err(|e| format!("helper: {e}"))?;
+        let raw = self.read_line(Instant::now() + timeout + Duration::from_secs(2)).map_err(|e| e.message)?;
+        let resp: Response = serde_json::from_str(&raw).map_err(|e| format!("helper: bad response: {e}"))?;
+        if resp.id != id {
+            return Err("helper: response did not match the request".into());
+        }
+        if !resp.error.is_empty() {
+            return Err(resp.error);
+        }
+        Ok(CmdResult { code: resp.code, stdout: resp.stdout, stderr: resp.stderr })
+    }
+}
+
+fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, AuthFail> {
+    let started = Instant::now();
+    let mut cmd = Command::new(if prefix.is_empty() { bin.as_os_str() } else { std::ffi::OsStr::new(&prefix[0]) });
+    if !prefix.is_empty() {
+        cmd.args(&prefix[1..]);
+        cmd.arg(bin);
+    }
+    if let Some(ask) = env.get("SUDO_ASKPASS").filter(|v| !v.is_empty()) {
+        cmd.env("SUDO_ASKPASS", ask);
+    }
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            return Err(AuthFail {
+                code: None,
+                message: format!("could not start {}: {e}", bin.display()),
+                elapsed: started.elapsed(),
+            });
+        }
+    };
+    let stdin = child.stdin.take().ok_or_else(|| AuthFail {
+        code: None,
+        message: "helper: no stdin".into(),
+        elapsed: started.elapsed(),
+    })?;
+    let stdout = child.stdout.take().ok_or_else(|| AuthFail {
+        code: None,
+        message: "helper: no stdout".into(),
+        elapsed: started.elapsed(),
+    })?;
+    let stderr = child.stderr.take().ok_or_else(|| AuthFail {
+        code: None,
+        message: "helper: no stderr".into(),
+        elapsed: started.elapsed(),
+    })?;
+    let (stderr, stderr_done) = drain_stderr(stderr);
+    // Non-blocking so a password dialog does not stall the read. fd is the stdout pipe just created.
+    set_nonblock(stdout.as_raw_fd(), true);
+    let mut session = Session { child, stdin, stdout, pending: Vec::new(), stderr, stderr_done, next_id: 1 };
+    // The dialog can stay open while the user types. The loop returns as soon as the process exits, so a
+    // missing agent does not wait this long.
+    match session.read_line(Instant::now() + Duration::from_secs(180)) {
+        Ok(line) if line.contains(r#""ready":true"#) => Ok(session),
+        other => {
+            let _ = session.child.kill();
+            let _ = session.child.wait();
+            Err(match other {
+                Ok(_) => session.fail("helper: unexpected greeting"),
+                Err(mut e) => {
+                    e.elapsed = started.elapsed();
+                    e
+                }
+            })
+        }
+    }
+}
+
+fn executable(p: &Path) -> Option<PathBuf> {
+    (p.is_file() && paths::is_executable(p)).then(|| p.to_path_buf())
+}
+
+fn sibling_helper() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    executable(&exe.parent()?.join("rokast-helper"))
+}
+
+fn local_helper(env: &Env) -> Option<PathBuf> {
+    if let Some(p) = sibling_helper() {
+        return Some(p);
+    }
+    let root = env.get("ROKAST_ROOT").filter(|s| !s.is_empty())?;
+    executable(&Path::new(root).join("target/release/rokast-helper"))
+}
+
+fn mtime(p: &Path) -> Option<std::time::SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// The packaged helper is what polkit and sudoers name. A newer helper built next to this binary wins, so a
+/// git checkout does not keep running the copy from the last `scripts/install-priv`.
+fn prefer(local: PathBuf, packaged: PathBuf) -> PathBuf {
+    match (mtime(&local), mtime(&packaged)) {
+        (Some(l), Some(p)) if l > p => local,
+        _ => packaged,
+    }
+}
+
+pub fn find_helper(env: &Env) -> Option<PathBuf> {
+    if let Some(p) = env.get("ROKAST_HELPER").filter(|s| !s.is_empty()) {
+        return executable(Path::new(p));
+    }
+    match (local_helper(env), executable(Path::new(PACKAGED_HELPER))) {
+        (Some(l), Some(p)) => Some(prefer(l, p)),
+        (Some(l), None) => Some(l),
+        (None, p) => p,
+    }
+}
+
+fn sudo_prefix(env: &Env) -> Vec<String> {
+    let mut a = vec!["sudo".to_string()];
+    if env.get("SUDO_ASKPASS").is_some_and(|v| !v.is_empty()) {
+        a.push("-A".into());
+    } else if !io::stdin().is_terminal() {
+        // No terminal and no askpass (doctor in CI, a cron): fail at once instead of waiting for a password.
+        a.push("-n".into());
+    }
+    a.push("--".into());
+    a
+}
+
+/// `pkexec` exit 127 within a second means no dialog was shown (no agent, or polkit is down). 126 is the
+/// user dismissing a dialog that did appear: do not ask a second time through sudo.
+fn pkexec_should_fall_back(err: &AuthFail) -> bool {
+    err.code == Some(127) && err.elapsed < Duration::from_secs(1)
+}
+
+fn spawn_helper(env: &Env) -> Result<Session, String> {
+    let helper = find_helper(env).ok_or("rokast-helper is missing (rebuild or reinstall rokast)")?;
+    // SAFETY: geteuid has no preconditions.
+    if unsafe { libc::geteuid() } == 0 {
+        return spawn_session(&helper, &[], env).map_err(|e| e.message);
+    }
+    if proc::which("pkexec", env).is_some() {
+        let prefix = vec!["pkexec".into(), PKEXEC_AGENT_OFF.into()];
+        match spawn_session(&helper, &prefix, env) {
+            Ok(s) => return Ok(s),
+            Err(e) if e.code == Some(126) => return Err(e.message),
+            Err(e) if pkexec_should_fall_back(&e) => {}
+            Err(e) => return Err(e.message),
+        }
+    }
+    spawn_session(&helper, &sudo_prefix(env), env).map_err(|e| e.message)
+}
+
+fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
+    static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+    let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = Some(spawn_helper(env)?);
+    }
+    let session = guard.as_mut().unwrap();
+    match f(session) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if session.child.try_wait().ok().flatten().is_some() {
+                *guard = None;
+            }
+            Err(e)
+        }
+    }
+}
+
+fn finish(shown: &str, check: bool, result: Result<CmdResult, String>) -> Result<String, String> {
+    let out = result?;
+    let stdout = out.stdout.trim().to_string();
+    if check && out.code != 0 {
+        let err = out.stderr.trim();
+        return Err(format!("{shown} -> {}: {}", out.code, if err.is_empty() { &stdout } else { err }));
+    }
+    Ok(stdout)
+}
+
+/// Run one allow-listed `sudo …` through the session helper. `check` matches `lan::sh`: a non-zero exit is an
+/// error only when it is set; the helper's refusal is always an error.
+pub fn run_sudo(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<String, String> {
+    let shown = argv.join(" ");
+    let op = parse_sudo(argv).map_err(|e| format!("{shown}: {e}"))?;
+    let result = with_session(env, |s| s.call(&op, timeout)).map_err(|e| format!("{shown}: {e}"));
+    finish(&shown, check, result)
+}
+
+/// `sudo tee PATH`, for the supplicant conf and the debugfs EDID files.
+pub fn run_write(path: &str, data: &[u8], env: &Env) -> Result<(), String> {
+    let op = parse_write(path, data).map_err(|e| format!("sudo tee {path}: {e}"))?;
+    let out =
+        with_session(env, |s| s.call(&op, Duration::from_secs(30))).map_err(|e| format!("sudo tee {path}: {e}"))?;
+    if out.code != 0 {
+        return Err(format!("sudo tee {path}: {}", out.stderr.trim()));
+    }
+    Ok(())
+}
+
+pub struct InstallStatus {
+    pub helper: Option<PathBuf>,
+    pub policy: bool,
+    pub rules: bool,
+    pub pkla: bool,
+    pub sudoers: bool,
+    /// This process's binary lives under `/usr/lib/rokast` (a deb, rpm or AUR install).
+    pub packaged: bool,
+    pub in_group: bool,
+}
+
+fn text_has(path: &str, ok: impl Fn(&str) -> bool) -> bool {
+    fs::read_to_string(path).is_ok_and(|t| ok(&t))
+}
+
+fn policy_text_ok(text: &str) -> bool {
+    text.contains(ACTION_ID)
+        && text.contains("auth_admin_keep")
+        && text.contains(PACKAGED_HELPER)
+        && !text.contains("auth_admin</allow") // a policy without _keep would ask on every pkexec
+}
+
+fn rules_text_ok(text: &str) -> bool {
+    text.contains(ACTION_ID) && text.contains("isInGroup(\"rokast\")") && text.contains("polkit.Result.YES")
+}
+
+fn pkla_text_ok(text: &str) -> bool {
+    text.contains("unix-group:rokast")
+        && text.contains(&format!("Action={ACTION_ID}"))
+        && text.contains("ResultActive=yes")
+}
+
+fn sudoers_text_ok(text: &str) -> bool {
+    if text.contains("NOPASSWD: ALL") || text.contains("NOPASSWD:ALL") {
+        return false;
+    }
+    text.lines().any(|l| {
+        let t = l.split('#').next().unwrap_or("").trim();
+        t.contains("%rokast") && t.contains("NOPASSWD:") && t.contains(PACKAGED_HELPER) && !t.contains('*')
+    })
+}
+
+fn sudoers_ok() -> bool {
+    let Ok(meta) = fs::metadata(SUDOERS_PATH) else { return false };
+    let mode = meta.mode() & 0o777;
+    // 0440 is not world-readable; sudo ignores a looser mode. A user can stat the file and not read it.
+    if mode != 0o440 && mode != 0o400 {
+        return false;
+    }
+    match fs::read_to_string(SUDOERS_PATH) {
+        Ok(t) => sudoers_text_ok(&t),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => true,
+        Err(_) => false,
+    }
+}
+
+fn running_packaged() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| fs::canonicalize(p).ok())
+        .is_some_and(|p| p.starts_with("/usr/lib/rokast"))
+}
+
+fn in_rokast_group() -> bool {
+    let Ok(text) = fs::read_to_string("/etc/group") else { return false };
+    let gid = text.lines().find_map(|line| {
+        let mut p = line.split(':');
+        (p.next()? == "rokast").then(|| p.nth(1)?.parse::<libc::gid_t>().ok()).flatten()
+    });
+    let Some(gid) = gid else { return false };
+    // SAFETY: getgid/getgroups read this process's credentials; the buffer is 128 gids.
+    unsafe {
+        if libc::getgid() == gid || libc::getegid() == gid {
+            return true;
+        }
+        let mut buf = [0 as libc::gid_t; 128];
+        let n = libc::getgroups(buf.len() as i32, buf.as_mut_ptr());
+        n > 0 && buf[..n as usize].contains(&gid)
+    }
+}
+
+pub fn install_status(env: &Env) -> InstallStatus {
+    InstallStatus {
+        helper: find_helper(env),
+        policy: text_has(POLICY_PATH, policy_text_ok),
+        rules: text_has(RULES_PATH, rules_text_ok),
+        pkla: text_has(PKLA_PATH, pkla_text_ok),
+        sudoers: sudoers_ok(),
+        packaged: running_packaged(),
+        in_group: in_rokast_group(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allows(argv: &[&str]) {
+        parse_sudo(argv).unwrap_or_else(|e| panic!("{argv:?}: {e}"));
+    }
+
+    fn rejects(argv: &[&str]) {
+        assert!(parse_sudo(argv).is_err(), "{argv:?} was allowed");
+    }
+
+    #[test]
+    fn every_command_rokast_runs_is_allowed() {
+        allows(&["sudo", "ls", "/run/wpa_supplicant"]);
+        allows(&["sudo", "-A", "ls", "/run/wpa_supplicant"]);
+        allows(&["sudo", "cat", "/run/rokast/supplicant.log"]);
+        allows(&["sudo", "cat", "/run/rokast/pid"]);
+        allows(&["sudo", "iw", "dev", "wlo1", "interface", "add", "p2p-wlo1-mir", "type", "__p2pcl"]);
+        allows(&["sudo", "iw", "dev", "wlp0s20f3", "interface", "add", "p2p-wlp0s20f3x", "type", "__p2pcl"]);
+        allows(&["sudo", "iw", "dev", "p2p-wlo1-mir", "set", "type", "__p2pcl"]);
+        allows(&["sudo", "ip", "link", "set", "p2p-wlo1-mir", "address", "02:11:22:33:44:55"]);
+        allows(&["sudo", "ip", "link", "set", "p2p-wlo1-mir", "up"]);
+        allows(&["sudo", "rm", "-rf", "/run/rokast"]);
+        allows(&["sudo", "mkdir", "-p", "-m", "0700", "/run/rokast"]);
+        allows(&[
+            "sudo",
+            "env",
+            "WPA_FORCE_P2P_GROUP=1",
+            "/usr/lib/rokast/wpa_supplicant",
+            "-B",
+            "-K",
+            "-d",
+            "-t",
+            "-D",
+            "nl80211",
+            "-i",
+            "p2p-wlo1-mir",
+            "-c",
+            "/run/rokast/wpa.conf",
+            "-f",
+            "/run/rokast/supplicant.log",
+            "-P",
+            "/run/rokast/pid",
+        ]);
+        allows(&["sudo", "kill", "12345"]);
+        allows(&["sudo", "dhcpcd", "-x", "p2p-wlo1-mir"]);
+        allows(&["sudo", "iw", "dev", "p2p-wlo1-0", "del"]);
+        allows(&["sudo", "ip", "addr", "flush", "dev", "p2p-wlo1-mir"]);
+        allows(&[
+            "sudo",
+            "dhcpcd",
+            "-4",
+            "-1",
+            "-t",
+            "15",
+            "--nogateway",
+            "--noipv4ll",
+            "--nohook",
+            "resolv.conf",
+            "p2p-wlo1-mir",
+        ]);
+        allows(&["sudo", "test", "-e", "/sys/kernel/debug/dri/1/HDMI-A-2/edid_override"]);
+        let nm = ["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1"];
+        for args in [
+            vec!["status"],
+            vec!["p2p_find"],
+            vec!["p2p_peers"],
+            vec!["p2p_stop_find"],
+            vec!["p2p_peer", "4e:50:dd:21:8b:c4"],
+            vec!["set", "device_name", "My Laptop"],
+            vec!["set", "wifi_display", "1"],
+            vec!["wfd_subelem_set", "0", "000601101c440032"],
+            vec!["set", "device_type", "10-0050F204-5"],
+            vec!["p2p_prov_disc", "4e:50:dd:21:8b:c4", "pbc", "join"],
+            vec!["p2p_group_remove", "p2p-wlo1-0"],
+        ] {
+            let mut a = nm.to_vec();
+            a.extend(args);
+            allows(&a);
+        }
+        let own = ["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir"];
+        for args in [
+            vec!["status"],
+            vec!["terminate"],
+            vec!["list_networks"],
+            vec!["set_network", "0", "ssid", "616263"],
+            vec!["set_network", "0", "scan_ssid", "1"],
+            vec!["vendor_elem_add", "13", "aabbcc"],
+            vec!["wps_pbc", "any"],
+            vec!["wps_pbc", "aa:bb:cc:dd:ee:ff"],
+        ] {
+            let mut a = own.to_vec();
+            a.extend(args);
+            allows(&a);
+        }
+    }
+
+    #[test]
+    fn anything_outside_that_list_is_rejected() {
+        for argv in [
+            vec!["sudo", "bash"],
+            vec!["sudo", "-A", "bash", "-c", "id"],
+            vec!["sudo", "rm", "-rf", "/"],
+            vec!["sudo", "rm", "-rf", "/run/rokast/../../etc"],
+            vec!["sudo", "tee", "/etc/shadow"],
+            vec!["sudo", "ls", "/etc"],
+            vec!["sudo", "cat", "/etc/shadow"],
+            vec!["sudo", "cat", "/run/rokast/wpa.conf"],
+            vec!["sudo", "kill", "-9"],
+            vec!["sudo", "kill", "1;id"],
+            vec!["sudo", "iw", "dev", "wlan0", "del"],
+            vec!["sudo", "iw", "dev", "wlo1", "del"],
+            vec!["sudo", "iw", "dev", "p2p-dev-wlo1", "del"],
+            vec!["sudo", "ip", "link", "set", "wlan0", "address", "02:00:00:00:00:01"],
+            vec!["sudo", "ip", "link", "set", "p2p-wlo1-mir", "down"],
+            vec!["sudo", "ip", "addr", "flush", "dev", "wlan0"],
+            vec!["sudo", "dhcpcd", "-x", "wlan0"],
+            vec![
+                "sudo",
+                "dhcpcd",
+                "-4",
+                "-1",
+                "-t",
+                "15",
+                "--nogateway",
+                "--noipv4ll",
+                "--nohook",
+                "resolv.conf",
+                "eth0",
+            ],
+            vec!["sudo", "mkdir", "-p", "-m", "0777", "/run/rokast"],
+            vec!["sudo", "mkdir", "-p", "-m", "0700", "/tmp/rokast"],
+            vec!["sudo", "test", "-e", "/etc/passwd"],
+            vec!["sudo", "test", "-e", "/sys/kernel/debug/dri/1/HDMI-A-2/force"],
+            vec!["sudo", "test", "-e", "/sys/kernel/debug/dri/1/../../etc/passwd"],
+            vec!["sudo", "iw", "dev", "wlo1", "interface", "add", "wlan9", "type", "managed"],
+            vec!["sudo", "iw", "dev", "wlo1", "interface", "add", "p2p-wlo1-mir", "type", "managed"],
+            vec!["sudo", "wpa_cli", "-p", "/tmp/evil", "-i", "p2p-dev-wlo1", "status"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlan0", "status"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "reconfigure"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "save_config"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "set", "password", "secret"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "wps_pbc", "any"],
+            vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir", "p2p_find"],
+            vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir", "set_network", "0", "ssid", "zz"],
+            vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir", "wps_pbc", "not-a-mac"],
+            vec![
+                "sudo",
+                "dhcpcd",
+                "-4",
+                "-1",
+                "-t",
+                "0",
+                "--nogateway",
+                "--noipv4ll",
+                "--nohook",
+                "resolv.conf",
+                "p2p-wlo1-mir",
+            ],
+            vec![
+                "sudo",
+                "dhcpcd",
+                "-4",
+                "-1",
+                "-t",
+                "999",
+                "--nogateway",
+                "--noipv4ll",
+                "--nohook",
+                "resolv.conf",
+                "p2p-wlo1-mir",
+            ],
+            vec![
+                "sudo",
+                "env",
+                "WPA_FORCE_P2P_GROUP=1",
+                "/bin/bash",
+                "-B",
+                "-K",
+                "-d",
+                "-t",
+                "-D",
+                "nl80211",
+                "-i",
+                "p2p-wlo1-mir",
+                "-c",
+                "/run/rokast/wpa.conf",
+                "-f",
+                "/run/rokast/supplicant.log",
+                "-P",
+                "/run/rokast/pid",
+            ],
+            vec![
+                "sudo",
+                "env",
+                "WPA_FORCE_P2P_GROUP=1",
+                "/usr/lib/rokast/wpa_supplicant",
+                "-B",
+                "-K",
+                "-d",
+                "-t",
+                "-D",
+                "nl80211",
+                "-i",
+                "wlan0",
+                "-c",
+                "/run/rokast/wpa.conf",
+                "-f",
+                "/run/rokast/supplicant.log",
+                "-P",
+                "/run/rokast/pid",
+            ],
+            vec![
+                "sudo",
+                "env",
+                "WPA_FORCE_P2P_GROUP=1",
+                "/usr/lib/rokast/wpa_supplicant",
+                "-B",
+                "-K",
+                "-d",
+                "-t",
+                "-D",
+                "nl80211",
+                "-i",
+                "p2p-wlo1-mir",
+                "-c",
+                "/tmp/wpa.conf",
+                "-f",
+                "/run/rokast/supplicant.log",
+                "-P",
+                "/run/rokast/pid",
+            ],
+            vec!["sudo", "sh", "-c", "id"],
+            vec!["sudo"],
+        ] {
+            rejects(&argv);
+        }
+        rejects(&[
+            "sudo",
+            "wpa_cli",
+            "-p",
+            "/run/wpa_supplicant",
+            "-i",
+            "p2p-dev-wlo1",
+            "set",
+            "device_name",
+            "bad\nname",
+        ]);
+        let long = "p".repeat(16);
+        rejects(&["sudo", "iw", "dev", &long, "del"]);
+    }
+
+    #[test]
+    fn kill_request_cannot_name_a_process() {
+        // `sudo kill 1` is accepted only as "signal our supplicant". The pid is not part of the operation.
+        assert_eq!(parse_sudo(&["sudo", "kill", "1"]).unwrap(), Op::KillOwn);
+        assert!(parse_sudo(&["sudo", "kill", "-9", "1"]).is_err());
+    }
+
+    #[test]
+    fn writes_are_limited_to_conf_force_and_edid() {
+        let conf = own_wpa_conf();
+        parse_write("/run/rokast/wpa.conf", conf.as_bytes()).unwrap();
+        assert!(parse_write("/run/rokast/wpa.conf", b"ctrl_interface=/tmp/x\n").is_err());
+        assert!(parse_write("/etc/shadow", b"x").is_err());
+        assert!(parse_write("/run/rokast/wpa.conf", b"not the conf").is_err());
+        parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/force", b"on").unwrap();
+        parse_write("/sys/kernel/debug/dri/0/DP-1/force", b"unspecified").unwrap();
+        assert!(parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/force", b"off").is_err());
+        assert!(parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/force", b"on\n").is_err());
+        assert!(parse_write("/sys/kernel/debug/dri/99/HDMI-A-2/force", b"on").is_err());
+        assert!(parse_write("/sys/kernel/debug/dri/1/../../etc/passwd", b"on").is_err());
+        assert!(parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/status", b"on").is_err());
+        parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/edid_override", b"reset").unwrap();
+        let blob = crate::edid::edid(1920, 1080).unwrap();
+        parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/edid_override", &blob).unwrap();
+        parse_write("/sys/kernel/debug/dri/1/DP-2/edid_override", &crate::edid::edid(1280, 720).unwrap()).unwrap();
+        let mut bad = blob;
+        bad[10] ^= 0xff;
+        assert!(parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/edid_override", &bad).is_err());
+        assert!(parse_write("/sys/kernel/debug/dri/1/HDMI-A-2/edid_override", b"hello").is_err());
+    }
+
+    #[test]
+    fn interface_and_mac_rules() {
+        assert!(iface_ok("wlan0") && iface_ok("wlp0s20f3") && iface_ok("p2p-wlo1-mir") && iface_ok("p2p-dev-wlp0s20"));
+        assert!(
+            !iface_ok("")
+                && !iface_ok("wlan0 wlan1")
+                && !iface_ok("../x")
+                && !iface_ok("a/b")
+                && !iface_ok(&"n".repeat(16))
+        );
+        assert!(mac_ok("4e:50:dd:21:8b:c4") && mac_ok("AA:BB:CC:DD:EE:FF"));
+        assert!(!mac_ok("4e-50-dd-21-8b-c4") && !mac_ok("4e:50:dd:21:8b") && !mac_ok("not-a-mac"));
+        assert!(connector_ok("HDMI-A-2") && connector_ok("DP-1") && connector_ok("DVI-D-1"));
+        assert!(!connector_ok("HDMI-A-2/force") && !connector_ok("..") && !connector_ok("HDMI-A-"));
+    }
+
+    #[test]
+    fn supplicant_path_shape_and_trust() {
+        assert!(supplicant_shape("/usr/lib/rokast/wpa_supplicant"));
+        assert!(supplicant_shape("/home/me/.local/share/rokast/supplicant/wpa_supplicant"));
+        assert!(supplicant_shape("/src/vendor/hostap-src/wpa_supplicant/wpa_supplicant"));
+        assert!(!supplicant_shape("/bin/bash"));
+        assert!(!supplicant_shape("wpa_supplicant"));
+        assert!(!supplicant_shape("/usr/lib/rokast/wpa_supplicant/../../../bin/bash"));
+        assert!(!supplicant_shape("/tmp/rokast/supplicant/wpa_supplicant/../evil"));
+        // A matching name under a world-writable directory is still refused.
+        let t = tempfile::tempdir().unwrap();
+        let p = t.path().join("rokast/supplicant/wpa_supplicant");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(supplicant_shape(&p.to_string_lossy()), "shape matches; trust must be what rejects it");
+        assert!(trust_supplicant(&p, invoker_uid()).is_err());
+    }
+
+    #[test]
+    fn trust_nodes() {
+        let user = 1000u32;
+        assert!(node_ok(0, 0o755, NodeKind::Dir, user));
+        assert!(node_ok(0, 0o755, NodeKind::File, user));
+        assert!(node_ok(user, 0o755, NodeKind::File, user));
+        assert!(node_ok(user, 0o775, NodeKind::Dir, user), "a user's own directory may be group-writable");
+        assert!(!node_ok(0, 0o777, NodeKind::Dir, user));
+        assert!(!node_ok(user, 0o777, NodeKind::Dir, user), "world-writable is refused even for the owner");
+        assert!(!node_ok(0, 0o775, NodeKind::Dir, user), "a root directory must not be group-writable");
+        assert!(!node_ok(1001, 0o755, NodeKind::Dir, user));
+        assert!(!node_ok(user, 0o775, NodeKind::File, user), "the binary itself must not be group-writable");
+        assert!(!node_ok(user, 0o644, NodeKind::File, user), "not executable");
+    }
+
+    #[test]
+    fn newer_local_helper_beats_the_packaged_one() {
+        let t = tempfile::tempdir().unwrap();
+        let local = t.path().join("local");
+        let packaged = t.path().join("packaged");
+        fs::write(&local, b"l").unwrap();
+        fs::write(&packaged, b"p").unwrap();
+        fs::File::open(&local).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(prefer(local.clone(), packaged.clone()), packaged);
+        fs::File::open(&local)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+            .unwrap();
+        assert_eq!(prefer(local.clone(), packaged), local);
+    }
+
+    #[test]
+    fn shipped_policy_sudoers_and_rules_match_what_doctor_checks() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let policy = fs::read_to_string(root.join("packaging/polkit/io.github.papacasper.rokast.policy")).unwrap();
+        let rules = fs::read_to_string(root.join("packaging/polkit/io.github.papacasper.rokast.rules")).unwrap();
+        let pkla = fs::read_to_string(root.join("packaging/polkit/io.github.papacasper.rokast.pkla")).unwrap();
+        let sudoers = fs::read_to_string(root.join("packaging/sudoers/rokast")).unwrap();
+        assert!(policy_text_ok(&policy), "{policy}");
+        assert!(rules_text_ok(&rules), "{rules}");
+        assert!(pkla_text_ok(&pkla), "{pkla}");
+        assert!(sudoers_text_ok(&sudoers), "{sudoers}");
+        assert!(!sudoers_text_ok("%rokast ALL=(root) NOPASSWD: ALL\n"));
+        assert!(!policy_text_ok("<allow_active>auth_admin</allow_active>"));
+    }
+
+    #[test]
+    fn request_roundtrip_rejects_an_unknown_op() {
+        let op = parse_sudo(&["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "status"]).unwrap();
+        let back: Op = serde_json::from_str(&serde_json::to_string(&op).unwrap()).unwrap();
+        assert_eq!(back, op);
+        assert!(serde_json::from_str::<Op>(r#"{"op":"exec","cmd":"bash"}"#).is_err());
+    }
+
+    #[test]
+    fn helper_rejects_a_parsed_but_illegal_request_without_running_it() {
+        // `execute` vets before it looks for a binary. `reconfigure` never becomes a process.
+        let op = Op::Wpa { own: false, iface: "p2p-dev-wlo1".into(), args: vec!["reconfigure".into()] };
+        let err = execute(&op, Duration::from_secs(1)).unwrap_err();
+        assert!(err.starts_with("rejected:"), "{err}");
+    }
+}

@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# scripts/install-priv
+# Install the privileged helper, its polkit policy and the sudoers fallback. Needs root once.
+# After this, `rokast start` asks for the admin password at most once per run. Members of the
+# rokast group are not asked. The password is never stored.
+#
+#   sudo usermod -aG rokast "$USER"    # then log out and back in
+set -euo pipefail
+src="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+if [ "$(id -u)" -ne 0 ]; then
+    exec sudo -- "$0" "$@"
+fi
+helper=""
+for c in "$src/target/release/rokast-helper" /usr/lib/rokast/rokast-helper; do
+    if [ -x "$c" ]; then helper="$c"; break; fi
+done
+[ -n "$helper" ] || { echo "install-priv: rokast-helper is missing; run scripts/install (or cargo build --release -p rokast) first" >&2; exit 1; }
+install -Dm755 "$helper" /usr/lib/rokast/rokast-helper
+install -Dm644 "$src/packaging/polkit/io.github.papacasper.rokast.policy" \
+    /usr/share/polkit-1/actions/io.github.papacasper.rokast.policy
+install -Dm644 "$src/packaging/polkit/io.github.papacasper.rokast.rules" \
+    /usr/share/polkit-1/rules.d/io.github.papacasper.rokast.rules
+install -Dm644 "$src/packaging/polkit/io.github.papacasper.rokast.pkla" \
+    /var/lib/polkit-1/localauthority/10-vendor.d/io.github.papacasper.rokast.pkla
+install -Dm440 "$src/packaging/sudoers/rokast" /etc/sudoers.d/rokast
+if command -v visudo >/dev/null && ! visudo -cf /etc/sudoers.d/rokast >/dev/null; then
+    rm -f /etc/sudoers.d/rokast
+    echo "install-priv: sudoers file was rejected" >&2
+    exit 1
+fi
+if ! getent group rokast >/dev/null 2>&1; then
+    groupadd --system rokast
+fi
+echo "install-priv: helper, polkit policy and sudoers installed"
+echo "install-priv: optional, no password after the next login: sudo usermod -aG rokast ${SUDO_USER:-youruser}"

@@ -12,6 +12,7 @@ pub mod lan;
 pub mod link;
 pub mod p2p;
 pub mod paths;
+pub mod privops;
 pub mod proc;
 pub mod pyfmt;
 pub mod rtsp;

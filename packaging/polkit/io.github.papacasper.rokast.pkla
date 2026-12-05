@@ -1,0 +1,6 @@
+[rokast group]
+Identity=unix-group:rokast
+Action=io.github.papacasper.rokast.helper
+ResultAny=yes
+ResultInactive=yes
+ResultActive=yes

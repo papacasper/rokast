@@ -67,6 +67,7 @@ docker run --rm -e "V=$v" -e "OWNER=$(id -u):$(id -g)" -v "$root:/src:ro" -v "$o
     git archive --prefix="$name/" HEAD | tar -x -C /dist
     install -Dm755 ui/target/release/rokast-ui "/dist/$name/ui/target/release/rokast-ui"
     install -Dm755 target/release/rokast "/dist/$name/target/release/rokast"
+    install -Dm755 target/release/rokast-helper "/dist/$name/target/release/rokast-helper"
     tar -C /dist -czf "/out/$name-x86_64-linux.tar.gz" "$name"
     cp ui/target/release/rokast-ui /out/rokast-ui-x86_64-linux
     awk -v h="## $V" "\$0==h{on=1;next} on&&/^## /{exit} on" CHANGELOG.md > /out/notes.md

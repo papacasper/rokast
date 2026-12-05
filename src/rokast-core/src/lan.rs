@@ -9,18 +9,18 @@ use std::time::Duration;
 
 const ECP_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Run a command (at most 30 s); stdout trimmed. `sudo` gets -A when $SUDO_ASKPASS is set (the app:
-/// no terminal for a password).
+/// Run a command (at most 30 s); stdout trimmed. A `sudo …` is not run as its own sudo: it goes to the
+/// one privileged helper for this process (privops), so the password is asked at most once.
 pub fn sh(argv: &[&str], check: bool, env: &Env) -> Result<String, String> {
     sh_t(argv, check, Duration::from_secs(30), env)
 }
 
 /// `sh` with its own time limit.
 pub fn sh_t(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<String, String> {
-    let mut argv: Vec<&str> = argv.to_vec();
-    if argv.first() == Some(&"sudo") && env.get("SUDO_ASKPASS").is_some_and(|v| !v.is_empty()) {
-        argv.insert(1, "-A");
+    if argv.first() == Some(&"sudo") {
+        return crate::privops::run_sudo(argv, check, timeout, env);
     }
+    let argv: Vec<&str> = argv.to_vec();
     let cmd = argv.join(" ");
     let out = proc::run(&argv, &[], timeout)
         .ok_or_else(|| format!("{cmd}: did not start or ran over {} s", timeout.as_secs()))?;

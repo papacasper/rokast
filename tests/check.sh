@@ -10,9 +10,9 @@ bash tests/parity/run.sh
 bash tests/parity/cli.sh
 bash tests/test_start_order.sh
 (cd ui && cargo test -q --locked)
-for f in scripts/* packaging/stage packaging/supplicant packaging/deb/build-deb packaging/rpm/build-rpm packaging/aur/update; do
+for f in scripts/* packaging/stage packaging/supplicant packaging/deb/build-deb packaging/deb/postinst packaging/rpm/build-rpm packaging/aur/update; do
     bash -n "$f"
 done
 shellcheck scripts/* tests/*.sh tests/parity/*.sh packaging/stage packaging/supplicant packaging/deb/build-deb \
-    packaging/rpm/build-rpm packaging/aur/update
+    packaging/deb/postinst packaging/rpm/build-rpm packaging/aur/update
 echo "check: ok"

@@ -24,7 +24,7 @@ Summary:        Mirror your Linux screen to a Roku TV over native Miracast
 License:        MIT
 URL:            https://github.com/papacasper/rokast
 BuildArch:      x86_64
-Requires:       (ffmpeg-free or ffmpeg), iw, dhcpcd, wpa_supplicant, sudo, iproute, openssh-clients
+Requires:       (ffmpeg-free or ffmpeg), iw, dhcpcd, wpa_supplicant, sudo, iproute, openssh-clients, shadow-utils
 Recommends:     xrandr, pulseaudio-utils
 Suggests:       gstreamer1, gstreamer1-plugins-base, pipewire-gstreamer, xdg-desktop-portal
 # prebuilt tree: no debuginfo split, no stripping passes (the binaries are built and stripped by cargo)
@@ -41,11 +41,18 @@ desktop app with a tray icon; run "rokast doctor" to check your setup.
 %install
 cp -a $t/tree/. %{buildroot}/
 
+%post
+getent group rokast >/dev/null || groupadd --system rokast || :
+
 %files
 /usr/lib/rokast
 /usr/bin/rokast
 /usr/share/applications/io.github.papacasper.rokast.desktop
 /usr/share/icons/hicolor/scalable/apps/io.github.papacasper.rokast.svg
+/usr/share/polkit-1/actions/io.github.papacasper.rokast.policy
+/usr/share/polkit-1/rules.d/io.github.papacasper.rokast.rules
+/var/lib/polkit-1/localauthority/10-vendor.d/io.github.papacasper.rokast.pkla
+%attr(440, root, root) /etc/sudoers.d/rokast
 %license /usr/share/licenses/rokast/LICENSE
 EOF
 rpmbuild -bb --quiet --define "_topdir $t/rpmbuild" --define "_dbpath $t/rpmdb" "$t/rokast.spec" >/dev/null

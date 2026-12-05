@@ -56,7 +56,8 @@ pub fn rokast_cmd(args: &[&str]) -> Command {
     let script = rokast_script();
     let mut c = Command::new(&script);
     c.args(args).stdin(Stdio::null());
-    // No terminal to type a sudo password into: prompt graphically (no-op with NOPASSWD sudo).
+    // No terminal to type a password into. Polkit asks once per mirror when it can; this is the
+    // sudo fallback (a no-op when the rokast group is allowed through sudoers).
     if std::env::var_os("SUDO_ASKPASS").is_none() {
         if let Some(askpass) = script.parent().map(|d| d.join("askpass")).filter(|p| p.is_file()) {
             c.env("SUDO_ASKPASS", askpass);
