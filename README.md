@@ -255,6 +255,10 @@ steps of 50 to 100 and restart mirroring each time (`AUDIO_DELAY=-200 rokast sta
 The app's **Sound timing** slider does the same from −500 to 500 ms (slide left when the picture comes first); until
 you move it, the app uses the file's value.
 
+**Least delay with sound on:** `AUDIO_DELAY=150` (in the app: Sound timing +150 ms). The sound reaches rokast about
+110 ms after the picture, and the picture waits for it; playing the sound 150 ms later ends the wait (measured:
+101 ms to 19 ms per frame), at the cost of the sound being a little behind. With `AUDIO=0` nothing waits.
+
 ### Picture size
 
 A laptop screen is often taller than a TV (16:10, e.g. 1920x1200, against the TV's 16:9 1920x1080). By default

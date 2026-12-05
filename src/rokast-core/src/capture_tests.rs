@@ -66,10 +66,18 @@ fn test_rtp_output_and_profile() {
     assert!(cmd.iter().any(|a| a == "pulse"));
     assert!(!cmd.iter().any(|a| a == "-itsoffset"));
     assert_eq!(at(&cmd, "-g"), "30");
-    let late = Opts { audio_delay_ms: -250, ..o };
-    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &late);
-    assert_eq!(at(&cmd, "-itsoffset"), "-0.250");
-    assert!(idx(&cmd, "-itsoffset") < idx(&cmd, "pulse")); // shifts the sound input only
+    assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
+    // sound earlier: the picture is stamped later (the sound cannot be stamped before it was recorded)
+    let early = Opts { audio_delay_ms: -250, ..o.clone() };
+    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &early);
+    assert!(at(&cmd, "-vf").starts_with("setpts=PTS+0.250/TB,scale="), "{}", at(&cmd, "-vf"));
+    assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
+    // sound later: shifted after aresample, whose first_pts=0 undid -itsoffset
+    let later = Opts { audio_delay_ms: 150, ..o };
+    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &later);
+    assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0,asetpts=PTS+0.150/TB");
+    assert!(!at(&cmd, "-vf").contains("setpts"));
+    assert!(!cmd.iter().any(|a| a == "-itsoffset"));
 }
 
 #[test]
@@ -272,4 +280,14 @@ fn nvenc_hands_out_each_frame_at_once() {
     assert_eq!(at(&cmd, "-delay"), "0");
     assert_eq!(at(&cmd, "-zerolatency"), "1");
     assert_eq!(at(&cmd, "-bf"), "0");
+}
+
+#[test]
+fn ffmpeg_exit_restarts_then_fails() {
+    assert_eq!(on_ffmpeg_exit("exit status: 234", true, 0), OnExit::Restart(1));
+    assert_eq!(on_ffmpeg_exit("exit status: 234", true, 2), OnExit::Restart(3));
+    let OnExit::Fail(e) = on_ffmpeg_exit("exit status: 234", true, 3) else { panic!("gives up after 3") };
+    assert!(e.contains("exit status: 234") && e.contains("3 restarts"), "{e}");
+    let OnExit::Fail(w) = on_ffmpeg_exit("signal: 13", false, 0) else { panic!("wayland is not restarted") };
+    assert!(w.contains("nothing is being sent to the TV") && !w.contains("restarts"), "{w}");
 }

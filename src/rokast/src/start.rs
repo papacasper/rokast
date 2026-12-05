@@ -12,6 +12,7 @@ use rokast_core::stop::{self, Fail};
 use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
 use rokast_core::{lan, p2p::Roku, update};
+use std::cell::RefCell;
 use std::process::exit;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -24,6 +25,14 @@ fn status(state: &str, detail: &str) {
 
 fn say(m: &str) {
     println!("{m}");
+}
+
+/// The running ffmpeg and what it takes to start it again.
+struct Running {
+    pipeline: Pipeline,
+    cmd: Vec<String>,
+    restartable: bool,
+    restarts: u32,
 }
 
 struct RealLink<'a> {
@@ -57,8 +66,24 @@ impl Link for RealLink<'_> {
         });
         let mut lease: Option<Receiver<_>> = Some(rx);
         let mut deadline: Option<Instant> = None;
+        // ffmpeg once the TV plays, shared with `poll`, which notices when it exits (it used to freeze the picture)
+        let ff: RefCell<Option<Running>> = RefCell::new(None);
+        let (penv, display) = (self.radio.env.clone(), self.conf["DISPLAY"].clone());
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
+            if let Some(r) = ff.borrow_mut().as_mut() {
+                if let Ok(Some(st)) = r.pipeline.ffmpeg().try_wait() {
+                    match capture::on_ffmpeg_exit(&st.to_string(), r.restartable, r.restarts) {
+                        capture::OnExit::Restart(n) => {
+                            say(&format!("ffmpeg stopped ({st}); starting it again ({n}/{})", capture::MAX_RESTARTS));
+                            r.pipeline =
+                                capture::start(&r.cmd, &display, &penv, None).map_err(|e| format!("ffmpeg: {e}"))?;
+                            r.restarts = n;
+                        }
+                        capture::OnExit::Fail(e) => return Err(e.into()),
+                    }
+                }
+            }
             if let Some(rx) = &lease {
                 match rx.try_recv() {
                     Ok(Ok(ip)) => {
@@ -77,7 +102,6 @@ impl Link for RealLink<'_> {
             }
             Ok(())
         };
-        let mut ff: Option<Pipeline> = None;
         let (conf, geometry, env, cast) = (self.conf, self.geometry.clone(), &self.radio.env, self.cast);
         let (router, fitter, extender) = (&mut self.router, &mut self.fitter, &mut self.extender);
         let tv = self.target.clone();
@@ -159,7 +183,9 @@ impl Link for RealLink<'_> {
             say(&format!("ffmpeg: {}", cmd.join(" ")));
             *played = true;
             let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
-            ff = Some(capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?);
+            let pipeline = capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
+            let restartable = feeder.is_none();
+            *ff.borrow_mut() = Some(Running { pipeline, cmd, restartable, restarts: 0 });
             let a = if audio { n.audio.as_str() } else { "no audio" };
             status("streaming", &format!("{}x{}@{} {a}", n.width, n.height, sent.fps));
             // it played: remember it, so it can be mirrored to again by name, off the LAN, without typing its MAC
@@ -181,8 +207,8 @@ impl Link for RealLink<'_> {
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
         let res = src.serve(&l, &mut poll, &mut on_play);
-        if let Some(mut p) = ff {
-            p.terminate(Duration::from_secs(5));
+        if let Some(mut r) = ff.into_inner() {
+            r.pipeline.terminate(Duration::from_secs(5));
         }
         self.router.restore(); // before a retry joins again, and so the laptop has its sound back at once
         self.fitter.restore();

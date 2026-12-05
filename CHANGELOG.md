@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Fix: if ffmpeg stops while mirroring, rokast notices.** It starts it again (up to 3 times on X11); otherwise it
+  ends with an error, so the app says "Couldn't mirror" instead of showing a frozen picture.
+- **Fix: `AUDIO_DELAY` (the app's Sound timing) did nothing.** The shift was undone by the audio resampler. It now
+  shifts the sound (positive) or the picture (negative). `AUDIO_DELAY=150` is the least-delay setting with sound on.
 - **Fix: the picture froze after about 30 seconds** (beta.6, ffmpeg "non monotonically increasing dts"). The muxer
   no longer caps how far picture may run ahead of sound: the sound's timestamps trail by about 110 ms, so the cap
   sent packets out of order once NVENC stopped holding frames. With sound on, the picture waits for it again.

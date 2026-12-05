@@ -268,6 +268,35 @@ pub fn pick_encoder(wanted: &str) -> Result<EncoderChoice, String> {
     choose_encoder(wanted, run_probe)
 }
 
+/// Milliseconds as ffmpeg expression seconds (`0.150`).
+fn secs(ms: i32) -> String {
+    format!("{:.3}", f64::from(ms) / 1000.0)
+}
+
+/// Restarts of an ffmpeg that exits while the TV is playing, before the mirror gives up.
+pub const MAX_RESTARTS: u32 = 3;
+
+/// What to do when ffmpeg has exited while the TV was playing.
+#[derive(Debug, PartialEq, Eq)]
+pub enum OnExit {
+    /// Start it again with the same command; the number is this restart (1-based).
+    Restart(u32),
+    /// End the mirror with this error (the app shows "Couldn't mirror" instead of a frozen picture).
+    Fail(String),
+}
+
+/// `restartable`: plain ffmpeg (X11). The Wayland path also has GStreamer on the screen-cast fd, so it ends.
+pub fn on_ffmpeg_exit(status: &str, restartable: bool, restarts: u32) -> OnExit {
+    if restartable && restarts < MAX_RESTARTS {
+        return OnExit::Restart(restarts + 1);
+    }
+    let why = if restartable { format!(", {MAX_RESTARTS} restarts did not keep it running") } else { String::new() };
+    OnExit::Fail(format!(
+        "ffmpeg stopped ({status}){why}: nothing is being sent to the TV. Its last lines are in the log \
+         (rokast doctor --report)"
+    ))
+}
+
 /// ffmpeg, optionally fed by a GStreamer PipeWire capture (the Wayland path).
 pub struct Pipeline {
     pub procs: Vec<Child>,
@@ -474,9 +503,6 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         // 10 ms of 48 kHz s16 stereo. ffmpeg's default is 50 ms, and the muxer holds every video frame until the
         // sound up to it has come: frames left three at a time every 50 ms, and the sound ran ~70 ms late.
         add(&["-thread_queue_size", "512", "-fragment_size", "1920"]);
-        if o.audio_delay_ms != 0 {
-            add(&["-itsoffset", &format!("{:.3}", f64::from(o.audio_delay_ms) / 1000.0)]);
-        }
         add(&["-f", "pulse", "-i", m]);
     }
     // Wayland frames are already exactly w x h and letterboxed (wayland::gst_cmd). Scaling them again is a full
@@ -486,6 +512,13 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     } else {
         let fmt = if vaapi { "format=nv12,hwupload" } else { "format=yuv420p" };
         Some(format!("scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,{fmt}"))
+    };
+    // AUDIO_DELAY < 0 (sound earlier): the sound cannot be stamped before it was recorded, so the picture is
+    // stamped later instead. The TV then shows it later, and the muxer holds it until the sound has caught up.
+    let vf = match (o.monitor.is_some() && o.audio_delay_ms < 0, vf) {
+        (true, Some(vf)) => Some(format!("setpts=PTS+{}/TB,{vf}", secs(-o.audio_delay_ms))),
+        (true, None) => Some(format!("setpts=PTS+{}/TB", secs(-o.audio_delay_ms))),
+        (false, vf) => vf,
     };
     add(&["-map", "0:v"]);
     if let Some(vf) = vf.as_deref() {
@@ -591,7 +624,14 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         } else {
             add(&["-c:a", "pcm_s16be"]);
         }
-        add(&["-ar", "48000", "-ac", "2", "-af", "aresample=async=1:first_pts=0"]);
+        // AUDIO_DELAY > 0 (sound later): shift the stamps after aresample. `-itsoffset` on the input did nothing:
+        // first_pts=0 starts the sound at 0 again. The sound's stamps trail the picture's by ~110 ms, and the muxer
+        // holds each frame until the sound up to it has come; +150 ms ends that wait (measured: 101 -> 19 ms).
+        let af = match o.audio_delay_ms {
+            d if d > 0 => format!("aresample=async=1:first_pts=0,asetpts=PTS+{}/TB", secs(d)),
+            _ => "aresample=async=1:first_pts=0".to_string(),
+        };
+        add(&["-ar", "48000", "-ac", "2", "-af", &af]);
     }
     // No -max_interleave_delta cap: the sound's stamps trail the picture's by ~110 ms (measured, PulseAudio
     // monitor), so a smaller cap lets a video packet out before older audio, and the rtp muxer then aborts on
