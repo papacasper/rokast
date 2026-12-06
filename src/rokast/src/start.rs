@@ -143,6 +143,7 @@ impl Link for RealLink<'_> {
                 audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"]).unwrap_or(0),
                 source: if cast.is_some() { "raw" } else { "x11" }.into(),
                 old_ffmpeg: cast.is_some() && !capture::has_fps_mode(),
+                input_queue: capture::input_queue_ok(),
                 out: None,
                 seconds: None,
                 geometry,

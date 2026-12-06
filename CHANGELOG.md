@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: no picture with ffmpeg 9.1** (GitHub issue #8; Arch has 9.1 now). ffmpeg 9.1 refuses `-thread_queue_size`
+  on an input and exits at once. rokast now asks ffmpeg whether it takes the option and leaves it out when not.
+
 ## 0.9.0
 
 Everything since 0.8.2, including the three 0.9.0 betas. Upgrade with `rokast update` (or the app's Update button),

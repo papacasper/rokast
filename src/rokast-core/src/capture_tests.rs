@@ -289,3 +289,13 @@ fn ffmpeg_lost_message() {
         "ffmpeg stopped (signal: 9 (SIGKILL)): nothing was being sent to the TV"
     );
 }
+
+#[test]
+fn ffmpeg91_gets_no_input_queue_option() {
+    // ffmpeg 9.1 exits on -thread_queue_size given to an input (GitHub issue #8)
+    let o = Opts { monitor: Some("m.monitor".into()), input_queue: false, ..Opts::default() };
+    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("1.2.3.4"), Some(1), &o);
+    assert!(!cmd.iter().any(|a| a == "-thread_queue_size"), "{cmd:?}");
+    assert_eq!(at(&cmd, "-fragment_size"), "1920");
+    assert!(cmd.iter().any(|a| a == "pulse"));
+}

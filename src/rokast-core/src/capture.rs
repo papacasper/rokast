@@ -376,6 +376,7 @@ pub struct Opts {
     pub audio_delay_ms: i32,     // AUDIO_DELAY: negative plays the sound earlier
     pub source: String,          // "x11" | "raw" (I420 frames on stdin: the Wayland path)
     pub old_ffmpeg: bool,        // ffmpeg before 5.1: no -fps_mode, use -vsync (see has_fps_mode)
+    pub input_queue: bool,       // ffmpeg takes -thread_queue_size on an input (not 9.1: see input_queue_ok)
     pub out: Option<String>,     // MPEG-TS file instead of RTP (selftest)
     pub seconds: Option<u32>,
     pub geometry: Option<Monitor>, // x11grab only that monitor
@@ -394,6 +395,7 @@ impl Default for Opts {
             audio_delay_ms: 0,
             source: "x11".into(),
             old_ffmpeg: false,
+            input_queue: true,
             out: None,
             seconds: None,
             geometry: None,
@@ -409,6 +411,16 @@ impl Default for Opts {
 pub fn has_fps_mode() -> bool {
     let help = proc::run(&["ffmpeg", "-hide_banner", "-h", "full"], &[], Duration::from_secs(20));
     help.is_none_or(|o| help_has_option(&o.stdout, "fps_mode"))
+}
+
+/// Does this ffmpeg take `-thread_queue_size` on an input? ffmpeg 9.1 refuses it there and exits (GitHub issue #8),
+/// though `-h full` still lists it (as a muxer option), so a tiny run decides. Anything but a clean run counts as
+/// no: the option only shortens a queue, and leaving it out never stops the stream.
+pub fn input_queue_ok() -> bool {
+    let argv = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-thread_queue_size", "2", "-f", "lavfi"];
+    let rest = ["-i", "nullsrc=s=16x16:d=0.1", "-frames:v", "1", "-f", "null", "-"];
+    let all: Vec<&str> = argv.iter().chain(rest.iter()).copied().collect();
+    proc::run(&all, &[], Duration::from_secs(20)).is_some_and(|o| o.ok())
 }
 
 fn help_has_option(help: &str, name: &str) -> bool {
@@ -465,7 +477,10 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     }
     // Don't let the demuxer queue the default 8 frames (~266 ms at 30 fps) ahead of the encoder, and don't spend
     // the default 5 s analyzeduration on a live source whose format is already given.
-    add(&["-probesize", "32", "-analyzeduration", "0", "-thread_queue_size", "2"]);
+    add(&["-probesize", "32", "-analyzeduration", "0"]);
+    if o.input_queue {
+        add(&["-thread_queue_size", "2"]);
+    }
     let (w, h, fps) = (n.width, n.height, n.fps.to_string());
     if o.source == "raw" {
         // frames come as the screen updates (wayland.rs): stamp each on arrival; the output side makes that CFR
@@ -484,7 +499,10 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     if let Some(m) = monitor {
         // 10 ms of 48 kHz s16 stereo. ffmpeg's default is 50 ms, and the muxer holds every video frame until the
         // sound up to it has come: frames left three at a time every 50 ms, and the sound ran ~70 ms late.
-        add(&["-thread_queue_size", "512", "-fragment_size", "1920"]);
+        if o.input_queue {
+            add(&["-thread_queue_size", "512"]);
+        }
+        add(&["-fragment_size", "1920"]);
         add(&["-f", "pulse", "-i", m]);
     }
     // Wayland frames are already exactly w x h and letterboxed (wayland::gst_cmd). Scaling them again is a full

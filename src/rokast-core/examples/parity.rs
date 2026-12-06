@@ -43,6 +43,7 @@ fn build_cmd(a: &Value) -> Vec<String> {
         audio_delay_ms: o["audio_delay_ms"].as_i64().unwrap_or(0) as i32,
         source: s(o, "source").into(),
         old_ffmpeg: false,
+        input_queue: true,
         out: opt_str(&o["out"]),
         seconds: o["seconds"].as_u64().map(|x| x as u32),
         geometry,
