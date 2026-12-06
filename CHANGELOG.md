@@ -2,48 +2,52 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.9.0
 
-- **Fix: if ffmpeg stops while mirroring, rokast notices** and joins the TV again (up to 3 times; the app says
-  "Reconnecting"), then ends with an error instead of showing a frozen picture. Restarting ffmpeg alone brought
-  the picture back on a Roku but not the sound, so it reconnects fully.
-- **Fix: `AUDIO_DELAY` (the app's Sound timing) did nothing.** The shift was undone by the audio resampler. It now
-  shifts the sound (positive) or the picture (negative). `AUDIO_DELAY=150` is the least-delay setting with sound on.
-- **Fix: the picture froze after about 30 seconds** (beta.6, ffmpeg "non monotonically increasing dts"). The muxer
-  no longer caps how far picture may run ahead of sound: the sound's timestamps trail by about 110 ms, so the cap
-  sent packets out of order once NVENC stopped holding frames. With sound on, the picture waits for it again.
+Everything since 0.8.2, including the three 0.9.0 betas. Upgrade with `rokast update` (or the app's Update button),
+your package manager, or the files below.
+
+**Less delay**
+
 - **About 65 ms less delay on NVIDIA.** NVENC held each finished frame back by about two frames; it now hands it
-  out at once (`-delay 0 -zerolatency 1`). Measured on an RTX laptop at 1080p30: 69 ms to 4 ms per frame.
-- **`ROKAST_TIMING=1` works with ffmpeg 7.1 and newer.** It reported `na` and 0 frames there, and printed every
-  ffmpeg timestamp line; it now reads ffmpeg's own per-frame latency (`ffmpeg_ms`, `slowest`).
-- **A warning when the TV picks a different Wi-Fi channel** than this computer's network, printed (and shown in the
-  app) once mirroring starts. The TV chooses its channel each time, so this can change between sessions.
+  out at once. Measured on an RTX laptop at 1080p30: 69 ms to 4 ms per frame.
+- **Least delay with sound on: `AUDIO_DELAY=150`** (the app's **Sound timing** at +150 ms). The sound reaches rokast
+  about 110 ms after the picture and the picture waits for it; playing the sound 150 ms later ends that wait
+  (measured: 101 ms to 19 ms per frame). With `AUDIO=0` nothing waits.
+- **Shorter queues in the capture and send path:** a 2-frame video input queue instead of 8, a 1-frame queue in
+  front of ffmpeg, VAAPI with one frame in flight and the same 1 Mbit rate-control buffer as the other encoders,
+  and a 64 KB RTP socket buffer. Wayland frames are no longer scaled a second time.
+- **Smoother picture on large or fast Wayland screens** (e.g. 2560x1600 at 120 Hz), and sound and picture leave
+  together. Older ffmpeg (< 5.1) and GStreamer (< 1.22), as on Ubuntu 22.04, still work.
 - **The app offers 2 and 3 Mbit/s** for weak Wi-Fi. A bitrate chosen before keeps the same rate.
-- **One admin password per mirror, or none.** Starting a mirror asked twice, because the network setup ran many
-  separate `sudo` commands. Those steps now go through one privileged helper. Polkit asks once per session;
-  members of the `rokast` group are not asked. The password is never stored. Without polkit, the same helper is
-  started once through `sudo`.
-- **Less delay in the capture and send path.** The video input queue is 2 frames instead of 8, the queue in front of
-  ffmpeg holds 1 frame, VAAPI keeps a single frame in flight and uses the same 1 Mbit rate-control buffer as the other
-  encoders, the muxer will not hold more than 100 ms waiting on the other stream (it would hold 10 s), and the RTP
-  socket buffer is capped at 64 KB. Wayland frames are no longer scaled a second time. A 1 second GOP and no B-frames
-  are unchanged: with no B-frames the GOP does not add steady-state delay.
-- **`ROKAST_TIMING=1`** prints capture, encode and send timestamps and the queue between GStreamer and ffmpeg once a
-  second, on stderr, during `rokast start` and `rokast selftest`. See the README.
-- **`rokast doctor` actually encodes a few frames with h264_vaapi in CBR**, which is what the stream uses. The free
-  Intel driver often only has CQP and used to be reported as fine. Doctor says so and names the non-free
-  intel-media-driver (`intel-media-va-driver-non-free` on Debian/Ubuntu). The stream then uses CQP, or libx264 if
-  VAAPI cannot encode at all.
-- **`rokast doctor` warns when this computer and the TV's Wi-Fi Direct group are on different channels.** One card
-  hops between them while streaming, which shows up as missed beacons and extra delay.
-- **Fix: a TV whose Wi-Fi Direct details wpa_supplicant refused timed out as "not visible over Wi-Fi Direct".**
-  `wpa_cli` prints `FAIL` and still exits 0, so a refused `p2p_peer` read as "no details yet" for 30 s
-  (GitHub issue #2 follow-up). rokast now spots the refusal, looks the TV up the way `p2p_peers` lists it, and if
-  that fails too says so, naming the `wpa_cli` command, interface and address.
-- **A join that finds no TV says why:** not listed at all (with the Roku devices that were seen, strongest signal first, by
-  address and name; other devices are only counted, since reports get pasted publicly),
-  listed but its details refused, or found without a group to join. `rokast doctor --report` prints that reason on
-  its own line before the saved summary.
+- **A note when the TV picks a different Wi-Fi channel** than this computer's network, once mirroring starts (also
+  in the app), and in `rokast doctor`. One Wi-Fi card switching between two channels adds delay; the TV picks its
+  channel each time.
+- **`ROKAST_TIMING=1`** prints once a second where the delay is (capture, encode, send; ffmpeg's own per-frame figure
+  on ffmpeg 7.1 and newer). See "Where the delay is" in the README.
+
+**Fewer prompts, more TVs**
+
+- **One admin password per mirror, or none.** The network setup goes through one privileged helper. Polkit asks
+  once per session; members of the `rokast` group are not asked. The password is never stored.
+- **Mirror a TV that is not on your network:** type its Wi-Fi MAC in the app's new **TV's Wi-Fi MAC** box, or use
+  `TV_MAC` / `rokast start --mac`. TVs that have mirrored are remembered and can be picked by name later.
+- **Fix: TVs that hide their group address could not be joined** (e.g. Qualcomm ath11k Wi-Fi).
+- **Fix: "no such interface" with a long Wi-Fi interface name** (e.g. `wlp0s20f3`).
+- **Fix: some TVs were never found** when their Wi-Fi Direct name differs from their network name.
+- **Fix: a TV whose details wpa_supplicant refused timed out as "not visible over Wi-Fi Direct"** (GitHub issue #2).
+- **A join that finds no TV says why:** not listed at all (with the Roku devices that were seen, strongest first),
+  listed but its details refused, or found without a group. A failed start points to `rokast doctor --report`.
+
+**Steadier mirroring**
+
+- **If ffmpeg stops while mirroring, rokast joins the TV again** (up to 3 times; the app says "Reconnecting") and
+  then ends with an error, instead of a frozen picture.
+- **Fix: `AUDIO_DELAY` / Sound timing did nothing.** It now shifts the sound (positive) or the picture (negative).
+- **`rokast doctor` encodes a few frames with h264_vaapi** as the stream does, and names the non-free Intel driver
+  when the free one only has CQP.
+- MAC addresses are checked harder (all zeros and group addresses are refused). Someone on a pre-release is
+  offered the full release once it is out.
 
 ## 0.9.0-beta.3
 
