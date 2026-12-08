@@ -114,7 +114,10 @@ check "while mirroring: refused" '[ "$st" = 1 ] && grep -q "stop mirroring first
 if ROKAST_UPDATE_URL="http://127.0.0.1:9/latest.json" "$HOME/.local/bin/rokast" update --yes > "$t/out" 2>&1; then st=0; else st=$?; fi
 check "server down: clear error" '[ "$st" = 1 ] && grep -q "could not reach" "$t/out" && unchanged 0.9.0'
 
-if ROKAST_UPDATE_URL="$url/good/latest.json" "$repo/scripts/rokast" update --yes > "$t/out" 2>&1; then st=0; else st=$?; fi
+# The git checkout runs at the repo's own VERSION: offer a release that is always newer (a fixed 0.9.1 went stale the
+# day 0.9.1 shipped, and the updater then said "up to date" instead of "git pull").
+publish newer 99.0.0
+if ROKAST_UPDATE_URL="$url/newer/latest.json" "$repo/scripts/rokast" update --yes > "$t/out" 2>&1; then st=0; else st=$?; fi
 check "git clone: told to git pull" '[ "$st" = 1 ] && grep -q "git pull" "$t/out" && [ ! -e "$dl" ]'
 
 upd good --auto
