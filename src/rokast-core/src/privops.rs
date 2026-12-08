@@ -219,21 +219,40 @@ enum NodeKind {
 /// One path component of a binary we are about to exec as root.
 /// World-writable is always refused (someone else could swap the file). A directory the invoking user owns
 /// may be group-writable (home directories often are); a root-owned directory and the binary itself may not.
+#[cfg(test)]
 fn node_ok(uid: u32, mode: u32, kind: NodeKind, invoker: u32) -> bool {
+    node_problem(uid, mode, kind, invoker).is_none()
+}
+
+/// Why `node_ok` refuses this component, as "reason" and the command that fixes it (issue #10: a bare
+/// "untrusted path ~/.local" left the user stuck). `None` when the component is fine.
+fn node_problem(uid: u32, mode: u32, kind: NodeKind, invoker: u32) -> Option<(String, String)> {
+    let m = mode & 0o7777;
     if mode & 0o002 != 0 {
-        return false;
+        return Some((format!("writable by every user (mode {m:o})"), "chmod o-w".into()));
     }
+    let foreign = uid != 0 && uid != invoker;
     match kind {
         NodeKind::File => {
-            let exec = mode & 0o111 != 0;
-            let group_w = mode & 0o020 != 0;
-            exec && !group_w && (uid == 0 || uid == invoker)
+            if foreign {
+                Some((format!("owned by uid {uid}, not you (uid {invoker})"), format!("sudo chown {invoker}")))
+            } else if mode & 0o020 != 0 {
+                Some((format!("group-writable (mode {m:o})"), "chmod g-w".into()))
+            } else if mode & 0o111 == 0 {
+                Some((format!("not executable (mode {m:o})"), "chmod 755".into()))
+            } else {
+                None
+            }
         }
         NodeKind::Dir => {
             if uid == invoker {
-                true
+                None
+            } else if foreign {
+                Some((format!("owned by uid {uid}, not you (uid {invoker})"), format!("sudo chown {invoker}")))
+            } else if mode & 0o020 != 0 {
+                Some((format!("owned by root and group-writable (mode {m:o})"), "sudo chmod g-w".into()))
             } else {
-                uid == 0 && mode & 0o020 == 0
+                None
             }
         }
     }
@@ -261,6 +280,7 @@ fn trust_supplicant(path: &Path, invoker: u32) -> Result<PathBuf, String> {
         return Err("rejected: supplicant path escapes the allowlist".into());
     }
     let mut acc = PathBuf::from("/");
+    let mut bad = Vec::new();
     let comps: Vec<_> = canon.components().collect();
     for (i, c) in comps.iter().enumerate() {
         let Component::Normal(name) = c else {
@@ -279,11 +299,31 @@ fn trust_supplicant(path: &Path, invoker: u32) -> Result<PathBuf, String> {
             return Err("rejected: supplicant is not a file".into());
         }
         let kind = if last { NodeKind::File } else { NodeKind::Dir };
-        if !node_ok(meta.uid(), meta.mode(), kind, invoker) {
-            return Err(format!("rejected: untrusted path {}", acc.display()));
+        if let Some((why, fix)) = node_problem(meta.uid(), meta.mode(), kind, invoker) {
+            // Keep walking: list every bad component at once, not one per failed mirror.
+            bad.push(format!("{} is {why}; fix: {fix} {}", acc.display(), shell_quote(&acc.to_string_lossy())));
         }
     }
+    if !bad.is_empty() {
+        return Err(format!("rejected: untrusted path: {}", bad.join("; ")));
+    }
     Ok(canon)
+}
+
+fn shell_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+/// The helper's own trust check on the supplicant it would be asked to run, for `rokast doctor` (run as the user,
+/// so the invoker is this process). Before this, doctor said "ok" and the first mirror failed (issue #10).
+pub fn check_supplicant_trust(path: &Path) -> Result<(), String> {
+    // SAFETY: getuid has no preconditions.
+    let me = unsafe { libc::getuid() };
+    trust_supplicant(path, me).map(|_| ())
 }
 
 fn wpa_ok(own: bool, iface: &str, args: &[String]) -> Result<(), String> {
@@ -1621,6 +1661,40 @@ mod tests {
         assert!(!node_ok(1001, 0o755, NodeKind::Dir, user));
         assert!(!node_ok(user, 0o775, NodeKind::File, user), "the binary itself must not be group-writable");
         assert!(!node_ok(user, 0o644, NodeKind::File, user), "not executable");
+    }
+
+    #[test]
+    fn trust_problems_say_why_and_how_to_fix() {
+        let user = 1000u32;
+        let (why, fix) = node_problem(1001, 0o755, NodeKind::Dir, user).unwrap();
+        assert_eq!(why, "owned by uid 1001, not you (uid 1000)");
+        assert_eq!(fix, "sudo chown 1000");
+        let (why, fix) = node_problem(user, 0o40777, NodeKind::Dir, user).unwrap();
+        assert_eq!(why, "writable by every user (mode 777)");
+        assert_eq!(fix, "chmod o-w");
+        let (why, fix) = node_problem(0, 0o775, NodeKind::Dir, user).unwrap();
+        assert_eq!(why, "owned by root and group-writable (mode 775)");
+        assert_eq!(fix, "sudo chmod g-w");
+        assert_eq!(node_problem(user, 0o664, NodeKind::File, user).unwrap().1, "chmod g-w");
+        assert_eq!(node_problem(user, 0o644, NodeKind::File, user).unwrap().1, "chmod 755");
+        assert!(node_problem(user, 0o700, NodeKind::Dir, user).is_none());
+        assert_eq!(shell_quote("/home/a b/x"), "'/home/a b/x'");
+        assert_eq!(shell_quote("/home/me/.local"), "/home/me/.local");
+    }
+
+    #[test]
+    fn trust_lists_every_bad_component() {
+        let t = tempfile::tempdir().unwrap();
+        let mid = t.path().join("a");
+        let p = mid.join("rokast/supplicant/wpa_supplicant");
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o775)).unwrap();
+        fs::set_permissions(&mid, fs::Permissions::from_mode(0o777)).unwrap();
+        let e = check_supplicant_trust(&p).unwrap_err();
+        assert!(e.contains(&format!("{} is writable by every user", mid.display())), "{e}");
+        assert!(e.contains("fix: chmod o-w"), "{e}");
+        assert!(e.contains("wpa_supplicant is group-writable"), "{e}");
     }
 
     #[test]
