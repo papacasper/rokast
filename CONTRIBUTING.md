@@ -44,8 +44,9 @@ work.
 
 ## Before you open a pull request
 
-1. `bash tests/check.sh` prints `check: ok` (formatting, clippy, all tests, shellcheck). **There is no CI on
-   GitHub**: nothing runs your branch for you, so run it yourself and say so in the PR.
+1. `bash tests/check.sh` prints `check: ok` (formatting, clippy, all tests, shellcheck). GitHub runs the
+   same checks on your pull request (the `ci` workflow, plus `wayland` when capture code changes); running them
+   first saves a round trip.
 2. A fix comes with a test that fails without it, where one is possible.
 3. A change users would notice gets a line under `## Unreleased` at the top of `CHANGELOG.md`, in plain words
    (what changed for them, the issue number if there is one).

@@ -401,7 +401,7 @@ The full write-up, including what did *not* work and why, is in
 How to report problems and send changes (pull requests go to the `alpha` branch): [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ```bash
-bash tests/check.sh                         # before pushing: fmt, clippy, tests, parity, app tests, shellcheck (no CI runs on GitHub)
+bash tests/check.sh                         # before pushing: fmt, clippy, tests, parity, app tests, shellcheck (CI runs the same on GitHub)
 cargo test --workspace                     # RTSP handshake vs a fake Roku sink, IE bytes, command builders, allowlist, paths, selftest, update
 tests/parity/run.sh; tests/parity/cli.sh  # same answers and output as before the Rust port (frozen in tests/parity)
 (cd ui && cargo test)                      # the desktop app
@@ -415,7 +415,7 @@ bash tests/live_join_soak.sh 10 15         # 10 cold-start joins with the real T
 
 Releases (alphas from the `alpha` branch, betas and rcs from `beta`, stable from `main`; `scripts/promote` moves
 changes up): add a `## X.Y.Z` section to `CHANGELOG.md`, then `scripts/release X.Y.Z` and `scripts/release-local X.Y.Z`,
-which builds, tests, signs and publishes the release on this computer (GitHub Actions is off; see `playbooks/release.md`).
+which builds, tests, signs and publishes the release on the maintainer's computer, not on GitHub (see `playbooks/release.md`).
 
 Layout: `src/rokast-core/` (the library: p2p, link, wfd, rtsp, capture, wayland, audio, fit, extend, edid, paths, selftest, update),
 `src/rokast/` (the `rokast` command), `ui/` (Rust GTK 4 desktop app),

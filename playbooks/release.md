@@ -2,10 +2,11 @@
 
 Goal: a GitHub Release `vX.Y.Z` with `rokast-X.Y.Z-x86_64-linux.tar.gz` (source + prebuilt desktop app),
 `rokast-ui-x86_64-linux`, `rokast_X.Y.Z_amd64.deb`, `rokast-X.Y.Z-1.x86_64.rpm`, `SHA256SUMS` and `SHA256SUMS.sig`;
-then the AUR packages updated. Everything runs on this computer: GitHub Actions is off (2026-11-30, the owner's
-rule "do not run any on github"; all three workflows are disabled with `gh workflow disable`, which stops push and
-tag triggers; `gh workflow list --all` must show `disabled_manually`). Never re-enable or dispatch them. The workflow
-files are also manual-only (`workflow_dispatch`); editing them needs the `workflow` scope on the gh token
+then the AUR packages updated. The release is built, signed and published on this computer, never on GitHub: the
+`release` workflow is manual-only and disabled (`gh workflow list --all` must show it `disabled_manually`); never
+enable or dispatch it. The `ci` and `wayland` workflows do run on GitHub (free standard runners, public repo; owner's
+decision 2026-12-07) on pushes to alpha/beta/main and on pull requests; the release branch should be green before
+`scripts/release`. Editing workflow files needs the `workflow` scope on the gh token
 (`gh auth refresh -h github.com -s workflow`).
 
 Pre-release (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`): same steps; it is published as a GitHub pre-release, which
