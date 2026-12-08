@@ -11,7 +11,28 @@ files are also manual-only (`workflow_dispatch`); editing them needs the `workfl
 Pre-release (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`): same steps; it is published as a GitHub pre-release, which
 `rokast update` and the update notice skip (they read `/releases/latest`), so only people who download it get it.
 The .deb/.rpm carry `X.Y.Z~beta.N` inside (sorts before X.Y.Z), file names keep `X.Y.Z-beta.N`. **No AUR update for a
-pre-release.** Develop it on a branch; merge to main only when it is ready to release (scripts/release needs main).
+pre-release.**
+
+## Branches
+
+Each stage is published from its own long-lived branch; `scripts/release` refuses any other.
+
+| Branch | Holds | Releases from it |
+|---|---|---|
+| `alpha` | every merged change, newest first | `X.Y.Z-alpha.N` |
+| `beta` | what alpha had at the last promotion | `X.Y.Z-beta.N`, `X.Y.Z-rc.N` |
+| `main` | what has shipped as stable; the GitHub default branch (the AUR `rokast-git` builds it) | `X.Y.Z` |
+
+- Work happens on a topic branch (`fix/...`, `feat/...`); its PR targets **`alpha`**, never main or beta.
+- Code moves only upward, with `scripts/promote`: `scripts/promote alpha beta` before a beta or rc,
+  `scripts/promote beta main` before a stable release. Then `scripts/release` on that branch.
+- After a stable release and its AUR commit: `scripts/promote main beta`, then `scripts/promote beta alpha`, so
+  the release and packaging commits reach the lower branches and the next promotion merges cleanly.
+- Each branch keeps its own `VERSION`; `scripts/release` sets it. `scripts/promote` resolves conflicts in the
+  version files (VERSION, both Cargo.toml, both Cargo.lock) by taking the incoming changes and keeping the target
+  branch's version string; any other conflict stops it for a person.
+- Delete a topic branch once its PR is merged (`gh pr merge --delete-branch`). Local test builds
+  (`local/...`) are deleted once their version is released or dropped.
 
 ## Version stages
 
@@ -41,8 +62,9 @@ and dnf would never offer it).
 ## Steps
 
 1. Pick the version by the rules in "Version stages" above. Add a `## X.Y.Z` section at the top of `CHANGELOG.md`
-   (user-facing changes, short bullets; rename `## Unreleased` and drop its reminder line if there is one). Commit and push it to main.
-2. `scripts/release X.Y.Z`. It refuses unless on main, clean, in sync with origin, tag new, CHANGELOG section present;
+   (user-facing changes, short bullets; rename `## Unreleased` and drop its reminder line if there is one). For a
+   beta, rc or stable, first `scripts/promote` (see Branches). Commit the CHANGELOG on the release branch and push it.
+2. `scripts/release X.Y.Z`. It refuses unless on the stage's branch (alpha / beta / main), clean, in sync with origin, tag new, CHANGELOG section present;
    runs the Rust tests (workspace + desktop app); writes `VERSION` and `ui/Cargo.toml`; commits "Release vX.Y.Z" if anything changed; tags; pushes.
 3. `sudo systemctl start docker` if it is not running, then `scripts/release-local X.Y.Z`. It does what
    `.github/workflows/release.yml` did, here: re-checks tag == VERSION == Cargo.toml and the CHANGELOG section (and that
@@ -94,7 +116,7 @@ The PKGBUILDs live in `packaging/aur/<pkg>/`; this repo is their source of truth
 
 ## If scripts/release-local fails
 
-Fix on main, then move the tag: `git tag -d vX.Y.Z; git push origin :refs/tags/vX.Y.Z`, delete a half-made release with
+Fix on the release branch, then move the tag: `git tag -d vX.Y.Z; git push origin :refs/tags/vX.Y.Z`, delete a half-made release with
 `gh release delete vX.Y.Z -y`, and run `scripts/release X.Y.Z` again (it skips the bump commit when nothing changed).
 
 ## Notes

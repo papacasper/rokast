@@ -10,10 +10,16 @@ die() { echo "release: $*" >&2; exit 1; }
 
 # X.Y.Z, or a pre-release X.Y.Z-alpha.N / -beta.N / -rc.N (published as a GitHub pre-release: `rokast update` skips it)
 [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || die "usage: scripts/release X.Y.Z[-beta.N]"
-[ "$(git branch --show-current)" = main ] || die "not on main"
+# Each stage is published from its own branch (playbooks/release.md "Branches"): alpha, beta (beta and rc), main.
+case "$v" in
+  *-alpha.*) br=alpha ;;
+  *-beta.*|*-rc.*) br=beta ;;
+  *) br=main ;;
+esac
+[ "$(git branch --show-current)" = "$br" ] || die "$v is released from the $br branch (git checkout $br)"
 [ -z "$(git status --porcelain)" ] || die "working tree not clean"
-git fetch -q origin main
-[ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ] || die "main is not in sync with origin/main"
+git fetch -q origin "$br"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$br")" ] || die "$br is not in sync with origin/$br"
 ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null || die "tag v$v already exists"
 grep -qxF "## $v" CHANGELOG.md || die "CHANGELOG.md has no '## $v' section"
 
@@ -29,5 +35,5 @@ if [ -n "$(git status --porcelain)" ]; then
   git commit -q -m "Release v$v"
 fi
 git tag -a "v$v" -m "rokast $v"
-git push -q origin main "v$v"
+git push -q origin "$br" "v$v"
 echo "pushed v$v; now build and publish it on this computer: scripts/release-local $v (GitHub Actions is off)"

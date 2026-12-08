@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# scripts/promote FROM TO -- merge one release branch into another and push it. Runbook: playbooks/release.md
+#   up:   alpha -> beta (before a beta/rc), beta -> main (before a stable release)
+#   down: main -> beta, beta -> alpha (after a stable release: brings the release and AUR commits back down)
+# Each branch has its own VERSION; scripts/release rewrites it, so a conflict there is expected. Conflicts in the
+# version files are resolved the same way every time: the other files' changes from FROM, TO's own version string.
+# Any other conflict stops the merge for a person to resolve.
+set -euo pipefail
+root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$root"
+from="${1:-}"; to="${2:-}"
+die() { echo "promote: $*" >&2; exit 1; }
+
+case "$from>$to" in
+  "alpha>beta"|"beta>main"|"main>beta"|"beta>alpha") ;;
+  *) die "usage: scripts/promote alpha beta | beta main | main beta | beta alpha" ;;
+esac
+[ -z "$(git status --porcelain --untracked-files=no)" ] || die "working tree not clean"
+git fetch -q origin "$from" "$to"
+git checkout -q "$to"
+[ "$(git rev-parse HEAD)" = "$(git rev-parse "origin/$to")" ] || die "$to is not in sync with origin/$to"
+if git merge-base --is-ancestor "origin/$from" HEAD; then
+  echo "promote: $to already has everything in $from"; exit 0
+fi
+
+keep="$(cat VERSION)"
+vfiles=(VERSION Cargo.toml ui/Cargo.toml Cargo.lock ui/Cargo.lock)
+if ! git merge -q --no-ff --no-edit -m "Merge $from into $to" "origin/$from"; then
+  mapfile -t conflicted < <(git diff --name-only --diff-filter=U)
+  for f in "${conflicted[@]}"; do
+    [[ " ${vfiles[*]} " == *" $f "* ]] || { git merge --abort; die "conflict in $f: merge $from into $to by hand"; }
+    git checkout -q --theirs -- "$f"
+  done
+  echo "$keep" > VERSION
+  sed -i "0,/^version = \".*\"/s//version = \"$keep\"/" ui/Cargo.toml Cargo.toml
+  (cd ui && cargo update -q --workspace)
+  cargo update -q --workspace
+  git add "${vfiles[@]}"
+  git commit -q --no-edit
+fi
+[ "$(cat VERSION)" = "$keep" ] || {
+  # A clean merge can still bring FROM's version in (TO never changed it): put TO's back.
+  echo "$keep" > VERSION
+  sed -i "0,/^version = \".*\"/s//version = \"$keep\"/" ui/Cargo.toml Cargo.toml
+  (cd ui && cargo update -q --workspace); cargo update -q --workspace
+  git add "${vfiles[@]}"; git commit -q -m "Keep $to at $keep after merging $from"
+}
+git push -q origin "$to"
+echo "promote: $from merged into $to and pushed ($to is still at $keep; scripts/release sets the new version)"
