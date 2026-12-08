@@ -2,7 +2,10 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.9.2-alpha.1
+
+Pre-release for testing (not yet run against a TV): `rokast update` and the update notice skip it; install it from
+the release page.
 
 - **Fix: "rejected: untrusted path" said nothing about why** (GitHub issue #10). Since 0.9.0 the helper refuses to
   run the patched wpa_supplicant as root if anyone but you (or root) could replace it, e.g. a folder in its path
