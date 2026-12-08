@@ -25,9 +25,10 @@ Each stage is published from its own long-lived branch; `scripts/release` refuse
 | `main` | what has shipped as stable; the GitHub default branch (the AUR `rokast-git` builds it) | `X.Y.Z` |
 
 - Work happens on a topic branch (`fix/...`, `feat/...`); its PR targets **`alpha`**, never main or beta.
-- Exception: docs that GitHub shows from the default branch (`README.md`, `CONTRIBUTING.md`,
-  `.github/ISSUE_TEMPLATE/`) and that change no code may go straight to `main`; then `scripts/promote main beta`
-  and `scripts/promote beta alpha` the same day so the lower branches have them.
+- Exception: changes that ship no code to users may go straight to `main`: docs GitHub shows from the default branch
+  (`README.md`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/`), CI config (`.github/workflows/`) and fixes to tests
+  alone (e.g. a test that went stale and turns every branch red). Then `scripts/promote main beta` and
+  `scripts/promote beta alpha` the same day so the lower branches have them.
 - Code moves only upward, with `scripts/promote`: `scripts/promote alpha beta` before a beta or rc,
   `scripts/promote beta main` before a stable release. Then `scripts/release` on that branch.
 - After a stable release and its AUR commit: `scripts/promote main beta`, then `scripts/promote beta alpha`, so
