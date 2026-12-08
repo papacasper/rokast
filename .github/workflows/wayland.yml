@@ -8,9 +8,15 @@
 # python3-dbusmock is the test desktop's mock logind (no systemd in the container); rokast itself has no Python.
 name: wayland
 
-# Manual only: since 2026-11-30 nothing runs on GitHub (the workflows are also disabled there); the same steps run on
-# the maintainer's computer: tests/check.sh for CI, scripts/release-local for a release.
+# Runs on GitHub's free standard runners (public repo; owner's decision 2026-12-07), only when the code it covers changes.
 on:
+  push:
+    branches: [alpha, beta, main]
+    paths: ["src/rokast/**", "src/rokast-core/**", "Cargo.lock", "scripts/rokast", "tests/wayland_desktop.sh",
+            "src/rokast-core/examples/portal_click.rs", ".github/workflows/wayland.yml"]
+  pull_request:
+    paths: ["src/rokast/**", "src/rokast-core/**", "Cargo.lock", "scripts/rokast", "tests/wayland_desktop.sh",
+            "src/rokast-core/examples/portal_click.rs", ".github/workflows/wayland.yml"]
   workflow_dispatch:
 
 jobs:
