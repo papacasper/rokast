@@ -82,6 +82,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let why = if state == "outdated" { " (the patch changed since it was built)" } else { "" };
     let usable = matches!(state, "ok" | "external" | "legacy");
     c.chk(&format!("patched wpa_supplicant {state}{at}"), usable, &format!("run scripts/build-supplicant{why}"));
+    if let (true, Some(s)) = (usable, sup.as_deref()) {
+        // The helper refuses to run a supplicant others could swap; say so here, not at the first mirror.
+        if let Err(e) = rokast_core::privops::check_supplicant_trust(s) {
+            c.chk("supplicant path safe to run as root", false, e.trim_start_matches("rejected: "));
+        }
+    }
     if state == "legacy" {
         println!(
             "note  patched wpa_supplicant is in the old in-tree location; run scripts/build-supplicant to move it"
