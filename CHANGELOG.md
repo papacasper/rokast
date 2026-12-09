@@ -189,7 +189,7 @@ Pre-release for testing: `rokast update` and the update notice skip it; install 
   rokast now asks for the group by name. If a start still fails before the picture appears, it starts over once
   by itself ("starting over once more").
 - **Fedora package:** `rokast-X.Y.Z-1.x86_64.rpm` for Fedora 43+, attached to each release (`sudo dnf install
-./rokast-*.rpm`). With Fedora's own ffmpeg (no libx264) rokast now falls back to the libopenh264 encoder.
+  ./rokast-*.rpm`). With Fedora's own ffmpeg (no libx264) rokast now falls back to the libopenh264 encoder.
 - **Evidence for join problems:** a failed join attempt's details are kept in `~/.cache/rokast/join-failures/`
   (newest 5), and `rokast doctor --report` includes the latest, so a bug report can show what went wrong.
 - **Wayland on GNOME tested:** a new CI job runs the Wayland capture through GNOME's real screen-sharing dialog
