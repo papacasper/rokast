@@ -505,3 +505,18 @@ fn mock_wpa_cli_fail_with_exit_0_is_caught() {
     };
     assert!(e.contains("-i p2p-dev-wlo1 p2p_peer aa:bb:cc:dd:ee:ff -> FAIL"), "{e}");
 }
+
+#[test]
+fn test_go_whose_group_bssid_is_its_device_address_is_ready() {
+    // Roku Express 4K+ (MT7921): interface_addr all zeros, no oper_ssid, group_capab says GO
+    let p = |kv: &[(&str, &str)]| -> Peer { kv.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let zero = "00:00:00:00:00:00";
+    let go = p(&[("interface_addr", zero), ("group_capab", "0x3")]);
+    assert!(peer_ready(&go));
+    assert_eq!(wps_bssid(&go, "22:EF:BD:58:71:11"), "22:ef:bd:58:71:11");
+    assert!(!peer_ready(&p(&[("interface_addr", zero), ("group_capab", "0x0")])));
+    // issue #2 shape keeps joining by SSID
+    let by_ssid = p(&[("interface_addr", zero), ("group_capab", "0x3"), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")]);
+    assert_eq!(wps_bssid(&by_ssid, "22:ef:bd:58:71:11"), "any");
+    assert_eq!(wps_bssid(&p(&[("interface_addr", "aa:bb:cc:dd:ee:fe")]), "x"), "aa:bb:cc:dd:ee:fe");
+}

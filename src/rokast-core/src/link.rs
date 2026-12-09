@@ -38,8 +38,34 @@ pub fn joining(state: &str) -> bool {
 /// from its LAN name (2026-10-15: `43" onn. Roku TV` calls itself "onn Roku TV - SAL"), so the name is not checked.
 /// GitHub issue #2 (Roku 55R6DX, Qualcomm ath11k): `interface_addr` stays 00:00:00:00:00:00 for the whole scan while
 /// `oper_ssid` is known; the join then goes by that SSID (see `attempt`).
+/// Roku Express 4K+ (2026-12-09, MediaTek MT7921): the group BSSID is the P2P device address itself, and
+/// wpa_supplicant only records `interface_addr` when the two differ (p2p.c `p2p_add_device`), so it stays all zeros;
+/// `oper_ssid` was missing too. The peer still says it is GO (`group_capab` bit 0), so that counts as ready and the
+/// join goes by the device address (see `attempt`).
 pub fn peer_ready(info: &Peer) -> bool {
-    group_bssid(info).is_some() || info.get("oper_ssid").is_some_and(|s| !s.trim().is_empty())
+    group_bssid(info).is_some() || peer_ssid(info).is_some() || is_group_owner(info)
+}
+
+/// The peer's group SSID, if it reported one.
+pub fn peer_ssid(info: &Peer) -> Option<&str> {
+    info.get("oper_ssid").map(String::as_str).filter(|s| !s.trim().is_empty())
+}
+
+/// The peer reports itself as group owner (P2P Group Capability bit 0).
+pub fn is_group_owner(info: &Peer) -> bool {
+    info.get("group_capab")
+        .and_then(|c| u8::from_str_radix(c.trim().trim_start_matches("0x"), 16).ok())
+        .is_some_and(|c| c & 0x01 != 0)
+}
+
+/// The BSSID to run WPS against: the reported group address; else, for a GO that named neither address nor SSID,
+/// its device address (the group BSSID equals it then); else `any`, narrowed by the SSID (issue #2).
+pub fn wps_bssid(info: &Peer, p2p_mac: &str) -> String {
+    match group_bssid(info) {
+        Some(b) => b.to_string(),
+        None if peer_ssid(info).is_none() && is_group_owner(info) => p2p_mac.trim().to_lowercase(),
+        None => "any".into(),
+    }
 }
 
 /// The peer's group BSSID, if it reported one.
@@ -427,7 +453,7 @@ fn attempt(
     r.own(iface, &["vendor_elem_add", "13", &ies], true)?; // 13 = P2P assoc request
     let _ = r.wpa(dev, &["p2p_prov_disc", &target.p2p_mac, "pbc", "join"], false); // opens the TV's PBC window
                                                                                    // no group address (issue #2): WPS for any BSS, narrowed to the TV's group by its SSID just below
-    let bssid = group_bssid(&peer).unwrap_or("any").to_string();
+    let bssid = wps_bssid(&peer, &target.p2p_mac);
     a.insert("wps_bssid".into(), json!(bssid));
     r.own(iface, &["wps_pbc", &bssid], true)?;
     if let Some(ssid) = peer.get("oper_ssid").filter(|s| !s.is_empty()) {
