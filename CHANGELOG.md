@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: "found over Wi-Fi Direct but it named no group to join" on a Roku Express 4K+** (GitHub issue #14). Some
+  Roku devices run their Wi-Fi Direct group under their own Wi-Fi Direct address, and wpa_supplicant then reports no
+  group address (and here no group name either), so rokast never tried to join. A TV that says it is running its
+  group now counts as ready, and rokast joins it at its Wi-Fi Direct address.
+
 ## 0.9.2-alpha.1
 
 Pre-release for testing (not yet run against a TV): `rokast update` and the update notice skip it; install it from
