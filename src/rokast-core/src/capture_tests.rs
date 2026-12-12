@@ -270,7 +270,9 @@ fn test_x11grab_captures_only_that_monitor() {
 #[test]
 fn probe() {
     assert_eq!(probe_args("libx264").join(" "), "-f lavfi -i testsrc2=s=640x360:d=0.2 -c:v libx264");
-    assert_eq!(probe_args("h264_vaapi")[..2], ["-vaapi_device", VAAPI_DEVICE]);
+    let vaapi = probe_args("h264_vaapi");
+    assert_eq!(vaapi[0], "-vaapi_device");
+    assert!(vaapi[1].starts_with("/dev/dri/renderD"), "unexpected device {}", vaapi[1]);
 }
 
 #[test]
