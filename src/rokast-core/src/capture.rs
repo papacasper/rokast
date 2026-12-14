@@ -19,6 +19,53 @@ pub const VAAPI_CQP_QP: u8 = 23;
 /// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
 pub const RTP_BUFFER_BYTES: u32 = 65_536;
 
+/// The VA-API render node to use. Render-node numbering is not guaranteed: on dual-GPU laptops the NVIDIA
+/// card often claims `/dev/dri/renderD128` (which has no VA-API) while the Intel/AMD iGPU gets a higher
+/// number. A fixed `VAAPI_DEVICE` therefore fails there, so probe every `/dev/dri/renderD*` node and cache
+/// the first one that actually encodes. Falls back to `VAAPI_DEVICE` when none is detected.
+fn vaapi_device() -> &'static str {
+    static DEVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    DEVICE.get_or_init(|| {
+        let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.path().to_string_lossy().into_owned())
+            .filter(|path| path.rsplit('/').next().is_some_and(|name| name.starts_with("renderD")))
+            .collect();
+        nodes.sort();
+        nodes.into_iter().find(|node| vaapi_encodes(node)).unwrap_or_else(|| VAAPI_DEVICE.to_string())
+    })
+}
+
+/// Whether `node` can actually run an `h264_vaapi` encode. A render node existing does not mean its GPU
+/// speaks VA-API (e.g. an NVIDIA dGPU exposes a render node but no VA-API driver).
+fn vaapi_encodes(node: &str) -> bool {
+    let argv = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-vaapi_device",
+        node,
+        "-f",
+        "lavfi",
+        "-i",
+        "testsrc2=s=64x64:d=0.1",
+        "-vf",
+        "format=nv12,hwupload",
+        "-c:v",
+        "h264_vaapi",
+        "-frames:v",
+        "1",
+        "-f",
+        "null",
+        "-",
+    ];
+    proc::run(&argv, &[], Duration::from_secs(10)).is_some_and(|output| output.ok())
+}
+
 /// CBR is what the stream asks for. CQP is the h264_vaapi fallback when the driver rejects CBR.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RateControl {
@@ -127,7 +174,7 @@ pub fn monitor_geometry(xrandr_output: &str, name: &str) -> Result<Option<Monito
 pub fn probe_args(encoder: &str) -> Vec<String> {
     let mut a: Vec<&str> = Vec::new();
     if encoder == "h264_vaapi" {
-        a.extend(["-vaapi_device", VAAPI_DEVICE]);
+        a.extend(["-vaapi_device", vaapi_device()]);
     }
     a.extend(["-f", "lavfi", "-i", "testsrc2=s=640x360:d=0.2"]);
     if encoder == "h264_vaapi" {
@@ -144,7 +191,7 @@ pub fn vaapi_probe_args(rc: RateControl) -> Vec<String> {
     let qp = VAAPI_CQP_QP.to_string();
     let mut a = vec![
         "-vaapi_device",
-        VAAPI_DEVICE,
+        vaapi_device(),
         "-f",
         "lavfi",
         "-i",
@@ -473,7 +520,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         add(&["-debug_ts"]);
     }
     if vaapi {
-        add(&["-vaapi_device", VAAPI_DEVICE]);
+        add(&["-vaapi_device", vaapi_device()]);
     }
     // Don't let the demuxer queue the default 8 frames (~266 ms at 30 fps) ahead of the encoder, and don't spend
     // the default 5 s analyzeduration on a live source whose format is already given.

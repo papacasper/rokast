@@ -9,6 +9,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   group address (and here no group name either), so rokast never tried to join. A TV that says it is running its
   group now counts as ready, and rokast joins it at its Wi-Fi Direct address.
 
+- **Fix: hardware encoding disabled on dual-GPU laptops** (GitHub issue #20). VA-API used a fixed
+  `/dev/dri/renderD128`, which on a laptop with an NVIDIA dGPU is the NVIDIA card (which has no VA-API), so
+  `h264_vaapi` always failed and rokast silently fell back to software `libx264`. rokast now probes each
+  `/dev/dri/renderD*` node and uses the first one that actually encodes.
+
 ## 0.9.2-alpha.1
 
 Pre-release for testing (not yet run against a TV): `rokast update` and the update notice skip it; install it from
