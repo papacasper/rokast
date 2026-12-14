@@ -19,51 +19,36 @@ pub const VAAPI_CQP_QP: u8 = 23;
 /// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
 pub const RTP_BUFFER_BYTES: u32 = 65_536;
 
-/// The VA-API render node to use. Render-node numbering is not guaranteed: on dual-GPU laptops the NVIDIA
-/// card often claims `/dev/dri/renderD128` (which has no VA-API) while the Intel/AMD iGPU gets a higher
-/// number. A fixed `VAAPI_DEVICE` therefore fails there, so probe every `/dev/dri/renderD*` node and cache
-/// the first one that actually encodes. Falls back to `VAAPI_DEVICE` when none is detected.
-fn vaapi_device() -> &'static str {
-    static DEVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    DEVICE.get_or_init(|| {
-        let mut nodes: Vec<String> = std::fs::read_dir("/dev/dri")
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path().to_string_lossy().into_owned())
-            .filter(|path| path.rsplit('/').next().is_some_and(|name| name.starts_with("renderD")))
-            .collect();
-        nodes.sort();
-        nodes.into_iter().find(|node| vaapi_encodes(node)).unwrap_or_else(|| VAAPI_DEVICE.to_string())
-    })
+/// `renderD128` style names from a `/dev/dri` listing -> full paths, in number order.
+pub fn render_nodes<S: AsRef<str>>(names: &[S]) -> Vec<String> {
+    let mut nums: Vec<u32> = names
+        .iter()
+        .filter_map(|n| n.as_ref().strip_prefix("renderD"))
+        .filter(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+        .filter_map(|d| d.parse().ok())
+        .collect();
+    nums.sort_unstable();
+    nums.dedup();
+    nums.into_iter().map(|n| format!("/dev/dri/renderD{n}")).collect()
 }
 
-/// Whether `node` can actually run an `h264_vaapi` encode. A render node existing does not mean its GPU
-/// speaks VA-API (e.g. an NVIDIA dGPU exposes a render node but no VA-API driver).
-fn vaapi_encodes(node: &str) -> bool {
-    let argv = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-vaapi_device",
-        node,
-        "-f",
-        "lavfi",
-        "-i",
-        "testsrc2=s=64x64:d=0.1",
-        "-vf",
-        "format=nv12,hwupload",
-        "-c:v",
-        "h264_vaapi",
-        "-frames:v",
-        "1",
-        "-f",
-        "null",
-        "-",
-    ];
-    proc::run(&argv, &[], Duration::from_secs(10)).is_some_and(|output| output.ok())
+/// The render nodes the h264_vaapi probe tries, in order (GitHub issue #20). VAAPI_DEVICE=auto (or empty): every
+/// `/dev/dri/renderD*`, since the numbering is not fixed and on a dual-GPU laptop the NVIDIA card (no VA-API encode)
+/// often holds renderD128 while the Intel/AMD GPU has renderD129; `VAAPI_DEVICE` when there are none. Anything
+/// else is the one node to use.
+pub fn vaapi_devices(setting: &str) -> Vec<String> {
+    if !setting.is_empty() && setting != "auto" {
+        return vec![setting.to_string()];
+    }
+    let names: Vec<String> = std::fs::read_dir("/dev/dri")
+        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    let nodes = render_nodes(&names);
+    if nodes.is_empty() {
+        vec![VAAPI_DEVICE.to_string()]
+    } else {
+        nodes
+    }
 }
 
 /// CBR is what the stream asks for. CQP is the h264_vaapi fallback when the driver rejects CBR.
@@ -81,6 +66,8 @@ pub struct EncoderChoice {
     pub rc: RateControl,
     /// Set when this is not what was asked for (VAAPI CBR unavailable, or VAAPI failed and a software encoder is used).
     pub note: Option<String>,
+    /// h264_vaapi: the render node the probe encoded on (goes to `Opts::vaapi_device`).
+    pub device: Option<String>,
 }
 
 impl EncoderChoice {
@@ -94,6 +81,14 @@ impl EncoderChoice {
             format!("{} {rc}", self.name)
         } else {
             self.name.clone()
+        }
+    }
+
+    /// `label()`, plus ` on /dev/dri/renderDNNN` for h264_vaapi (doctor and start say which GPU it is).
+    pub fn describe(&self) -> String {
+        match &self.device {
+            Some(d) => format!("{} on {d}", self.label()),
+            None => self.label(),
         }
     }
 }
@@ -174,7 +169,7 @@ pub fn monitor_geometry(xrandr_output: &str, name: &str) -> Result<Option<Monito
 pub fn probe_args(encoder: &str) -> Vec<String> {
     let mut a: Vec<&str> = Vec::new();
     if encoder == "h264_vaapi" {
-        a.extend(["-vaapi_device", vaapi_device()]);
+        a.extend(["-vaapi_device", VAAPI_DEVICE]);
     }
     a.extend(["-f", "lavfi", "-i", "testsrc2=s=640x360:d=0.2"]);
     if encoder == "h264_vaapi" {
@@ -186,12 +181,12 @@ pub fn probe_args(encoder: &str) -> Vec<String> {
 
 /// h264_vaapi opened with the rate control rokast will actually use, encoding a handful of frames.
 /// The plain `probe_args` encode lets the driver pick a mode, so a driver that only has CQP still "works" and then
-/// the real stream fails on `-rc_mode CBR`.
-pub fn vaapi_probe_args(rc: RateControl) -> Vec<String> {
+/// the real stream fails on `-rc_mode CBR`. `device` is the render node to try.
+pub fn vaapi_probe_args(rc: RateControl, device: &str) -> Vec<String> {
     let qp = VAAPI_CQP_QP.to_string();
     let mut a = vec![
         "-vaapi_device",
-        vaapi_device(),
+        device,
         "-f",
         "lavfi",
         "-i",
@@ -229,43 +224,62 @@ pub fn vaapi_cbr_note(cbr_error: &str, using: &str) -> String {
     )
 }
 
-/// `wanted` is `auto` or an encoder name. `probe` encodes a few frames; for h264_vaapi it is called twice at most,
-/// first CBR (what the stream uses) then CQP. A VAAPI failure falls through to libx264, then libopenh264.
+/// `wanted` is `auto` or an encoder name. `probe(encoder, rc, device)` encodes a few frames (`device` is "" except
+/// for h264_vaapi). h264_vaapi is tried with CBR (what the stream uses) on each of `devices` (the render nodes, see
+/// `vaapi_devices`), then with CQP on each: CBR on a second GPU beats CQP on the first. A VAAPI failure falls through
+/// to libx264, then libopenh264.
 pub fn choose_encoder(
     wanted: &str,
-    mut probe: impl FnMut(&str, RateControl) -> Probe,
+    devices: &[String],
+    mut probe: impl FnMut(&str, RateControl, &str) -> Probe,
 ) -> Result<EncoderChoice, String> {
     if wanted != "auto" && wanted != "h264_vaapi" {
-        return Ok(EncoderChoice { name: wanted.into(), rc: RateControl::Cbr, note: None });
+        return Ok(EncoderChoice { name: wanted.into(), rc: RateControl::Cbr, note: None, device: None });
     }
+    let fallback = [VAAPI_DEVICE.to_string()];
+    let devices = if devices.is_empty() { &fallback[..] } else { devices };
+    // One node: ffmpeg's error as it was. Several: each one's, named, so a report shows what every GPU said.
+    let tag = |dev: &str, err: String| if devices.len() > 1 { format!("{dev}: {err}") } else { err };
     let order: &[&str] = if wanted == "auto" { &ENCODERS } else { &["h264_vaapi", "libx264", "libopenh264"] };
-    let mut cbr_err = None;
-    let mut cqp_err = None;
+    let mut cbr_err: Option<String> = None;
+    let mut cqp_err: Option<String> = None;
     for enc in order {
         if *enc == "h264_vaapi" {
-            let cbr = probe(enc, RateControl::Cbr);
-            if cbr.ok {
-                return Ok(EncoderChoice { name: (*enc).into(), rc: RateControl::Cbr, note: None });
+            let mut cbr_errs = Vec::new();
+            for dev in devices {
+                let cbr = probe(enc, RateControl::Cbr, dev);
+                if cbr.ok {
+                    let device = Some(dev.clone());
+                    return Ok(EncoderChoice { name: (*enc).into(), rc: RateControl::Cbr, note: None, device });
+                }
+                cbr_errs.push((dev, cbr.error));
             }
-            cbr_err = Some(cbr.error);
-            let cqp = probe(enc, RateControl::Cqp);
-            if cqp.ok {
-                let using = format!("Using h264_vaapi with CQP (qp {VAAPI_CQP_QP}).");
-                return Ok(EncoderChoice {
-                    name: (*enc).into(),
-                    rc: RateControl::Cqp,
-                    note: Some(vaapi_cbr_note(cbr_err.as_deref().unwrap_or(""), &using)),
-                });
+            cbr_err = Some(cbr_errs.iter().map(|(d, e)| tag(d, e.clone())).collect::<Vec<_>>().join("; "));
+            let mut cqp_errs = Vec::new();
+            for dev in devices {
+                let cqp = probe(enc, RateControl::Cqp, dev);
+                if cqp.ok {
+                    // the note quotes this node's CBR error: the one that explains why it runs CQP
+                    let why = cbr_errs.iter().find(|(d, _)| *d == dev).map(|(_, e)| e.as_str()).unwrap_or("");
+                    let using = format!("Using h264_vaapi with CQP (qp {VAAPI_CQP_QP}).");
+                    return Ok(EncoderChoice {
+                        name: (*enc).into(),
+                        rc: RateControl::Cqp,
+                        note: Some(vaapi_cbr_note(why, &using)),
+                        device: Some(dev.clone()),
+                    });
+                }
+                cqp_errs.push(tag(dev, cqp.error));
             }
-            cqp_err = Some(cqp.error);
+            cqp_err = Some(cqp_errs.join("; "));
             continue;
         }
-        if probe(enc, RateControl::Cbr).ok {
+        if probe(enc, RateControl::Cbr, "").ok {
             let note = match (&cbr_err, &cqp_err) {
                 (Some(cbr), Some(cqp)) => Some(vaapi_cbr_note(cbr, &format!("CQP also failed ({cqp}). Using {enc}."))),
                 _ => None,
             };
-            return Ok(EncoderChoice { name: (*enc).into(), rc: RateControl::Cbr, note });
+            return Ok(EncoderChoice { name: (*enc).into(), rc: RateControl::Cbr, note, device: None });
         }
     }
     match (cbr_err, cqp_err) {
@@ -296,8 +310,8 @@ pub fn x11_monitors(display: &str, env: &Env) -> String {
     proc::run(&["xrandr", "--listmonitors"], &envs, Duration::from_secs(10)).map(|o| o.stdout).unwrap_or_default()
 }
 
-fn run_probe(encoder: &str, rc: RateControl) -> Probe {
-    let owned = if encoder == "h264_vaapi" { vaapi_probe_args(rc) } else { probe_args(encoder) };
+fn run_probe(encoder: &str, rc: RateControl, device: &str) -> Probe {
+    let owned = if encoder == "h264_vaapi" { vaapi_probe_args(rc, device) } else { probe_args(encoder) };
     let mut argv = vec!["ffmpeg", "-hide_banner", "-loglevel", "error"];
     argv.extend(owned.iter().map(String::as_str));
     argv.extend(["-f", "null", "-"]);
@@ -311,8 +325,10 @@ fn run_probe(encoder: &str, rc: RateControl) -> Probe {
 /// `wanted` itself, or for "auto" the first encoder that actually encodes here.
 /// h264_vaapi is only chosen after a few frames encode with CBR (the mode the stream uses). If the driver
 /// rejects CBR, CQP is tried, then libx264. `note` says which, and names the non-free Intel driver.
-pub fn pick_encoder(wanted: &str) -> Result<EncoderChoice, String> {
-    choose_encoder(wanted, run_probe)
+/// `vaapi_device` is the VAAPI_DEVICE setting: `auto` tries every render node (see `vaapi_devices`).
+pub fn pick_encoder(wanted: &str, vaapi_device: &str) -> Result<EncoderChoice, String> {
+    let devices = if wanted == "auto" || wanted == "h264_vaapi" { vaapi_devices(vaapi_device) } else { Vec::new() };
+    choose_encoder(wanted, &devices, run_probe)
 }
 
 /// Milliseconds as ffmpeg expression seconds (`0.150`).
@@ -428,6 +444,7 @@ pub struct Opts {
     pub seconds: Option<u32>,
     pub geometry: Option<Monitor>, // x11grab only that monitor
     pub rc: RateControl,           // h264_vaapi: CBR, or CQP when the driver has no CBR
+    pub vaapi_device: String,      // h264_vaapi: the render node pick_encoder found (EncoderChoice::device)
     pub timing: bool,              // ROKAST_TIMING: -debug_ts so the watch thread can stamp stages
 }
 
@@ -447,6 +464,7 @@ impl Default for Opts {
             seconds: None,
             geometry: None,
             rc: RateControl::Cbr,
+            vaapi_device: VAAPI_DEVICE.into(),
             timing: false,
         }
     }
@@ -520,7 +538,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         add(&["-debug_ts"]);
     }
     if vaapi {
-        add(&["-vaapi_device", vaapi_device()]);
+        add(&["-vaapi_device", &o.vaapi_device]);
     }
     // Don't let the demuxer queue the default 8 frames (~266 ms at 30 fps) ahead of the encoder, and don't spend
     // the default 5 s analyzeduration on a live source whose format is already given.

@@ -48,6 +48,7 @@ fn build_cmd(a: &Value) -> Vec<String> {
         seconds: o["seconds"].as_u64().map(|x| x as u32),
         geometry,
         rc: capture::RateControl::Cbr,
+        vaapi_device: capture::VAAPI_DEVICE.into(),
         timing: false,
     };
     let port = a["server_port"].as_u64().map(|p| p as u16);

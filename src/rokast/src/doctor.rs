@@ -93,12 +93,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             "note  patched wpa_supplicant is in the old in-tree location; run scripts/build-supplicant to move it"
         );
     }
-    match capture::pick_encoder(&conf["ENCODER"]) {
+    match capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"]) {
         Ok(enc) => {
             if let Some(note) = &enc.note {
                 println!("note  {note}");
             }
-            c.chk(&format!("encoder {} (ENCODER={})", enc.label(), conf["ENCODER"]), true, "");
+            c.chk(&format!("encoder {} (ENCODER={})", enc.describe(), conf["ENCODER"]), true, "");
             if enc.name == "libopenh264" {
                 println!("note  {}", capture::BETTER_ENCODER);
             }

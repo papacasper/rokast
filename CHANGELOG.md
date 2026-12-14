@@ -12,7 +12,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: hardware encoding disabled on dual-GPU laptops** (GitHub issue #20). VA-API used a fixed
   `/dev/dri/renderD128`, which on a laptop with an NVIDIA dGPU is the NVIDIA card (which has no VA-API), so
   `h264_vaapi` always failed and rokast silently fell back to software `libx264`. rokast now probes each
-  `/dev/dri/renderD*` node and uses the first one that actually encodes.
+  `/dev/dri/renderD*` node and uses the first one that actually encodes (CBR on any GPU before CQP on any);
+  `rokast doctor` and `rokast start` name it, and `VAAPI_DEVICE=/dev/dri/renderDNNN` in rokast.conf picks one.
 
 ## 0.9.2-alpha.1
 
