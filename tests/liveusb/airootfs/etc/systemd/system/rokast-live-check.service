@@ -1,0 +1,11 @@
+[Unit]
+Description=rokast test USB: QEMU boot test report
+ConditionKernelCommandLine=rokast.check=1
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rokast-live-check
+
+[Install]
+WantedBy=multi-user.target

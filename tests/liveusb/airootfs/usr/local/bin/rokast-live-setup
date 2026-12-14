@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Boot-time setup for the rokast test USB (rokast-live-setup.service). Safe to run again (persistence keeps /home).
+set -euo pipefail
+if ! id tester >/dev/null 2>&1; then
+    useradd -m -G wheel,video,audio,input -s /bin/bash tester
+    echo 'tester:rokast' | chpasswd
+fi
+getent group rokast >/dev/null && usermod -aG rokast tester   # no password prompt per mirror (polkit rule)
+install -d -o tester -g tester /home/tester/rokast-reports

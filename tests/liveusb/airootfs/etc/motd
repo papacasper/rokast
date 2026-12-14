@@ -1,0 +1,4 @@
+rokast test USB. Log in as tester / rokast and pick a desktop at the login screen.
+  rokast-report [note]   save doctor --report + selftest + hardware to ~/rokast-reports (and the USB)
+  rokast-usb-update      install a newer rokast-git package copied onto the USB
+Do not cast unless the TV is free.

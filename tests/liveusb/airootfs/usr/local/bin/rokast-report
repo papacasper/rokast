@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# rokast-report [note]: save what a test run needs into ~/rokast-reports/<time>-<desktop>.txt
+# (doctor --report, selftest, hardware, session). On the Ventoy USB the file also goes to the USB's data partition.
+set -uo pipefail
+desk="${XDG_CURRENT_DESKTOP:-none}"; desk="${desk//:/-}"
+out="$HOME/rokast-reports/$(date +%Y%m%d-%H%M%S)-${desk}-${XDG_SESSION_TYPE:-tty}.txt"
+mkdir -p "$(dirname "$out")"
+{
+    echo "note: ${*:-}"
+    echo "desktop: ${XDG_CURRENT_DESKTOP:-?} session: ${XDG_SESSION_TYPE:-?} rokast: $(rokast version 2>&1)"
+    echo "kernel: $(uname -r)"; echo
+    echo "== rokast doctor --report"; rokast doctor --report 2>&1; echo
+    echo "== rokast selftest"; timeout 120 rokast selftest 2>&1 | tail -20; echo
+    echo "== GPUs (lspci -k)"; lspci -k | grep -A3 -Ei 'vga|3d|display'; echo
+    echo "== render nodes"; ls -l /dev/dri/by-path/ 2>&1; echo
+    echo "== Wi-Fi (lspci -k)"; lspci -k | grep -A3 -i network; echo
+    echo "== iw list (modes)"; iw list 2>&1 | sed -n '/Supported interface modes/,/Band/p'; echo
+    echo "== portals"; ls /usr/share/xdg-desktop-portal/portals/ 2>&1
+} > "$out" 2>&1
+echo "saved: $out"
+usb=$(findmnt -rno TARGET -S LABEL=Ventoy 2>/dev/null | head -1)
+if [ -z "$usb" ] && [ -e /dev/disk/by-label/Ventoy ]; then
+    usb=/run/media/rokast-usb; sudo mkdir -p "$usb" && sudo mount -o uid="$(id -u)" /dev/disk/by-label/Ventoy "$usb" || usb=
+fi
+if [ -n "$usb" ]; then mkdir -p "$usb/rokast-reports" && cp "$out" "$usb/rokast-reports/" && echo "copied to the USB: $usb/rokast-reports/"; fi
