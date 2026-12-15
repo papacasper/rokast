@@ -390,10 +390,10 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
             gst.env(k, v);
         }
     }
-    // SAFETY: only fcntl between fork and exec (async-signal-safe): keep the portal's fd open in gst (pass_fds).
+    // SAFETY: only fcntl between fork and exec (async-signal-safe): keep the portal's fd open in gst (pass_fds); -1: no fd (Muffin).
     unsafe {
         gst.pre_exec(move || {
-            if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
+            if fd >= 0 && libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
             Ok(())

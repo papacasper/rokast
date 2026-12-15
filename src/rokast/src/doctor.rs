@@ -52,11 +52,15 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
                 "note  GStreamer is older than 1.22: capture converts and scales in two steps (a little more CPU)"
             );
         }
-        match wayland::ScreenCast::new().and_then(|s| s.prop("version")) {
-            Ok(v) => c.chk(&format!("screen-sharing portal v{v}"), true, ""),
+        let backend = wayland::ScreenCast::new().and_then(|s| s.backend());
+        let muffin = backend.as_ref().is_ok_and(|b| b.contains("Muffin"));
+        match backend {
+            Ok(b) => c.chk(&b, true, ""),
             Err(e) => c.chk("screen-sharing portal", false, &e),
         }
-        if conf["SCREEN"] == "extend" {
+        if conf["SCREEN"] == "extend" && muffin {
+            println!("note  extend: Cinnamon's screen cast mirrors the primary monitor (no virtual screen)");
+        } else if conf["SCREEN"] == "extend" {
             let types = wayland::ScreenCast::new().and_then(|s| s.prop("AvailableSourceTypes")).unwrap_or(0);
             if wayland::source_type(true, types) == 1 {
                 println!("note  extend: this desktop's portal can't add a screen (GNOME and KDE can); mirroring");

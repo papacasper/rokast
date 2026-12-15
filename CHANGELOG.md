@@ -4,6 +4,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Cinnamon on Wayland can mirror.** Cinnamon has no screen-sharing portal ("No such interface
+  org.freedesktop.portal.ScreenCast"), so Wayland capture failed there. With no portal, rokast now asks Cinnamon's
+  compositor (Muffin) for the primary monitor directly; `rokast doctor` says "Cinnamon screen cast". SCREEN=extend
+  mirrors on Cinnamon.
+
 - **Fix: "found over Wi-Fi Direct but it named no group to join" on a Roku Express 4K+** (GitHub issue #14). Some
   Roku devices run their Wi-Fi Direct group under their own Wi-Fi Direct address, and wpa_supplicant then reports no
   group address (and here no group name either), so rokast never tried to join. A TV that says it is running its
