@@ -4,6 +4,17 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Fix: SCREEN=extend in "basic" mode reconnected over and over when the desktop kept its screen size** (GitHub
+  issue #16, X11 with Secure Boot lockdown). rokast took xrandr's word that the screen grew for the TV; on some
+  desktops it doesn't, so ffmpeg failed ("outside the screen size"), the laptop screen flashed and the TV went back
+  to its home screen at each retry. rokast now checks the screen really grew and otherwise mirrors, with a message
+  saying why.
+
+- **Fix: "helper: response too large" on every step after a few failed joins** (GitHub issue #16). The supplicant
+  log rokast reads after a failure can be larger than the helper's replies were allowed to be, and the cut-off
+  reply then broke every later call. Replies may now be as large as the helper sends, and a helper whose replies
+  got out of step is replaced by a new one.
+
 - **Fix: X11 capture failed with "Authorization required ... Cannot open display"** under display managers that keep
   the X cookie outside `~/.Xauthority` (SDDM puts it in `/tmp/xauth_*`; seen on XFCE). ffmpeg now gets `$XAUTHORITY`,
   like rokast's other X calls already did.

@@ -121,9 +121,15 @@ pub fn state_file(env: &Env) -> PathBuf {
     update::lock_file(env).with_file_name("extend.json")
 }
 
+/// The X screen's current size from xrandr's "Screen 0: minimum 8 x 8, current 3200 x 1080, maximum ..." line.
+fn screen_size(query: &str) -> Option<(u32, u32)> {
+    let cur = query.lines().find(|l| l.starts_with("Screen "))?.split(", current ").nth(1)?;
+    let mut it = cur.split(',').next()?.split(" x ");
+    Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))
+}
+
 fn xrandr(display: &str, env: &Env, args: &[&str]) -> Result<String, String> {
-    let home = env.get("HOME").cloned().unwrap_or_default();
-    let xauth = env.get("XAUTHORITY").filter(|v| !v.is_empty()).cloned().unwrap_or(format!("{home}/.Xauthority"));
+    let xauth = capture::xauthority(env);
     let mut argv = vec!["xrandr"];
     argv.extend_from_slice(args);
     match proc::run(&argv, &[("DISPLAY", display), ("XAUTHORITY", &xauth)], Duration::from_secs(15)) {
@@ -338,6 +344,23 @@ impl Extender {
         })?;
         let geo = format!("{w}/880x{h}/500+{x}+{y}");
         xrandr(&self.display, &self.env, &["--fb", &format!("{nw}x{nh}"), "--setmonitor", BASIC, &geo, "none"])?;
+        // xrandr can succeed and the screen still not grow (#16: Zorin's X11 desktop put it back), and then ffmpeg
+        // fails ("outside the screen size") and every reconnect flashes the screen. Check it grew, and stayed grown
+        // a moment later; else the caller mirrors.
+        let size = || screen_size(&xrandr(&self.display, &self.env, &["--current"]).unwrap_or_default());
+        let grown = |s: Option<(u32, u32)>| s.is_some_and(|(cw, ch)| cw >= nw && ch >= nh);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !grown(size()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let now = size();
+        if !grown(now) {
+            let is = now.map_or("unknown".into(), |(cw, ch)| format!("{cw}x{ch}"));
+            return Err(format!(
+                "the X screen did not grow to {nw}x{nh} for the TV (it is {is}); this desktop resets it"
+            ));
+        }
         Ok(Monitor { name: BASIC.into(), width: w, height: h, x: x as i32, y: y as i32, primary: false })
     }
 
@@ -368,6 +391,14 @@ mod tests {
         assert_eq!(parse_side(""), Ok("right"));
         assert_eq!(parse_side("above"), Ok("above"));
         assert!(parse_side("up").is_err());
+    }
+
+    #[test]
+    fn reads_the_x_screen_size() {
+        let q = "Screen 0: minimum 320 x 200, current 3200 x 1080, maximum 16384 x 16384\neDP-1 connected primary";
+        assert_eq!(screen_size(q), Some((3200, 1080)));
+        assert_eq!(screen_size("eDP-1 connected primary 1920x1080+0+0\n"), None);
+        assert_eq!(screen_size(""), None);
     }
 
     #[test]
