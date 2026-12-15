@@ -1247,6 +1247,19 @@ fn text_has(path: &str, ok: impl Fn(&str) -> bool) -> bool {
     fs::read_to_string(path).is_ok_and(|t| ok(&t))
 }
 
+/// Like `text_has`, but a file this user may not read counts as present: /var/lib/polkit-1 is root:polkitd 0750
+/// on Debian/Ubuntu/Mint, so the installed .pkla cannot be read as a normal user (#16, #17). Same as `sudoers_ok`.
+fn text_has_or_hidden(path: &str, ok: impl Fn(&str) -> bool) -> bool {
+    read_ok_or_hidden(fs::read_to_string(path), ok)
+}
+
+fn read_ok_or_hidden(read: std::io::Result<String>, ok: impl Fn(&str) -> bool) -> bool {
+    match read {
+        Ok(t) => ok(&t),
+        Err(e) => e.kind() == ErrorKind::PermissionDenied,
+    }
+}
+
 fn policy_text_ok(text: &str) -> bool {
     text.contains(ACTION_ID)
         && text.contains("auth_admin_keep")
@@ -1318,7 +1331,7 @@ pub fn install_status(env: &Env) -> InstallStatus {
         helper: find_helper(env),
         policy: text_has(POLICY_PATH, policy_text_ok),
         rules: text_has(RULES_PATH, rules_text_ok),
-        pkla: text_has(PKLA_PATH, pkla_text_ok),
+        pkla: text_has_or_hidden(PKLA_PATH, pkla_text_ok),
         sudoers: sudoers_ok(),
         packaged: running_packaged(),
         in_group: in_rokast_group(),
@@ -1726,6 +1739,14 @@ mod tests {
         assert!(sudoers_text_ok(&sudoers), "{sudoers}");
         assert!(!sudoers_text_ok("%rokast ALL=(root) NOPASSWD: ALL\n"));
         assert!(!policy_text_ok("<allow_active>auth_admin</allow_active>"));
+    }
+
+    #[test]
+    fn an_unreadable_pkla_counts_as_installed() {
+        let denied = || Err(std::io::Error::from(ErrorKind::PermissionDenied));
+        assert!(read_ok_or_hidden(denied(), pkla_text_ok), "polkitd-only /var/lib/polkit-1 (#16, #17)");
+        assert!(!read_ok_or_hidden(Err(std::io::Error::from(ErrorKind::NotFound)), pkla_text_ok));
+        assert!(!read_ok_or_hidden(Ok("[wrong]\n".into()), pkla_text_ok));
     }
 
     #[test]

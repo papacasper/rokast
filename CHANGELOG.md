@@ -15,6 +15,20 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   `/dev/dri/renderD*` node and uses the first one that actually encodes (CBR on any GPU before CQP on any);
   `rokast doctor` and `rokast start` name it, and `VAAPI_DEVICE=/dev/dri/renderDNNN` in rokast.conf picks one.
 
+- **Fix: `rokast doctor` said "FAIL rokast group rule" on Debian, Ubuntu and Mint** (GitHub issues #16, #17). The
+  rule was installed, but `/var/lib/polkit-1` there is readable only by polkit, so doctor could not read it as you
+  and called it missing. A rule file you may not read now counts as installed.
+
+- **The .deb and .rpm recommend the Wayland capture packages** (GitHub issue #23). GStreamer's PipeWire source,
+  gst-launch and the desktop portal were only suggested, so on a fresh Wayland system the capture found 0 frames
+  until you installed them by hand. apt and dnf install recommended packages by default.
+
+- **No more "unknown setting: 'requiretty'" on every sudo call with sudo-rs** (GitHub issue #23, Pop!_OS, Ubuntu
+  25.10+). The sudoers file for the rokast group no longer has that line.
+
+- **5 and 6 Mbit/s in the app's bitrate list** (GitHub issue #19), between 4 and 8, for Wi-Fi where 4 looks soft
+  and 8 stutters. Your saved choice keeps its rate.
+
 ## 0.9.2-alpha.1
 
 Pre-release for testing (not yet run against a TV): `rokast update` and the update notice skip it; install it from
