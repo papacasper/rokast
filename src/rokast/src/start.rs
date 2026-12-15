@@ -107,6 +107,9 @@ impl Link for RealLink<'_> {
                     Ok(Some((new, kind))) => {
                         let at = format!("{}x{}+{}+{}", new.width, new.height, new.x, new.y);
                         say(&format!("extend: the TV is screen {} {at} ({kind})", new.name));
+                        if kind.starts_with("basic") && extend::lockdown().is_some() {
+                            say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
+                        }
                         geometry = Some(new);
                         extended = true;
                     }

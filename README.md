@@ -326,9 +326,14 @@ away and windows on it come back to the laptop; after a crash the next `rokast s
 How: on X11 rokast makes a free video port of the laptop's Intel or AMD graphics look connected, with a screen
 description of the TV's size (a kernel debug setting, written as root through the same privileged helper used for Wi-Fi), so
 the desktop treats it like a real monitor. `rokast doctor` (with `SCREEN=extend`) says whether this works here:
-**full**, or **basic** when there is no free port (NVIDIA-only laptops) or the kernel blocks debug settings
-(lockdown under some Secure Boot setups). In basic mode the TV area exists and is shown, but windows don't open or
-maximise there by themselves; drag them over.
+**full**, or **basic** when there is no free port (NVIDIA-only laptops) or the kernel blocks debug settings. In
+basic mode the TV area exists and is shown, but windows don't open or maximise there by themselves; drag them over.
+If the desktop won't even make room for it, rokast mirrors instead and says why.
+
+**Secure Boot:** many distros (Ubuntu, Mint, Zorin, Fedora) lock the kernel down when Secure Boot is on, and that
+blocks the debug setting, so X11 only gets basic. For a real second screen with Secure Boot on, log in to GNOME or
+KDE on Wayland: there the desktop adds the screen itself. Or turn Secure Boot off. `rokast doctor` says so when it
+sees the lockdown. Mirroring itself works the same with Secure Boot on or off: rokast loads no kernel module.
 
 > **Untested:** the Wayland second screen has not been tried on a real GNOME or KDE laptop with a TV yet. It passes
 > the automated test on a headless GNOME session; KDE could not be tested there. Please report how it goes.

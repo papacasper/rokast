@@ -10,6 +10,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   to its home screen at each retry. rokast now checks the screen really grew and otherwise mirrors, with a message
   saying why.
 
+- **Secure Boot and the second screen, said plainly.** When the kernel is locked down (many distros do that with
+  Secure Boot), a real second screen on X11 isn't possible; `rokast doctor` and `rokast start` now say that is the
+  reason, and that GNOME or KDE on Wayland (or Secure Boot off) gives a real one. Mirroring is not affected.
+
 - **Fix: "helper: response too large" on every step after a few failed joins** (GitHub issue #16). The supplicant
   log rokast reads after a failure can be larger than the helper's replies were allowed to be, and the cut-off
   reply then broke every later call. Replies may now be as large as the helper sends, and a helper whose replies

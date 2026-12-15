@@ -140,7 +140,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         (Err(e), _) | (_, Err(e)) => c.chk("SCREEN setting", false, &e),
         (Ok("extend"), _) if mode == "x11" => match extend::probe(&conf["DISPLAY"], env) {
             Ok(port) => c.chk(&format!("extend: full, on {port}"), true, ""),
-            Err(e) => c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, ""),
+            Err(e) => {
+                c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, "");
+                if extend::lockdown().is_some() {
+                    println!("note  extend: {}", extend::LOCKDOWN_WAY_OUT);
+                }
+            }
         },
         _ => {}
     }

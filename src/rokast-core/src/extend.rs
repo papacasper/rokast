@@ -73,10 +73,28 @@ pub fn pick_ports<'a>(ports: &'a [Port], outs: &[Output]) -> Vec<(&'a Port, Stri
 
 const NO_PORT: &str = "no free video port on an Intel or AMD GPU";
 
+/// The kernel's lockdown mode when it is on ("integrity" or "confidentiality"), from "none [integrity] confidentiality".
+pub fn parse_lockdown(text: &str) -> Option<String> {
+    let on = text.split_whitespace().find(|w| w.starts_with('['))?.trim_matches(['[', ']']);
+    (!on.is_empty() && on != "none").then(|| on.to_string())
+}
+
+/// Lockdown is on: many distros (Ubuntu, Mint, Zorin, Fedora) turn it on with Secure Boot, and it blocks the
+/// debugfs files "full" writes, so X11 can only get "basic". None when it is off or can't be read.
+pub fn lockdown() -> Option<String> {
+    fs::read_to_string("/sys/kernel/security/lockdown").ok().and_then(|t| parse_lockdown(&t))
+}
+
+/// What to do for a real second screen when lockdown blocks "full" (doctor and the docs say the same).
+pub const LOCKDOWN_WAY_OUT: &str =
+    "for a real second screen, log in to GNOME or KDE on Wayland (the desktop adds the screen), or turn Secure Boot off";
+
 fn debugfs_dir(p: &Port, env: &Env) -> Result<String, String> {
     let dir = format!("{DEBUGFS}/{}/{}", p.card, p.name);
-    crate::lan::sh(&["sudo", "test", "-e", &format!("{dir}/edid_override")], true, env)
-        .map_err(|_| format!("{dir}/edid_override not reachable (debugfs not mounted, or kernel lockdown)"))?;
+    crate::lan::sh(&["sudo", "test", "-e", &format!("{dir}/edid_override")], true, env).map_err(|_| match lockdown() {
+        Some(m) => format!("the kernel is locked down ({m}, usually because Secure Boot is on), which blocks the debug setting a real screen needs"),
+        None => format!("{dir}/edid_override not reachable (debugfs not mounted, or kernel lockdown)"),
+    })?;
     Ok(dir)
 }
 
@@ -391,6 +409,14 @@ mod tests {
         assert_eq!(parse_side(""), Ok("right"));
         assert_eq!(parse_side("above"), Ok("above"));
         assert!(parse_side("up").is_err());
+    }
+
+    #[test]
+    fn reads_the_lockdown_mode() {
+        assert_eq!(parse_lockdown("none [integrity] confidentiality\n"), Some("integrity".into()));
+        assert_eq!(parse_lockdown("none integrity [confidentiality]\n"), Some("confidentiality".into()));
+        assert_eq!(parse_lockdown("[none] integrity confidentiality\n"), None);
+        assert_eq!(parse_lockdown(""), None);
     }
 
     #[test]
