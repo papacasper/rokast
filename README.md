@@ -377,8 +377,9 @@ release by hand once (step 2 above); those versions don't have `rokast update` y
 | Picture lags (mouse feels late) | `ROKAST_TIMING=1 rokast start` prints where the time goes (see [Where the delay is](#where-the-delay-is)). `rokast doctor` warns when this computer and the TV's Wi-Fi Direct group are on different channels |
 | `doctor`: supplicant built from an older patch | an upgrade changed the patch; run `scripts/build-supplicant` |
 | `could not join the TV's Wi-Fi Direct group` | TV screen mirroring mode must be Prompt/Always allow; stand closer; retry |
+| `found over Wi-Fi Direct but it named no group to join` | some Roku TVs (seen on JVC SI50UR and SI70URF) don't keep their Wi-Fi Direct group up from the home screen. Open a screen-mirroring app on the TV first (for example "Screen Mirroring for Roku"), then start rokast |
 | `the TV joined but never opened RTSP` | the TV's prompt was declined or timed out, or the device is in the TV's blocked list (Settings > System > Screen mirroring > Screen mirroring devices) |
-| `no screen-sharing portal` | install `xdg-desktop-portal` and your desktop's backend; `rokast doctor` checks it |
+| `no screen-sharing portal` | install `xdg-desktop-portal` and your desktop's backend; `rokast doctor` checks it (Cinnamon needs none: rokast uses its compositor directly) |
 | `screen sharing was cancelled` | the screen picker was closed; start again and pick a screen |
 | Black picture on Wayland | force the portal path with `CAPTURE=wayland` (x11grab under XWayland sees only X11 windows) |
 | Wrong screen on Wayland | delete `~/.config/rokast/portal-token` to get the picker again |
