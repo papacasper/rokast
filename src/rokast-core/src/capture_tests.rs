@@ -373,3 +373,12 @@ fn build_cmd_uses_the_probed_vaapi_device() {
     let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &o);
     assert_eq!(at(&cmd, "-vaapi_device"), "/dev/dri/renderD129");
 }
+
+#[test]
+fn xauthority_follows_the_session() {
+    let env = |pairs: &[(&str, &str)]| -> Env { pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    // SDDM (XFCE, Plasma X11) keeps the cookie in /tmp, not ~/.Xauthority: x11grab must get that file
+    assert_eq!(xauthority(&env(&[("XAUTHORITY", "/tmp/xauth_abc"), ("HOME", "/h")])), "/tmp/xauth_abc");
+    assert_eq!(xauthority(&env(&[("XAUTHORITY", ""), ("HOME", "/h")])), "/h/.Xauthority");
+    assert_eq!(xauthority(&env(&[("HOME", "/h")])), "/h/.Xauthority");
+}

@@ -302,10 +302,14 @@ fn home(env: &Env) -> String {
     env.get("HOME").cloned().unwrap_or_default()
 }
 
+/// The session's X cookie file: $XAUTHORITY (display managers like SDDM put it in /tmp/xauth_*), else ~/.Xauthority.
+pub fn xauthority(env: &Env) -> String {
+    env.get("XAUTHORITY").filter(|v| !v.is_empty()).cloned().unwrap_or_else(|| format!("{}/.Xauthority", home(env)))
+}
+
 /// `xrandr --listmonitors` output for `display` ("" if xrandr is missing or fails).
 pub fn x11_monitors(display: &str, env: &Env) -> String {
-    let xauth =
-        env.get("XAUTHORITY").filter(|v| !v.is_empty()).cloned().unwrap_or(format!("{}/.Xauthority", home(env)));
+    let xauth = xauthority(env);
     let envs = [("DISPLAY", display), ("XAUTHORITY", xauth.as_str())];
     proc::run(&["xrandr", "--listmonitors"], &envs, Duration::from_secs(10)).map(|o| o.stdout).unwrap_or_default()
 }
@@ -371,7 +375,7 @@ fn watch_ffmpeg(child: &mut Child, env: &Env) {
 /// `ROKAST_TIMING=1` captures both stderrs and the bytes waiting in the pipe (see `timing`).
 pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String], i32)>) -> std::io::Result<Pipeline> {
     let timing = crate::timing::enabled(env);
-    let xauth = format!("{}/.Xauthority", home(env)); // the session's own cookie file
+    let xauth = xauthority(env);
     let mut ff = Command::new(&cmd[0]);
     ff.args(&cmd[1..]).env("DISPLAY", display).env("XAUTHORITY", xauth);
     if timing {

@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Fix: X11 capture failed with "Authorization required ... Cannot open display"** under display managers that keep
+  the X cookie outside `~/.Xauthority` (SDDM puts it in `/tmp/xauth_*`; seen on XFCE). ffmpeg now gets `$XAUTHORITY`,
+  like rokast's other X calls already did.
+
 - **Cinnamon on Wayland can mirror.** Cinnamon has no screen-sharing portal ("No such interface
   org.freedesktop.portal.ScreenCast"), so Wayland capture failed there. With no portal, rokast now asks Cinnamon's
   compositor (Muffin) for the primary monitor directly; `rokast doctor` says "Cinnamon screen cast". SCREEN=extend
