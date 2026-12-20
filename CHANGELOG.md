@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: the TV often refused the next session after a stop until it was restarted** (GitHub issue #18). When
+  rokast ended a session it dropped the Wi-Fi Direct link without telling the TV, so some TVs kept waiting for the
+  old session. rokast now asks the TV to end it first (the Wi-Fi Display TEARDOWN trigger, as Android does) and
+  waits at most 2 seconds for its answer before it disconnects.
+
 ## 0.9.2-alpha.2
 
 - **Fix: SCREEN=extend in "basic" mode reconnected over and over when the desktop kept its screen size** (GitHub
