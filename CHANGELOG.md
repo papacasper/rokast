@@ -2,6 +2,64 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: the TV often refused the next session after a stop until it was restarted** (GitHub issue #18). When
+  rokast ended a session it dropped the Wi-Fi Direct link without telling the TV, so some TVs kept waiting for the
+  old session. rokast now asks the TV to end it first (the Wi-Fi Display TEARDOWN trigger, as Android does) and
+  waits at most 2 seconds for its answer before it disconnects.
+
+## 0.9.2-alpha.2
+
+- **Fix: SCREEN=extend in "basic" mode reconnected over and over when the desktop kept its screen size** (GitHub
+  issue #16, X11 with Secure Boot lockdown). rokast took xrandr's word that the screen grew for the TV; on some
+  desktops it doesn't, so ffmpeg failed ("outside the screen size"), the laptop screen flashed and the TV went back
+  to its home screen at each retry. rokast now checks the screen really grew and otherwise mirrors, with a message
+  saying why.
+
+- **Secure Boot and the second screen, said plainly.** When the kernel is locked down (many distros do that with
+  Secure Boot), a real second screen on X11 isn't possible; `rokast doctor` and `rokast start` now say that is the
+  reason, and that GNOME or KDE on Wayland (or Secure Boot off) gives a real one. Mirroring is not affected.
+
+- **Fix: "helper: response too large" on every step after a few failed joins** (GitHub issue #16). The supplicant
+  log rokast reads after a failure can be larger than the helper's replies were allowed to be, and the cut-off
+  reply then broke every later call. Replies may now be as large as the helper sends, and a helper whose replies
+  got out of step is replaced by a new one.
+
+- **Fix: X11 capture failed with "Authorization required ... Cannot open display"** under display managers that keep
+  the X cookie outside `~/.Xauthority` (SDDM puts it in `/tmp/xauth_*`; seen on XFCE). ffmpeg now gets `$XAUTHORITY`,
+  like rokast's other X calls already did.
+
+- **Cinnamon on Wayland can mirror.** Cinnamon has no screen-sharing portal ("No such interface
+  org.freedesktop.portal.ScreenCast"), so Wayland capture failed there. With no portal, rokast now asks Cinnamon's
+  compositor (Muffin) for the primary monitor directly; `rokast doctor` says "Cinnamon screen cast". SCREEN=extend
+  mirrors on Cinnamon.
+
+- **Fix: "found over Wi-Fi Direct but it named no group to join" on a Roku Express 4K+** (GitHub issue #14). Some
+  Roku devices run their Wi-Fi Direct group under their own Wi-Fi Direct address, and wpa_supplicant then reports no
+  group address (and here no group name either), so rokast never tried to join. A TV that says it is running its
+  group now counts as ready, and rokast joins it at its Wi-Fi Direct address.
+
+- **Fix: hardware encoding disabled on dual-GPU laptops** (GitHub issue #20). VA-API used a fixed
+  `/dev/dri/renderD128`, which on a laptop with an NVIDIA dGPU is the NVIDIA card (which has no VA-API), so
+  `h264_vaapi` always failed and rokast silently fell back to software `libx264`. rokast now probes each
+  `/dev/dri/renderD*` node and uses the first one that actually encodes (CBR on any GPU before CQP on any);
+  `rokast doctor` and `rokast start` name it, and `VAAPI_DEVICE=/dev/dri/renderDNNN` in rokast.conf picks one.
+
+- **Fix: `rokast doctor` said "FAIL rokast group rule" on Debian, Ubuntu and Mint** (GitHub issues #16, #17). The
+  rule was installed, but `/var/lib/polkit-1` there is readable only by polkit, so doctor could not read it as you
+  and called it missing. A rule file you may not read now counts as installed.
+
+- **The .deb and .rpm recommend the Wayland capture packages** (GitHub issue #23). GStreamer's PipeWire source,
+  gst-launch and the desktop portal were only suggested, so on a fresh Wayland system the capture found 0 frames
+  until you installed them by hand. apt and dnf install recommended packages by default.
+
+- **No more "unknown setting: 'requiretty'" on every sudo call with sudo-rs** (GitHub issue #23, Pop!_OS, Ubuntu
+  25.10+). The sudoers file for the rokast group no longer has that line.
+
+- **5 and 6 Mbit/s in the app's bitrate list** (GitHub issue #19), between 4 and 8, for Wi-Fi where 4 looks soft
+  and 8 stutters. Your saved choice keeps its rate.
+
 ## 0.9.2-alpha.1
 
 Pre-release for testing (not yet run against a TV): `rokast update` and the update notice skip it; install it from

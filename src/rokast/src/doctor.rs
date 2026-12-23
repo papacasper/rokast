@@ -52,11 +52,15 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
                 "note  GStreamer is older than 1.22: capture converts and scales in two steps (a little more CPU)"
             );
         }
-        match wayland::ScreenCast::new().and_then(|s| s.prop("version")) {
-            Ok(v) => c.chk(&format!("screen-sharing portal v{v}"), true, ""),
+        let backend = wayland::ScreenCast::new().and_then(|s| s.backend());
+        let muffin = backend.as_ref().is_ok_and(|b| b.contains("Muffin"));
+        match backend {
+            Ok(b) => c.chk(&b, true, ""),
             Err(e) => c.chk("screen-sharing portal", false, &e),
         }
-        if conf["SCREEN"] == "extend" {
+        if conf["SCREEN"] == "extend" && muffin {
+            println!("note  extend: Cinnamon's screen cast mirrors the primary monitor (no virtual screen)");
+        } else if conf["SCREEN"] == "extend" {
             let types = wayland::ScreenCast::new().and_then(|s| s.prop("AvailableSourceTypes")).unwrap_or(0);
             if wayland::source_type(true, types) == 1 {
                 println!("note  extend: this desktop's portal can't add a screen (GNOME and KDE can); mirroring");
@@ -93,12 +97,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             "note  patched wpa_supplicant is in the old in-tree location; run scripts/build-supplicant to move it"
         );
     }
-    match capture::pick_encoder(&conf["ENCODER"]) {
+    match capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"]) {
         Ok(enc) => {
             if let Some(note) = &enc.note {
                 println!("note  {note}");
             }
-            c.chk(&format!("encoder {} (ENCODER={})", enc.label(), conf["ENCODER"]), true, "");
+            c.chk(&format!("encoder {} (ENCODER={})", enc.describe(), conf["ENCODER"]), true, "");
             if enc.name == "libopenh264" {
                 println!("note  {}", capture::BETTER_ENCODER);
             }
@@ -136,7 +140,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         (Err(e), _) | (_, Err(e)) => c.chk("SCREEN setting", false, &e),
         (Ok("extend"), _) if mode == "x11" => match extend::probe(&conf["DISPLAY"], env) {
             Ok(port) => c.chk(&format!("extend: full, on {port}"), true, ""),
-            Err(e) => c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, ""),
+            Err(e) => {
+                c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, "");
+                if extend::lockdown().is_some() {
+                    println!("note  extend: {}", extend::LOCKDOWN_WAY_OUT);
+                }
+            }
         },
         _ => {}
     }

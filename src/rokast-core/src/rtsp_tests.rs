@@ -15,6 +15,13 @@ struct Seen {
 
 /// Behaves like a Roku: connects to the source, answers M1, sends M2, answers M3/M4/M5, then M6 SETUP, M7 PLAY.
 fn fake_sink(port: u16) -> Seen {
+    let (seen, _r, _w) = handshake(port);
+    std::thread::sleep(Duration::from_millis(100));
+    seen // the sink closes the connection
+}
+
+/// The handshake up to PLAY; returns the connection so a test can go on with it.
+fn handshake(port: u16) -> (Seen, BufReader<TcpStream>, TcpStream) {
     let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut r = BufReader::new(s.try_clone().unwrap());
     let mut w = s;
@@ -53,8 +60,7 @@ fn fake_sink(port: u16) -> Seen {
     let session = seen.setup_resp.headers["session"].split(';').next().unwrap().to_string();
     send(&format!("PLAY rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 3\r\nSession: {session}\r\n\r\n"));
     seen.play_resp = read();
-    std::thread::sleep(Duration::from_millis(100));
-    seen
+    (seen, r, w)
 }
 
 #[test]
@@ -91,6 +97,120 @@ fn test_full_handshake_and_play() {
     assert!(logs[1].starts_with("wfd: sink caps {'wfd_video_formats': '00 00 03 10"), "{}", logs[1]);
     assert_eq!(logs[2], "wfd: negotiated 1920x1080@30 baseline L4.0 AAC");
     assert_eq!(logs.last().unwrap(), "wfd: sink closed the connection");
+}
+
+/// Plays, then the poll stops the session (like Ctrl+C or the launcher's stop) once `stop_after` has passed.
+fn stop_while_playing(
+    sink: impl FnOnce(u16) -> Vec<String> + Send + 'static,
+    stop_after: Duration,
+) -> (Result<(), Fail>, Vec<String>, Vec<String>, Duration) {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || sink(port));
+    let logs = RefCell::new(vec![]);
+    let log = |m: &str| logs.borrow_mut().push(m.to_string());
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    let mut since: Option<Instant> = None;
+    let mut poll = |playing: bool| {
+        let t = *since.get_or_insert_with(Instant::now);
+        if !playing {
+            since = None;
+        }
+        if playing && t.elapsed() > stop_after {
+            Err(Fail::Stop)
+        } else {
+            Ok(())
+        }
+    };
+    let res = src.serve(&l, &mut poll, &mut |_, _, _| Ok(()));
+    let stopped = Instant::now();
+    let got = sink.join().unwrap();
+    (res, logs.into_inner(), got, stopped.elapsed())
+}
+
+/// After PLAY: wait for our request(s), answer them; on the TEARDOWN trigger send M8 TEARDOWN if `m8` and read our
+/// reply to it. Returns what it saw, one line each.
+fn sink_after_play(port: u16, m8: bool) -> Vec<String> {
+    let (_, mut r, mut w) = handshake(port);
+    let mut got = vec![];
+    while let Ok(m) = Msg::read(&mut r) {
+        if !m.is_request() {
+            got.push(format!("reply {}", m.start));
+            if got.last().unwrap().contains("200") && got.iter().any(|g| g.starts_with("sent M8")) {
+                break;
+            }
+            continue;
+        }
+        got.push(format!("{} {}", m.method(), m.body.trim()));
+        w.write_all(format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\n", m.cseq()).as_bytes()).unwrap();
+        if m.body.contains("wfd_trigger_method: TEARDOWN") {
+            if !m8 {
+                std::thread::sleep(Duration::from_secs(3)); // never answers; the source must not wait for it
+                break;
+            }
+            w.write_all(b"TEARDOWN rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 4\r\n\r\n").unwrap();
+            got.push("sent M8".into());
+        }
+    }
+    got
+}
+
+#[test]
+fn a_stop_asks_the_sink_to_tear_down_first() {
+    let (res, logs, got, _) = stop_while_playing(|p| sink_after_play(p, true), Duration::from_millis(300));
+    assert_eq!(res, Err(Fail::Stop)); // still a stop for the caller
+    assert_eq!(got[0], "SET_PARAMETER wfd_trigger_method: TEARDOWN", "{got:?}");
+    assert_eq!(got[1], "sent M8");
+    assert!(got[2].starts_with("reply RTSP/1.0 200"), "{got:?}"); // we answered the sink's M8
+    assert_eq!(logs.last().unwrap(), "wfd: the sink tore the session down");
+}
+
+#[test]
+fn a_sink_that_ignores_the_trigger_holds_the_stop_up_at_most_bye() {
+    let t0 = Instant::now();
+    let (res, logs, got, _) = stop_while_playing(|p| sink_after_play(p, false), Duration::from_millis(300));
+    assert_eq!(res, Err(Fail::Stop));
+    assert_eq!(got, vec!["SET_PARAMETER wfd_trigger_method: TEARDOWN"]);
+    assert_eq!(logs.last().unwrap(), "wfd: the sink did not tear down within 2 s");
+    assert!(t0.elapsed() < Duration::from_secs(8), "{:?}", t0.elapsed()); // handshake + 0.3 s + BYE + the sink's 3 s
+}
+
+#[test]
+fn an_error_that_ends_the_session_also_sends_the_trigger() {
+    // e.g. ffmpeg stopped: the caller joins again, and the TV must be free for it
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || sink_after_play(port, true));
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    let mut poll = |playing: bool| if playing { Err(Fail::Err("ffmpeg stopped".into())) } else { Ok(()) };
+    let res = src.serve(&l, &mut poll, &mut |_, _, _| Ok(()));
+    assert_eq!(res, Err(Fail::Err("ffmpeg stopped".into())));
+    assert_eq!(sink.join().unwrap()[0], "SET_PARAMETER wfd_trigger_method: TEARDOWN");
+}
+
+#[test]
+fn no_trigger_when_the_sink_tore_down_itself() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (_, mut r, mut w) = handshake(port);
+        w.write_all(b"TEARDOWN rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 4\r\n\r\n").unwrap();
+        let mut got = vec![];
+        while let Ok(m) = Msg::read(&mut r) {
+            got.push(if m.is_request() { m.method().to_string() } else { m.start.clone() });
+        }
+        got // until the source closes
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    assert_eq!(src.serve(&l, &mut poll, &mut |_, _, _| Ok(())), Ok(()));
+    let got = sink.join().unwrap();
+    assert_eq!(got.len(), 1, "{got:?}"); // only our 200 to its TEARDOWN, no trigger
+    assert!(got[0].starts_with("RTSP/1.0 200"));
 }
 
 #[test]

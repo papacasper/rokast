@@ -73,10 +73,28 @@ pub fn pick_ports<'a>(ports: &'a [Port], outs: &[Output]) -> Vec<(&'a Port, Stri
 
 const NO_PORT: &str = "no free video port on an Intel or AMD GPU";
 
+/// The kernel's lockdown mode when it is on ("integrity" or "confidentiality"), from "none [integrity] confidentiality".
+pub fn parse_lockdown(text: &str) -> Option<String> {
+    let on = text.split_whitespace().find(|w| w.starts_with('['))?.trim_matches(['[', ']']);
+    (!on.is_empty() && on != "none").then(|| on.to_string())
+}
+
+/// Lockdown is on: many distros (Ubuntu, Mint, Zorin, Fedora) turn it on with Secure Boot, and it blocks the
+/// debugfs files "full" writes, so X11 can only get "basic". None when it is off or can't be read.
+pub fn lockdown() -> Option<String> {
+    fs::read_to_string("/sys/kernel/security/lockdown").ok().and_then(|t| parse_lockdown(&t))
+}
+
+/// What to do for a real second screen when lockdown blocks "full" (doctor and the docs say the same).
+pub const LOCKDOWN_WAY_OUT: &str =
+    "for a real second screen, log in to GNOME or KDE on Wayland (the desktop adds the screen), or turn Secure Boot off";
+
 fn debugfs_dir(p: &Port, env: &Env) -> Result<String, String> {
     let dir = format!("{DEBUGFS}/{}/{}", p.card, p.name);
-    crate::lan::sh(&["sudo", "test", "-e", &format!("{dir}/edid_override")], true, env)
-        .map_err(|_| format!("{dir}/edid_override not reachable (debugfs not mounted, or kernel lockdown)"))?;
+    crate::lan::sh(&["sudo", "test", "-e", &format!("{dir}/edid_override")], true, env).map_err(|_| match lockdown() {
+        Some(m) => format!("the kernel is locked down ({m}, usually because Secure Boot is on), which blocks the debug setting a real screen needs"),
+        None => format!("{dir}/edid_override not reachable (debugfs not mounted, or kernel lockdown)"),
+    })?;
     Ok(dir)
 }
 
@@ -121,9 +139,15 @@ pub fn state_file(env: &Env) -> PathBuf {
     update::lock_file(env).with_file_name("extend.json")
 }
 
+/// The X screen's current size from xrandr's "Screen 0: minimum 8 x 8, current 3200 x 1080, maximum ..." line.
+fn screen_size(query: &str) -> Option<(u32, u32)> {
+    let cur = query.lines().find(|l| l.starts_with("Screen "))?.split(", current ").nth(1)?;
+    let mut it = cur.split(',').next()?.split(" x ");
+    Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))
+}
+
 fn xrandr(display: &str, env: &Env, args: &[&str]) -> Result<String, String> {
-    let home = env.get("HOME").cloned().unwrap_or_default();
-    let xauth = env.get("XAUTHORITY").filter(|v| !v.is_empty()).cloned().unwrap_or(format!("{home}/.Xauthority"));
+    let xauth = capture::xauthority(env);
     let mut argv = vec!["xrandr"];
     argv.extend_from_slice(args);
     match proc::run(&argv, &[("DISPLAY", display), ("XAUTHORITY", &xauth)], Duration::from_secs(15)) {
@@ -338,6 +362,23 @@ impl Extender {
         })?;
         let geo = format!("{w}/880x{h}/500+{x}+{y}");
         xrandr(&self.display, &self.env, &["--fb", &format!("{nw}x{nh}"), "--setmonitor", BASIC, &geo, "none"])?;
+        // xrandr can succeed and the screen still not grow (#16: Zorin's X11 desktop put it back), and then ffmpeg
+        // fails ("outside the screen size") and every reconnect flashes the screen. Check it grew, and stayed grown
+        // a moment later; else the caller mirrors.
+        let size = || screen_size(&xrandr(&self.display, &self.env, &["--current"]).unwrap_or_default());
+        let grown = |s: Option<(u32, u32)>| s.is_some_and(|(cw, ch)| cw >= nw && ch >= nh);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !grown(size()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let now = size();
+        if !grown(now) {
+            let is = now.map_or("unknown".into(), |(cw, ch)| format!("{cw}x{ch}"));
+            return Err(format!(
+                "the X screen did not grow to {nw}x{nh} for the TV (it is {is}); this desktop resets it"
+            ));
+        }
         Ok(Monitor { name: BASIC.into(), width: w, height: h, x: x as i32, y: y as i32, primary: false })
     }
 
@@ -368,6 +409,22 @@ mod tests {
         assert_eq!(parse_side(""), Ok("right"));
         assert_eq!(parse_side("above"), Ok("above"));
         assert!(parse_side("up").is_err());
+    }
+
+    #[test]
+    fn reads_the_lockdown_mode() {
+        assert_eq!(parse_lockdown("none [integrity] confidentiality\n"), Some("integrity".into()));
+        assert_eq!(parse_lockdown("none integrity [confidentiality]\n"), Some("confidentiality".into()));
+        assert_eq!(parse_lockdown("[none] integrity confidentiality\n"), None);
+        assert_eq!(parse_lockdown(""), None);
+    }
+
+    #[test]
+    fn reads_the_x_screen_size() {
+        let q = "Screen 0: minimum 320 x 200, current 3200 x 1080, maximum 16384 x 16384\neDP-1 connected primary";
+        assert_eq!(screen_size(q), Some((3200, 1080)));
+        assert_eq!(screen_size("eDP-1 connected primary 1920x1080+0+0\n"), None);
+        assert_eq!(screen_size(""), None);
     }
 
     #[test]

@@ -40,6 +40,10 @@ const SECURE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 const PKEXEC_AGENT_OFF: &str = "--disable-internal-agent";
 const MAX_LINE: usize = 64 * 1024;
 const MAX_CAPTURE: usize = 2 * 1024 * 1024;
+/// The longest response line the client accepts: stdout and stderr of up to MAX_CAPTURE each, JSON-escaped (a
+/// control byte becomes 6), plus the fields. It was MAX_LINE, smaller than the supplicant log the helper sends
+/// after a few failed joins, and the cut-off reply then broke every later call (#16).
+const MAX_RESPONSE: usize = 2 * 6 * MAX_CAPTURE + MAX_LINE;
 
 /// The supplicant config `start_own` writes. Kept here so the helper and the caller cannot drift.
 pub fn own_wpa_conf() -> String {
@@ -931,6 +935,9 @@ struct Session {
     stderr: Arc<Mutex<String>>,
     stderr_done: Arc<Mutex<bool>>,
     next_id: u64,
+    /// The request/response stream is out of step (a reply cut off, unreadable, late or for another request):
+    /// this helper must not be used again; `with_session` starts a new one.
+    broken: bool,
 }
 
 fn set_nonblock(fd: i32, on: bool) {
@@ -984,7 +991,8 @@ impl Session {
                 let line = &line[..line.len() - 1];
                 return Ok(String::from_utf8_lossy(line).into_owned());
             }
-            if self.pending.len() > MAX_LINE {
+            if self.pending.len() > MAX_RESPONSE {
+                self.broken = true;
                 return Err(self.fail("helper: response too large"));
             }
             let mut tmp = [0u8; 8192];
@@ -1035,11 +1043,26 @@ impl Session {
         let req = Request { id, timeout_ms, op: op.clone() };
         let mut line = serde_json::to_string(&req).map_err(|e| e.to_string())?;
         line.push('\n');
-        self.stdin.write_all(line.as_bytes()).map_err(|e| format!("helper: {e}"))?;
-        self.stdin.flush().map_err(|e| format!("helper: {e}"))?;
-        let raw = self.read_line(Instant::now() + timeout + Duration::from_secs(2)).map_err(|e| e.message)?;
-        let resp: Response = serde_json::from_str(&raw).map_err(|e| format!("helper: bad response: {e}"))?;
+        if let Err(e) = self.stdin.write_all(line.as_bytes()).and_then(|()| self.stdin.flush()) {
+            self.broken = true;
+            return Err(format!("helper: {e}"));
+        }
+        let raw = match self.read_line(Instant::now() + timeout + Duration::from_secs(2)) {
+            Ok(raw) => raw,
+            Err(e) => {
+                self.broken = true; // timed out or cut off: the next line read could be this request's late answer
+                return Err(e.message);
+            }
+        };
+        let resp: Response = match serde_json::from_str(&raw) {
+            Ok(r) => r,
+            Err(e) => {
+                self.broken = true;
+                return Err(format!("helper: bad response: {e}"));
+            }
+        };
         if resp.id != id {
+            self.broken = true;
             return Err("helper: response did not match the request".into());
         }
         if !resp.error.is_empty() {
@@ -1088,7 +1111,8 @@ fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, Au
     let (stderr, stderr_done) = drain_stderr(stderr);
     // Non-blocking so a password dialog does not stall the read. fd is the stdout pipe just created.
     set_nonblock(stdout.as_raw_fd(), true);
-    let mut session = Session { child, stdin, stdout, pending: Vec::new(), stderr, stderr_done, next_id: 1 };
+    let mut session =
+        Session { child, stdin, stdout, pending: Vec::new(), stderr, stderr_done, next_id: 1, broken: false };
     // The dialog can stay open while the user types. The loop returns as soon as the process exits, so a
     // missing agent does not wait this long.
     match session.read_line(Instant::now() + Duration::from_secs(180)) {
@@ -1194,7 +1218,11 @@ fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>)
     match f(session) {
         Ok(v) => Ok(v),
         Err(e) => {
-            if session.child.try_wait().ok().flatten().is_some() {
+            if session.broken {
+                let _ = session.child.kill();
+                let _ = session.child.wait();
+                *guard = None;
+            } else if session.child.try_wait().ok().flatten().is_some() {
                 *guard = None;
             }
             Err(e)
@@ -1245,6 +1273,19 @@ pub struct InstallStatus {
 
 fn text_has(path: &str, ok: impl Fn(&str) -> bool) -> bool {
     fs::read_to_string(path).is_ok_and(|t| ok(&t))
+}
+
+/// Like `text_has`, but a file this user may not read counts as present: /var/lib/polkit-1 is root:polkitd 0750
+/// on Debian/Ubuntu/Mint, so the installed .pkla cannot be read as a normal user (#16, #17). Same as `sudoers_ok`.
+fn text_has_or_hidden(path: &str, ok: impl Fn(&str) -> bool) -> bool {
+    read_ok_or_hidden(fs::read_to_string(path), ok)
+}
+
+fn read_ok_or_hidden(read: std::io::Result<String>, ok: impl Fn(&str) -> bool) -> bool {
+    match read {
+        Ok(t) => ok(&t),
+        Err(e) => e.kind() == ErrorKind::PermissionDenied,
+    }
 }
 
 fn policy_text_ok(text: &str) -> bool {
@@ -1318,7 +1359,7 @@ pub fn install_status(env: &Env) -> InstallStatus {
         helper: find_helper(env),
         policy: text_has(POLICY_PATH, policy_text_ok),
         rules: text_has(RULES_PATH, rules_text_ok),
-        pkla: text_has(PKLA_PATH, pkla_text_ok),
+        pkla: text_has_or_hidden(PKLA_PATH, pkla_text_ok),
         sudoers: sudoers_ok(),
         packaged: running_packaged(),
         in_group: in_rokast_group(),
@@ -1726,6 +1767,40 @@ mod tests {
         assert!(sudoers_text_ok(&sudoers), "{sudoers}");
         assert!(!sudoers_text_ok("%rokast ALL=(root) NOPASSWD: ALL\n"));
         assert!(!policy_text_ok("<allow_active>auth_admin</allow_active>"));
+    }
+
+    #[test]
+    fn an_unreadable_pkla_counts_as_installed() {
+        let denied = || Err(std::io::Error::from(ErrorKind::PermissionDenied));
+        assert!(read_ok_or_hidden(denied(), pkla_text_ok), "polkitd-only /var/lib/polkit-1 (#16, #17)");
+        assert!(!read_ok_or_hidden(Err(std::io::Error::from(ErrorKind::NotFound)), pkla_text_ok));
+        assert!(!read_ok_or_hidden(Ok("[wrong]\n".into()), pkla_text_ok));
+    }
+
+    /// A fake helper (sh): greets, answers request 1 with a 200 KB stdout, then answers request 2 as id 99.
+    fn fake_helper() -> Session {
+        let script = r#"printf '{"ready":true}\n'
+read -r _; printf '{"id":1,"ok":true,"code":0,"stdout":"%s","stderr":"","error":""}\n' "$(head -c 200000 /dev/zero | tr '\0' x)"
+read -r _; printf '{"id":99,"ok":true,"code":0,"stdout":"","stderr":"","error":""}\n'
+read -r _"#;
+        let prefix = ["sh".to_string(), "-c".into(), script.into()];
+        spawn_session(Path::new("fake-helper"), &prefix, &Env::new()).unwrap_or_else(|e| panic!("{}", e.message))
+    }
+
+    #[test]
+    fn a_long_reply_is_read_and_an_out_of_step_session_is_dropped() {
+        let mut s = fake_helper();
+        // a supplicant log after a few failed joins is far over 64 KB (#16: "helper: response too large")
+        let r = s.call(&Op::ReadLog, Duration::from_secs(5)).unwrap();
+        assert_eq!(r.stdout.len(), 200_000);
+        assert!(!s.broken);
+        assert_eq!(
+            s.call(&Op::ReadLog, Duration::from_secs(5)).unwrap_err(),
+            "helper: response did not match the request"
+        );
+        assert!(s.broken, "with_session starts a new helper instead of reusing this one");
+        let _ = s.child.kill();
+        let _ = s.child.wait();
     }
 
     #[test]

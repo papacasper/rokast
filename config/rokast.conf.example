@@ -4,6 +4,7 @@ TV_MAC=                     # TV not on this network? its "Wireless MAC address"
 RES=1080p30,720p60,720p30   # preference order; falls back to whatever the TV supports
 BITRATE=8M
 ENCODER=auto                # auto = first that works of h264_nvenc, h264_vaapi, libx264, libopenh264
+#VAAPI_DEVICE=auto          # h264_vaapi GPU: auto tries every /dev/dri/renderD*; or e.g. /dev/dri/renderD129
 AUDIO=tv                    # tv = sound only on the TV, both = TV and this computer, off, app:<name>, device:<output> (`rokast audio` lists them)
 CAPTURE=auto                # auto = wayland (screen-sharing portal + PipeWire) in a Wayland session, else x11
 FIT=bars                    # bars = picture scaled in (black bars if the shapes differ), match = screen takes the TV's size while mirroring (X11)
