@@ -34,11 +34,15 @@ fi
 
 key="${ROKAST_SIGNING_KEY:-}"
 if [ -z "$key" ] && [ -n "${ROKAST_SIGNING_KEY_FILE:-}" ]; then key="$(cat "$ROKAST_SIGNING_KEY_FILE")"; fi
-note="${ROKAST_SIGNING_KEY_NOTE:-$HOME/Obsidian/AI-Second-Brain/01-Projects/Claude-Projects/rokast release signing key.md}"
-if [ -z "$key" ] && [ -f "$note" ]; then
-    key="$(awk '/-----BEGIN OPENSSH PRIVATE KEY-----/{on=1} on{print} /-----END OPENSSH PRIVATE KEY-----/{exit}' "$note")"
+# fall back to the vault secret (rokast-signing/ROKAST_SIGNING_KEY_B64): directly on mediaserver, else over ssh
+if [ -z "$key" ]; then
+    if command -v vault-secret >/dev/null 2>&1; then
+        key="$(vault-secret get rokast-signing ROKAST_SIGNING_KEY_B64 2>/dev/null | base64 -d 2>/dev/null || true)"
+    else
+        key="$(ssh -o BatchMode=yes mediaserver 'vault-secret get rokast-signing ROKAST_SIGNING_KEY_B64' 2>/dev/null | base64 -d 2>/dev/null || true)"
+    fi
 fi
-[ -n "$key" ] || die "no release key (ROKAST_SIGNING_KEY, ROKAST_SIGNING_KEY_FILE or the vault note)"
+[ -n "$key" ] || die "no release key (ROKAST_SIGNING_KEY, ROKAST_SIGNING_KEY_FILE or vault-secret rokast-signing)"
 
 out="$root/dist/$v"
 rm -rf "$out"; mkdir -p "$out"
