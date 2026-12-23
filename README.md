@@ -6,6 +6,9 @@
 
 [![ci](https://github.com/papacasper/rokast/actions/workflows/ci.yml/badge.svg)](https://github.com/papacasper/rokast/actions/workflows/ci.yml)
 
+> **Poll: which display server do you run rokast on?** Your answer helps decide how much X11 support to keep.
+> [Vote in Discussions](https://github.com/papacasper/rokast/discussions/25), it takes one click.
+
 Mirror a Linux desktop to a Roku TV over **native Miracast** (Wi-Fi Display), the same way Android
 "Smart View"/"Cast" and Windows "Connect" (Win+K) do it. Nothing is installed on the TV and no
 app or account is needed. The video goes from the laptop to the TV directly over Wi-Fi Direct.
