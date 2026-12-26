@@ -2,10 +2,19 @@
 # Built on Ubuntu 22.04 (GTK 4.6, glibc 2.35) so the prebuilt UI runs on most current distros.
 name: release
 
-# Manual only, and disabled on GitHub: releases are built, signed and published on the maintainer's computer
-# (scripts/release-local, playbooks/release.md). Do not enable it: a tag would publish the release twice.
+# Runs on GitHub again (since 2026-12-26): a pushed v* tag starts it, and it can also be started by hand
+# (workflow_dispatch) on the tag, or from any branch with the tag input set. Releases are built and signed here
+# (ubuntu-22.04, free standard runner on this public repo); scripts/release-local is only the fallback when this
+# run fails. Do not run both for the same tag, or the release would be published twice.
 on:
+  push:
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to build and publish (vX.Y.Z). Empty: the tag this run was started on.'
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -14,12 +23,29 @@ jobs:
   release:
     runs-on: ubuntu-22.04
     steps:
+      # A tag push and a dispatch on the tag check out that tag; a dispatch from a branch checks out the tag input.
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Resolve the release tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] \
+            || { echo "'$tag' is not a release tag (vX.Y.Z, vX.Y.Z-alpha.N, -beta.N or -rc.N): push a v* tag, or run this workflow on the tag or with the tag input"; exit 1; }
+          git rev-parse -q --verify "refs/tags/$tag" >/dev/null || { echo "tag $tag does not exist"; exit 1; }
+          [ "$(git rev-parse "refs/tags/$tag^{commit}")" = "$(git rev-parse HEAD)" ] \
+            || { echo "the checkout is not tag $tag"; exit 1; }
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+          echo "release tag: $tag"
 
       - name: Tag matches VERSION and Cargo.toml
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          test "$(cat VERSION)" = "$v" || { echo "VERSION=$(cat VERSION) but tag is $GITHUB_REF_NAME"; exit 1; }
+          v="${RELEASE_TAG#v}"
+          test "$(cat VERSION)" = "$v" || { echo "VERSION=$(cat VERSION) but tag is $RELEASE_TAG"; exit 1; }
           grep -qx "version = \"$v\"" ui/Cargo.toml || { echo "ui/Cargo.toml version != $v"; exit 1; }
           grep -qx "## $v" CHANGELOG.md || { echo "CHANGELOG.md has no '## $v' section"; exit 1; }
 
@@ -42,16 +68,16 @@ jobs:
       - name: .deb (built and installed in a clean ubuntu:22.04 container)
         run: |
           packaging/deb/build-deb .
-          bash tests/test_pkg_deb.sh "rokast_${GITHUB_REF_NAME#v}_amd64.deb"
+          bash tests/test_pkg_deb.sh "rokast_${RELEASE_TAG#v}_amd64.deb"
 
       - name: .rpm (built and installed in a clean fedora:43 container)
         run: |
           packaging/rpm/build-rpm .
-          bash tests/test_pkg_rpm.sh "rokast-${GITHUB_REF_NAME#v}-1.x86_64.rpm"
+          bash tests/test_pkg_rpm.sh "rokast-${RELEASE_TAG#v}-1.x86_64.rpm"
 
       - name: Package
         run: |
-          v="${GITHUB_REF_NAME#v}"; name="rokast-$v"
+          v="${RELEASE_TAG#v}"; name="rokast-$v"
           mkdir -p dist
           git archive --prefix="$name/" HEAD | tar -x -C dist
           install -Dm755 ui/target/release/rokast-ui "dist/$name/ui/target/release/rokast-ui"
@@ -70,10 +96,14 @@ jobs:
           ROKAST_SIGNING_KEY: ${{ secrets.ROKAST_SIGNING_KEY }}
         run: scripts/sign-release SHA256SUMS
 
+      # A pre-release (-alpha.N, -beta.N, -rc.N) is marked so and never becomes "latest".
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          gh release create "$GITHUB_REF_NAME" --title "rokast $v" --notes-file notes.md \
+          tag="$RELEASE_TAG"
+          v="${tag#v}"
+          flags=()
+          [[ "$tag" =~ -(alpha|beta|rc)\.[0-9]+$ ]] && flags=(--prerelease --latest=false)
+          gh release create "$tag" --verify-tag "${flags[@]}" --title "rokast $v" --notes-file notes.md \
             "rokast-$v-x86_64-linux.tar.gz" rokast-ui-x86_64-linux "rokast_${v}_amd64.deb" "rokast-$v-1.x86_64.rpm" SHA256SUMS SHA256SUMS.sig
