@@ -1,6 +1,6 @@
 //! Joining the TV's Wi-Fi Direct group: the part that talks to the two supplicants, iw, ip
 //! and dhcpcd (see p2p.rs for the allowlist and playbooks/mirror-laptop-to-roku.md for why each step exists):
-//!   1. NetworkManager's wpa_supplicant (p2p-dev-<wifi>) finds the TV and sends a PBC provision discovery, which
+//!   1. NetworkManager's wpa_supplicant (p2p-dev-<wifi>, else <wifi>: ctrl.rs) finds the TV and sends a PBC provision discovery, which
 //!      opens a WPS push-button window on the TV's always-on group.
 //!   2. Our patched wpa_supplicant (scripts/build-supplicant) on our own P2P-client iface joins that group by WPS,
 //!      with a phone-like P2P IE + WFD IE in the assoc request; the Roku only opens RTSP to sources joining so.
@@ -10,7 +10,7 @@
 use crate::joinlog::{JoinLog, KEEP};
 use crate::p2p::{assoc_ies, iface_mac, parse_peer, Roku, CTRL, DEVICE_TYPE, OWN, WFD_SOURCE_IE};
 use crate::stop::{self, Fail};
-use crate::{lan, paths, Env};
+use crate::{ctrl, lan, paths, Env};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -198,15 +198,15 @@ pub trait Radio {
         self.sh(&["sudo", "cat", &format!("{OWN}/supplicant.log")], false, SH).unwrap_or_default()
     }
 
-    fn group_iface(&mut self) -> Result<String, String> {
-        Ok(group_iface_of(&lan::wifi_iface(self.env())?))
+    fn group_iface(&mut self, dev: &str) -> Result<String, String> {
+        Ok(group_iface_of(&ctrl::wifi_behind(self.env(), dev)?))
     }
 
     fn tv_state(&mut self, ip: &str) -> Map<String, Value> {
         tv_state(ip)
     }
 
-    /// Advertise as a WFD source on NM's p2p-dev (carried in our provision discovery request).
+    /// Advertise as a WFD source on NM's supplicant (carried in our provision discovery request).
     fn set_wfd(&mut self, dev: &str, name: &str) -> Result<(), String> {
         self.wpa(dev, &["set", "device_name", name], true)?;
         self.wpa(dev, &["set", "wifi_display", "1"], true)?;
@@ -300,10 +300,10 @@ pub trait Radio {
     }
 
     /// Our P2P-client iface and the patched supplicant on it.
-    fn start_own(&mut self, iface: &str, mac: &str) -> Result<(), Fail> {
+    fn start_own(&mut self, dev: &str, iface: &str, mac: &str) -> Result<(), Fail> {
         let sup = paths::find_supplicant(self.env(), &self.root(), paths::is_executable)
             .ok_or("patched wpa_supplicant missing: run scripts/build-supplicant")?;
-        let wifi = lan::wifi_iface(self.env())?;
+        let wifi = ctrl::wifi_behind(self.env(), dev)?;
         self.sh(&["sudo", "iw", "dev", &wifi, "interface", "add", iface, "type", "__p2pcl"], true, SH)?;
         self.sh(&["sudo", "iw", "dev", iface, "set", "type", "__p2pcl"], true, SH)?; // `interface add` alone: managed
         self.sh(&["sudo", "ip", "link", "set", iface, "address", mac], true, SH)?;
@@ -348,7 +348,7 @@ pub trait Radio {
 
     /// Stop our supplicant and remove every P2P group netdev. The chip allows ONE P2P-client/GO iface.
     fn disconnect(&mut self, dev: &str, iface: Option<&str>) {
-        if let Some(iface) = iface.map(String::from).or_else(|| self.group_iface().ok()) {
+        if let Some(iface) = iface.map(String::from).or_else(|| self.group_iface(dev).ok()) {
             let _ = self.own(&iface, &["terminate"], false);
             let pid = self.sh(&["sudo", "cat", &format!("{OWN}/pid")], false, SH).unwrap_or_default();
             if !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()) {
@@ -358,7 +358,7 @@ pub trait Radio {
         }
         // the Wi-Fi name, not what is left of `dev`: that may be cut short (issue #3)
         let listing = self.sh(&["sudo", "ls", CTRL], false, SH).unwrap_or_default();
-        let prefix = format!("Interface p2p-{}-", lan::wifi_of(&listing, dev));
+        let prefix = format!("Interface p2p-{}-", ctrl::wifi_of(&listing, dev));
         let listing = self.sh(&["iw", "dev"], false, SH).unwrap_or_default();
         for line in listing.lines().map(str::trim).filter(|l| l.starts_with(&prefix)) {
             let name = line.split_whitespace().nth(1).unwrap_or_default().to_string();
@@ -448,7 +448,7 @@ fn attempt(
     let status = parse_peer(&r.wpa(dev, &["status"], true)?);
     let dev_addr = status.get("p2p_device_address").ok_or("wpa_cli status: no p2p_device_address")?;
     let mac = iface_mac(dev_addr).ok_or_else(|| format!("bad p2p_device_address {dev_addr}"))?;
-    r.start_own(iface, &mac)?;
+    r.start_own(dev, iface, &mac)?;
     let ies = assoc_ies(dev_addr, name).ok_or_else(|| format!("bad p2p_device_address {dev_addr}"))?;
     r.own(iface, &["vendor_elem_add", "13", &ies], true)?; // 13 = P2P assoc request
     let _ = r.wpa(dev, &["p2p_prov_disc", &target.p2p_mac, "pbc", "join"], false); // opens the TV's PBC window
@@ -497,7 +497,7 @@ pub fn connect(
     timeout: Duration,
     say: &dyn Fn(&str),
 ) -> Result<String, Fail> {
-    let iface = r.group_iface()?;
+    let iface = r.group_iface(dev)?;
     let env = r.env().clone();
     let tmap = serde_json::to_value(target).ok().and_then(|v| v.as_object().cloned()).unwrap_or_default();
     let mut log = JoinLog::new(&tmap);

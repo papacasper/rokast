@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod capture;
 pub mod conf;
+pub mod ctrl;
 pub mod edid;
 pub mod extend;
 pub mod fit;

@@ -52,7 +52,7 @@ impl Radio for FakeRadio {
         }
         .into())
     }
-    fn group_iface(&mut self) -> Result<String, String> {
+    fn group_iface(&mut self, _: &str) -> Result<String, String> {
         Ok("p2p-wlo1-mir".into())
     }
     fn tv_state(&mut self, _: &str) -> Map<String, Value> {
@@ -71,7 +71,7 @@ impl Radio for FakeRadio {
         let p = [("interface_addr", addr), ("listen_freq", "2437"), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")];
         Ok(p.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
     }
-    fn start_own(&mut self, _: &str, _: &str) -> Result<(), Fail> {
+    fn start_own(&mut self, _: &str, _: &str, _: &str) -> Result<(), Fail> {
         Ok(())
     }
     fn wait_state(&mut self, _: &str, _: &str, _: Duration) -> Result<bool, Fail> {
@@ -201,6 +201,9 @@ fn test_probes_for_the_tv_by_name() {
 fn group_iface_name_fits_a_netdev() {
     assert_eq!(group_iface_of("wlo1"), "p2p-wlo1-mir");
     assert_eq!(group_iface_of("wlp0s20f3"), "p2p-wlp0s20f3-m");
+    // driven through the station socket: the control name is the Wi-Fi name, no listing needed (issue #27)
+    let mut r = Wpa { env: Env::new(), root: PathBuf::new() };
+    assert_eq!(r.group_iface("wlp3s0").unwrap(), "p2p-wlp3s0-mir");
 }
 
 #[test]
@@ -296,7 +299,7 @@ impl Radio for ScriptRadio {
     fn peer_timeout(&self) -> Duration {
         Duration::ZERO // one pass, no sleeping
     }
-    fn group_iface(&mut self) -> Result<String, String> {
+    fn group_iface(&mut self, _: &str) -> Result<String, String> {
         Ok("p2p-wlo1-mir".into())
     }
     fn tv_state(&mut self, _: &str) -> Map<String, Value> {

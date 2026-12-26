@@ -1,6 +1,6 @@
 //! Finding Rokus on our own LAN over ECP (:8060), and the shell helpers the p2p side uses.
 use crate::known::KnownTv;
-use crate::p2p::{p2p_mac_of, Roku, CTRL};
+use crate::p2p::{p2p_mac_of, Roku};
 use crate::{proc, Env};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -38,37 +38,23 @@ pub fn sh_t(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<
     Ok(stdout)
 }
 
-pub fn p2p_dev_iface(env: &Env) -> Result<String, String> {
-    p2p_dev_of(&sh(&["sudo", "ls", CTRL], true, env)?)
-}
-
-/// The `p2p-dev-*` entry of a listing of NetworkManager's control dir.
-pub fn p2p_dev_of(listing: &str) -> Result<String, String> {
-    listing
-        .split_whitespace()
-        .find(|n| n.starts_with("p2p-dev-"))
-        .map(String::from)
-        .ok_or_else(|| "no p2p-dev-* interface (is Wi-Fi P2P enabled in NetworkManager/wpa_supplicant?)".into())
-}
-
-/// The Wi-Fi interface behind `dev`. Interface names stop at 15 characters, so `p2p-dev-wlp0s20f3` is listed as
-/// `p2p-dev-wlp0s20` (GitHub issue #3, Ubuntu 24.04 + Intel): the real name is the one other entry of the same
-/// listing that starts with what is left. Ambiguous or absent: what is left.
-pub fn wifi_of(listing: &str, dev: &str) -> String {
-    let cut = dev.trim_start_matches("p2p-dev-");
-    let names: Vec<&str> = listing.split_whitespace().filter(|n| !n.starts_with("p2p-")).collect();
-    if names.contains(&cut) {
-        return cut.to_string();
-    }
-    match names.iter().filter(|n| n.starts_with(cut)).collect::<Vec<_>>()[..] {
-        [one] => one.to_string(),
-        _ => cut.to_string(),
-    }
-}
-
+/// The Wi-Fi interface Wi-Fi Direct goes through (see ctrl.rs).
 pub fn wifi_iface(env: &Env) -> Result<String, String> {
-    let listing = sh(&["sudo", "ls", CTRL], true, env)?;
-    Ok(wifi_of(&listing, &p2p_dev_of(&listing)?))
+    Ok(crate::ctrl::find(env)?.wifi)
+}
+
+/// The first station interface `iw dev` lists. Not every card gets a `p2p-dev-*` (the stock rtw89 driver, GitHub
+/// issue #27), and the LAN search needs only the Wi-Fi interface.
+pub fn managed_iface(iw_dev: &str) -> Option<String> {
+    let mut name = None;
+    for line in iw_dev.lines().map(str::trim) {
+        if let Some(n) = line.strip_prefix("Interface ") {
+            name = Some(n);
+        } else if line == "type managed" && name.is_some() {
+            return name.map(String::from);
+        }
+    }
+    None
 }
 
 /// `ip -4 -o addr show dev X` -> "192.168.0." (the first address's /24).
@@ -124,7 +110,7 @@ pub fn lan_rokus(prefix: Option<&str>, env: &Env) -> Result<Vec<Roku>, String> {
     let prefix = match prefix {
         Some(p) => p.to_string(),
         None => {
-            let wifi = wifi_iface(env)?;
+            let wifi = wifi_iface(env).or_else(|e| managed_iface(&sh(&["iw", "dev"], false, env)?).ok_or(e))?;
             let out = sh(&["ip", "-4", "-o", "addr", "show", "dev", &wifi], true, env)?;
             prefix_of(&out).ok_or_else(|| format!("no IPv4 address on {wifi}"))?
         }
@@ -338,14 +324,11 @@ mod tests {
     }
 
     #[test]
-    fn test_wifi_of_a_cut_p2p_dev_name() {
-        // GitHub issue #3: /run/wpa_supplicant on Ubuntu 24.04 with an Intel card
-        let listing = "p2p-dev-wlp0s20  wlp0s20f3";
-        assert_eq!(p2p_dev_of(listing).unwrap(), "p2p-dev-wlp0s20");
-        assert_eq!(wifi_of(listing, "p2p-dev-wlp0s20"), "wlp0s20f3");
-        assert_eq!(wifi_of("p2p-dev-wlo1 wlo1", "p2p-dev-wlo1"), "wlo1");
-        assert_eq!(wifi_of("p2p-dev-wlp0s20 wlp0s20f3 wlp0s20f4", "p2p-dev-wlp0s20"), "wlp0s20"); // ambiguous
-        assert!(p2p_dev_of("wlo1").is_err());
+    fn the_lan_search_finds_the_station_iface_without_a_p2p_dev() {
+        let iw = "phy#0\n\tUnnamed/non-netdev interface\n\t\ttype P2P-device\n\tInterface p2p-wlp3s0-mir\n\
+                  \t\ttype P2P-client\n\tInterface wlp3s0\n\t\tifindex 3\n\t\ttype managed\n";
+        assert_eq!(managed_iface(iw).as_deref(), Some("wlp3s0"));
+        assert_eq!(managed_iface("phy#0\n\tInterface mon0\n\t\ttype monitor\n"), None);
     }
 
     #[test]
