@@ -2,11 +2,12 @@
 
 Goal: a GitHub Release `vX.Y.Z` with `rokast-X.Y.Z-x86_64-linux.tar.gz` (source + prebuilt desktop app),
 `rokast-ui-x86_64-linux`, `rokast_X.Y.Z_amd64.deb`, `rokast-X.Y.Z-1.x86_64.rpm`, `SHA256SUMS` and `SHA256SUMS.sig`;
-then the AUR packages updated. The release is built, signed and published on this computer, never on GitHub: the
-`release` workflow is manual-only and disabled (`gh workflow list --all` must show it `disabled_manually`); never
-enable or dispatch it. The `ci` and `wayland` workflows do run on GitHub (free standard runners, public repo; owner's
-decision 2026-12-07) on pushes to alpha/beta/main and on pull requests; the release branch should be green before
-`scripts/release`. Editing workflow files needs the `workflow` scope on the gh token
+then the AUR packages updated. Since 2026-12-26 the release is built, signed and published on GitHub again, by the
+`release` workflow (`.github/workflows/release.yml`; `gh workflow list --all` shows it `active`), on the free
+standard `ubuntu-22.04` runner of this public repo. Pushing the `vX.Y.Z` tag starts it. `scripts/release-local`
+does the same steps on this computer and is kept only as a fallback, for when the workflow run fails and no release
+was published. The `ci` and `wayland` workflows also run on GitHub (owner's decision 2026-12-07) on pushes to
+alpha/beta/main and on pull requests; the release branch should be green before `scripts/release`. Editing workflow files needs the `workflow` scope on the gh token
 (`gh auth refresh -h github.com -s workflow`).
 
 Pre-release (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`): same steps; it is published as a GitHub pre-release, which
@@ -70,22 +71,31 @@ and dnf would never offer it).
    (user-facing changes, short bullets; rename `## Unreleased` and drop its reminder line if there is one). For a
    beta, rc or stable, first `scripts/promote` (see Branches). Commit the CHANGELOG on the release branch and push it.
 2. `scripts/release X.Y.Z`. It refuses unless on the stage's branch (alpha / beta / main), clean, in sync with origin, tag new, CHANGELOG section present;
-   runs the Rust tests (workspace + desktop app); writes `VERSION` and `ui/Cargo.toml`; commits "Release vX.Y.Z" if anything changed; tags; pushes.
-3. `sudo systemctl start docker` if it is not running, then `scripts/release-local X.Y.Z`. It does what
-   `.github/workflows/release.yml` did, here: re-checks tag == VERSION == Cargo.toml and the CHANGELOG section (and that
-   the tag is on GitHub), clones the tag into an ubuntu:22.04 container, tests, builds the UI, the CLI, the .deb and
-   the .rpm, packages the tarball; install-tests the .deb in a clean ubuntu:22.04 container (`tests/test_pkg_deb.sh`)
-   and the .rpm in fedora:43; signs `SHA256SUMS` with the release key (`scripts/sign-release`; the key is read from the
-   vault note "rokast release signing key", or `$ROKAST_SIGNING_KEY` / `$ROKAST_SIGNING_KEY_FILE`; never put it in the
-   repo); runs the signature, checksum, version and ldd checks of Verify on the files; publishes with that CHANGELOG
-   section as notes (`--prerelease` for a pre-release) and checks the asset list. Output stays in `dist/X.Y.Z/`.
-   `ROKAST_RELEASE_NO_PUBLISH=1` runs everything but the upload. The public keys are `config/release-signers`.
+   runs the Rust tests (workspace + desktop app); writes `VERSION` and `ui/Cargo.toml`; commits "Release vX.Y.Z" if anything changed; tags; pushes
+   the branch and the tag. Pushing the tag starts the `release` workflow on GitHub. (Its last line still says to run
+   `scripts/release-local`; do not, unless the workflow run fails, see step 3.)
+3. Watch the run: `gh run list --workflow release.yml --limit 3`, then `gh run watch <run-id> --exit-status`. On an `ubuntu-22.04` runner it checks
+   out the tag, checks that the tag == VERSION == `ui/Cargo.toml` and that the CHANGELOG section exists, tests and builds
+   the desktop app, the `rokast` command and the helper, builds the .deb and the .rpm and install-tests them in clean
+   ubuntu:22.04 and fedora:43 containers (`tests/test_pkg_deb.sh`, `tests/test_pkg_rpm.sh`), packages the tarball, signs
+   `SHA256SUMS` with `scripts/sign-release` using the repository secret `ROKAST_SIGNING_KEY`, and publishes with that CHANGELOG section as notes. A pre-release (the tag contains `-alpha.`, `-beta.` or
+   `-rc.`) is published with `--prerelease --latest=false`, so it is marked as a pre-release and never becomes
+   "latest"; a stable tag is published as a normal release. The workflow can also be started by hand, on the tag
+   (`gh workflow run release.yml --ref vX.Y.Z`) or from a branch with the tag input
+   (`gh workflow run release.yml --ref main -f tag=vX.Y.Z`); it refuses anything that is not an existing release tag.
+   **Fallback only** if the run failed and `gh release view vX.Y.Z` finds no release: `sudo systemctl start docker` if
+   it is not running, then `scripts/release-local X.Y.Z`, which does the same steps here, signs with the release key
+   (read from the vault note "rokast release signing key", or `$ROKAST_SIGNING_KEY` / `$ROKAST_SIGNING_KEY_FILE`;
+   never put it in the repo), runs the signature, checksum, version and ldd checks of Verify on the files, publishes
+   (`--prerelease --latest=false` for a pre-release) and checks the asset list. Output stays in `dist/X.Y.Z/`.
+   `ROKAST_RELEASE_NO_PUBLISH=1` runs everything but the upload. Never run `scripts/release-local` for a tag the
+   workflow published, or the release would be published twice. The public keys are `config/release-signers`.
 4. AUR (below), once the release is verified. Not for a pre-release.
 
 ## Verify (all must pass)
 
-- `scripts/release-local X.Y.Z` ends with `release-local: published vX.Y.Z` (it has already run the checks below on
-  the local files; repeat them on the downloaded ones).
+- The `release` workflow run for `vX.Y.Z` ends green (`gh run list --workflow release.yml`). If the fallback was
+  used instead, `scripts/release-local X.Y.Z` ends with `release-local: published vX.Y.Z`.
 - `gh release view vX.Y.Z --json isPrerelease -q .isPrerelease` -> `true` only for a pre-release.
 - `gh release view vX.Y.Z --json assets -q '.assets[].name'` lists the tarball, `rokast-ui-x86_64-linux`, the `.deb`, the `.rpm`,
   `SHA256SUMS`, `SHA256SUMS.sig`.
@@ -119,10 +129,14 @@ The PKGBUILDs live in `packaging/aur/<pkg>/`; this repo is their source of truth
 5. Verify: `curl -s 'https://aur.archlinux.org/rpc/v5/info?arg[]=rokast' | python3 -I -m json.tool` shows Version X.Y.Z-1
    (the RPC lags new packages by minutes; `https://aur.archlinux.org/packages/rokast` shows "Package Details: rokast X.Y.Z-1" at once).
 
-## If scripts/release-local fails
+## If the release workflow fails
 
-Fix on the release branch, then move the tag: `git tag -d vX.Y.Z; git push origin :refs/tags/vX.Y.Z`, delete a half-made release with
-`gh release delete vX.Y.Z -y`, and run `scripts/release X.Y.Z` again (it skips the bump commit when nothing changed).
+Look at the failed step (`gh run view <run-id> --log-failed`). If the release was not published
+(`gh release view vX.Y.Z` finds nothing) and the failure was the runner or GitHub, the fallback
+`scripts/release-local X.Y.Z` can publish it. If the workflow published a broken release, or the fallback fails too,
+fix on the release branch, then move the tag: `git tag -d vX.Y.Z; git push origin :refs/tags/vX.Y.Z`, delete a half-made release with
+`gh release delete vX.Y.Z -y`, and run `scripts/release X.Y.Z` again (it skips the bump commit when nothing changed);
+pushing the new tag starts the workflow again.
 
 ## Notes
 
