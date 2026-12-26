@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.9.2-alpha.3
 
 - **Cards with no `p2p-dev-*` interface can now be used** (GitHub issue #27, e.g. Realtek RTL8852BE): rokast finds the
   TV through the Wi-Fi interface's own wpa_supplicant socket, also when a `p2p-dev-*` socket is dead. Joining a TV this
