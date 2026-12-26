@@ -56,9 +56,10 @@ pub fn nm_p2p_dev(env: &Env) -> Result<String, String> {
 
 fn no_ctrl_socket() -> String {
     format!(
-        "no wpa_supplicant control socket in {CTRL}: wpa_supplicant isn't running (NetworkManager has to use it, \
-         not iwd), or it was started without one. For the latter, add -O DIR={CTRL} to its ExecStart \
-         (sudo systemctl edit wpa_supplicant), then reboot"
+        "no wpa_supplicant control socket in {CTRL}: Wi-Fi is off or NetworkManager doesn't manage it (nmcli radio \
+         wifi; nmcli device status), wpa_supplicant isn't running (NetworkManager has to use it, not iwd), or it was \
+         started without a socket. For the last, add -O DIR={CTRL} to its ExecStart (sudo systemctl edit \
+         wpa_supplicant), then reboot"
     )
 }
 
@@ -105,6 +106,20 @@ pub fn wifi_of(listing: &str, dev: &str) -> String {
 pub fn wifi_iface(env: &Env) -> Result<String, String> {
     let listing = sh(&["sudo", "ls", CTRL], true, env)?;
     Ok(wifi_of(&listing, &p2p_dev_of(&listing)?))
+}
+
+/// The first station interface `iw dev` lists. Not every card gets a `p2p-dev-*` (the stock rtw89 driver, GitHub
+/// issue #27), and the LAN search needs only the Wi-Fi interface.
+pub fn managed_iface(iw_dev: &str) -> Option<String> {
+    let mut name = None;
+    for line in iw_dev.lines().map(str::trim) {
+        if let Some(n) = line.strip_prefix("Interface ") {
+            name = Some(n);
+        } else if line == "type managed" && name.is_some() {
+            return name.map(String::from);
+        }
+    }
+    None
 }
 
 /// `ip -4 -o addr show dev X` -> "192.168.0." (the first address's /24).
@@ -160,7 +175,7 @@ pub fn lan_rokus(prefix: Option<&str>, env: &Env) -> Result<Vec<Roku>, String> {
     let prefix = match prefix {
         Some(p) => p.to_string(),
         None => {
-            let wifi = wifi_iface(env)?;
+            let wifi = wifi_iface(env).or_else(|e| managed_iface(&sh(&["iw", "dev"], false, env)?).ok_or(e))?;
             let out = sh(&["ip", "-4", "-o", "addr", "show", "dev", &wifi], true, env)?;
             prefix_of(&out).ok_or_else(|| format!("no IPv4 address on {wifi}"))?
         }
@@ -382,6 +397,14 @@ mod tests {
         let missing = serve("HTTP/1.1 404 Not Found\r\n\r\nnope");
         assert_eq!(http_get(missing, "/query/device-info"), None);
         assert_eq!(ecp_get("not an ip", "device-info"), None);
+    }
+
+    #[test]
+    fn the_lan_search_finds_the_station_iface_without_a_p2p_dev() {
+        let iw = "phy#0\n\tUnnamed/non-netdev interface\n\t\ttype P2P-device\n\tInterface p2p-wlp3s0-mir\n\
+                  \t\ttype P2P-client\n\tInterface wlp3s0\n\t\tifindex 3\n\t\ttype managed\n";
+        assert_eq!(managed_iface(iw).as_deref(), Some("wlp3s0"));
+        assert_eq!(managed_iface("phy#0\n\tInterface mon0\n\t\ttype monitor\n"), None);
     }
 
     #[test]

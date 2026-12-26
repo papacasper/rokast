@@ -61,6 +61,9 @@ with the output of `rokast doctor --report`.
 
 Limitations:
 - Needs **NetworkManager** with Wi-Fi P2P available (`sudo ls /run/wpa_supplicant` shows `p2p-dev-<wifi>`).
+  `P2P-client` support alone is not enough today: the driver must also offer `P2P-device`. The stock `rtw89` driver
+  (Realtek RTL8852BE and relatives) does not yet, so rokast cannot mirror with it
+  ([#27](https://github.com/papacasper/rokast/issues/27)).
 - Uses a privileged helper for the network setup (interface creation, wpa_supplicant, dhcpcd). One admin password per run; members of the `rokast` group are not asked, and the password is never stored.
 - VAAPI needs your GPU's VA-API driver: `intel-media-driver` (Intel Broadwell and newer; the old `libva-intel-driver`
   does not support recent chips) or Mesa's VA-API driver (AMD). `ENCODER=auto` only picks VAAPI if a few frames
@@ -410,7 +413,7 @@ release by hand once (step 2 above); those versions don't have `rokast update` y
 
 | Symptom | Fix |
 |---|---|
-| `no p2p-dev-* interface` | NetworkManager's Wi-Fi P2P is unavailable; check `sudo ls /run/wpa_supplicant` and `iw list` for P2P support |
+| `no p2p-dev-* interface` | check that Wi-Fi is on and managed by NetworkManager (`nmcli device status`), and that `iw list` shows `P2P-device` |
 | `patched wpa_supplicant missing` | run `scripts/install` (or `scripts/build-supplicant`) |
 | `selftest` FAIL with `h264_vaapi` / `VAAPI` errors | install your GPU's VA-API driver (see Limitations), or set `ENCODER=libx264` |
 | `doctor`: `h264_vaapi CBR encode failed` | the free Intel driver has no CBR. Install `intel-media-va-driver-non-free` (Debian/Ubuntu; the upstream project is intel-media-driver). Until then rokast uses CQP, or libx264 if that also fails |
