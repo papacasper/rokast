@@ -302,7 +302,8 @@ fn steps(
         say(&format!("pipewire: node {}", c.node));
         cast = Some(c);
     }
-    let d = lan::p2p_dev_iface(&ctx.env)?;
+    // checked before joining: a dead control socket is not something a second round would fix
+    let d = lan::nm_p2p_dev(&ctx.env)?;
     *dev = Some(d.clone());
     stop::check()?;
     let radio = Wpa { env: ctx.env.clone(), root: ctx.root.clone() };

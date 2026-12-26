@@ -2,6 +2,7 @@
 //! system info, the last join failure and a selftest, for a hardware report issue. --fix: put back the sound routing
 //! and screen mode a crashed session left behind.
 use crate::Ctx;
+use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
 use rokast_core::{audio, capture, conf, extend, fit, joinlog, lan, paths, proc, selftest, update, wayland};
 use std::path::Path;
@@ -16,6 +17,14 @@ impl Checks {
         let more = if !extra.is_empty() && !cond { format!("  ({extra})") } else { String::new() };
         println!("{}{label}{more}", if cond { "ok    " } else { "FAIL  " });
         self.ok &= cond;
+    }
+
+    /// An installed file; one this user can't read is noted, not failed.
+    fn file(&mut self, label: &str, state: Installed, extra: &str) {
+        match state {
+            Installed::Unreadable => println!("note  {label}: can't check (only root can read where it is installed)"),
+            _ => self.chk(label, state == Installed::Yes, extra),
+        }
     }
 }
 
@@ -162,25 +171,28 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         None => c.chk("privileged helper", false, "rokast-helper is missing; rebuild or reinstall rokast"),
     }
     // A package (or scripts/install-priv) ships the policy. A git checkout that has not installed it still
-    // works: one sudo of the helper. Don't fail doctor for that.
-    let installed = privs.packaged || privs.policy || privs.sudoers || privs.rules || privs.pkla;
+    // works: one sudo of the helper. Don't fail doctor for that. A file we can't read is no sign of an install.
+    let yes = |i: Installed| i == Installed::Yes;
+    let skips = yes(privs.rules) || yes(privs.pkla) || yes(privs.sudoers);
+    let installed = privs.packaged || yes(privs.policy) || skips;
     if installed {
         let policy_bad = "reinstall rokast (the polkit policy is missing or not auth_admin_keep)";
-        c.chk("polkit policy", privs.policy, policy_bad);
-        c.chk("rokast group rule", privs.rules && privs.pkla, "reinstall rokast (polkit rule for the rokast group)");
-        c.chk("sudoers fallback", privs.sudoers, "reinstall rokast (/etc/sudoers.d/rokast)");
+        c.file("polkit policy", privs.policy, policy_bad);
+        let rule_bad = "reinstall rokast (polkit rule for the rokast group)";
+        c.file("rokast group rule", privs.rules.and(privs.pkla), rule_bad);
+        c.file("sudoers fallback", privs.sudoers, "reinstall rokast (/etc/sudoers.d/rokast)");
     } else {
         println!(
             "note  one password prompt per mirror; scripts/install-priv installs polkit and lets the rokast group skip it"
         );
     }
-    if privs.in_group && (privs.rules || privs.pkla || privs.sudoers) {
+    if privs.in_group && skips {
         println!("note  rokast group: this account can skip the admin password");
-    } else if privs.rules || privs.pkla || privs.sudoers {
+    } else if skips {
         let user = env.get("USER").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("USER");
         println!("note  skip the password: sudo usermod -aG rokast {user}   (then log out and back in)");
     }
-    match lan::p2p_dev_iface(env) {
+    match lan::nm_p2p_dev(env) {
         Ok(_) => c.chk("p2p-dev interface", true, ""),
         Err(e) => c.chk("p2p-dev interface", false, &e),
     }

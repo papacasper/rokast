@@ -42,6 +42,42 @@ pub fn p2p_dev_iface(env: &Env) -> Result<String, String> {
     p2p_dev_of(&sh(&["sudo", "ls", CTRL], true, env)?)
 }
 
+/// `p2p_dev_iface`, checked: the socket has to answer too. A file left behind by a dead wpa_supplicant is listed
+/// like a live one (GitHub issue #26). Errors say what is wrong with the socket instead of quoting wpa_cli.
+pub fn nm_p2p_dev(env: &Env) -> Result<String, String> {
+    let listing = sh(&["sudo", "ls", CTRL], true, env).map_err(explain_ctrl)?;
+    if listing.trim().is_empty() {
+        return Err(no_ctrl_socket());
+    }
+    let dev = p2p_dev_of(&listing)?;
+    sh(&["sudo", "wpa_cli", "-p", CTRL, "-i", &dev, "status"], true, env).map_err(explain_ctrl)?;
+    Ok(dev)
+}
+
+fn no_ctrl_socket() -> String {
+    format!(
+        "no wpa_supplicant control socket in {CTRL}: wpa_supplicant isn't running (NetworkManager has to use it, \
+         not iwd), or it was started without one. For the latter, add -O DIR={CTRL} to its ExecStart \
+         (sudo systemctl edit wpa_supplicant), then reboot"
+    )
+}
+
+/// A failed `ls` or `wpa_cli` on NetworkManager's control dir, in words; other errors as they are.
+pub fn explain_ctrl(e: String) -> String {
+    let wpa_cli = e.contains("ctrl_ifname");
+    if wpa_cli && e.contains("Connection refused") {
+        return format!(
+            "stale wpa_supplicant control socket in {CTRL}: the file is there but no process answers on it. Reboot \
+             to clear it; if rokast then finds no control socket, add -O DIR={CTRL} to wpa_supplicant's ExecStart \
+             (sudo systemctl edit wpa_supplicant)"
+        );
+    }
+    if e.contains("No such file or directory") && (wpa_cli || e.contains(&format!("ls {CTRL} ->"))) {
+        return no_ctrl_socket();
+    }
+    e
+}
+
 /// The `p2p-dev-*` entry of a listing of NetworkManager's control dir.
 pub fn p2p_dev_of(listing: &str) -> Result<String, String> {
     listing
@@ -281,6 +317,17 @@ mod tests {
     const INFO: &str = "<device-info>\n<udn>x</udn>\n<model-name>Roku TV</model-name>\n\
                         <wifi-mac>4C:50:DD:21:8B:C4</wifi-mac>\n<friendly-device-name>TCL</friendly-device-name>\n\
                         <user-device-name>Living Room</user-device-name>\n</device-info>";
+
+    #[test]
+    fn a_dead_or_missing_control_socket_is_explained() {
+        let refused = "sudo wpa_cli -p /run/wpa_supplicant -i p2p-dev-wlo1 status -> 255: Failed to connect to \
+                       non-global ctrl_ifname: p2p-dev-wlo1  error: Connection refused";
+        assert!(explain_ctrl(refused.into()).starts_with("stale wpa_supplicant control socket"));
+        let gone = "sudo ls /run/wpa_supplicant -> 2: No such file or directory (os error 2)";
+        assert!(explain_ctrl(gone.into()).starts_with("no wpa_supplicant control socket"));
+        let other = "sudo wpa_cli: a password is required";
+        assert_eq!(explain_ctrl(other.into()), other);
+    }
 
     #[test]
     fn channel_mismatch_note() {

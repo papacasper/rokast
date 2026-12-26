@@ -1260,31 +1260,48 @@ pub fn run_write(path: &str, data: &[u8], env: &Env) -> Result<(), String> {
     Ok(())
 }
 
+/// An installed polkit or sudoers file, as far as this user can tell. Several distros keep the directory closed to
+/// normal users (/etc/sudoers.d on Fedora, /var/lib/polkit-1 on Fedora, Debian and Ubuntu), so a file there can be
+/// neither confirmed nor ruled out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Installed {
+    Yes,
+    /// Missing, or not what rokast ships.
+    No,
+    Unreadable,
+}
+
+impl Installed {
+    /// Two files that are both needed: one known to be bad wins over one that can't be read.
+    pub fn and(self, other: Installed) -> Installed {
+        match (self, other) {
+            (Installed::No, _) | (_, Installed::No) => Installed::No,
+            (Installed::Unreadable, _) | (_, Installed::Unreadable) => Installed::Unreadable,
+            _ => Installed::Yes,
+        }
+    }
+}
+
 pub struct InstallStatus {
     pub helper: Option<PathBuf>,
-    pub policy: bool,
-    pub rules: bool,
-    pub pkla: bool,
-    pub sudoers: bool,
+    pub policy: Installed,
+    pub rules: Installed,
+    pub pkla: Installed,
+    pub sudoers: Installed,
     /// This process's binary lives under `/usr/lib/rokast` (a deb, rpm or AUR install).
     pub packaged: bool,
     pub in_group: bool,
 }
 
-fn text_has(path: &str, ok: impl Fn(&str) -> bool) -> bool {
-    fs::read_to_string(path).is_ok_and(|t| ok(&t))
+fn installed_file(path: &str, ok: impl Fn(&str) -> bool) -> Installed {
+    installed_text(fs::read_to_string(path), ok)
 }
 
-/// Like `text_has`, but a file this user may not read counts as present: /var/lib/polkit-1 is root:polkitd 0750
-/// on Debian/Ubuntu/Mint, so the installed .pkla cannot be read as a normal user (#16, #17). Same as `sudoers_ok`.
-fn text_has_or_hidden(path: &str, ok: impl Fn(&str) -> bool) -> bool {
-    read_ok_or_hidden(fs::read_to_string(path), ok)
-}
-
-fn read_ok_or_hidden(read: std::io::Result<String>, ok: impl Fn(&str) -> bool) -> bool {
+fn installed_text(read: std::io::Result<String>, ok: impl Fn(&str) -> bool) -> Installed {
     match read {
-        Ok(t) => ok(&t),
-        Err(e) => e.kind() == ErrorKind::PermissionDenied,
+        Ok(t) if ok(&t) => Installed::Yes,
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Installed::Unreadable,
+        _ => Installed::No,
     }
 }
 
@@ -1315,17 +1332,12 @@ fn sudoers_text_ok(text: &str) -> bool {
     })
 }
 
-fn sudoers_ok() -> bool {
-    let Ok(meta) = fs::metadata(SUDOERS_PATH) else { return false };
-    let mode = meta.mode() & 0o777;
-    // 0440 is not world-readable; sudo ignores a looser mode. A user can stat the file and not read it.
-    if mode != 0o440 && mode != 0o400 {
-        return false;
-    }
-    match fs::read_to_string(SUDOERS_PATH) {
-        Ok(t) => sudoers_text_ok(&t),
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => true,
-        Err(_) => false,
+fn sudoers_state(mode: std::io::Result<u32>, read: impl FnOnce() -> std::io::Result<String>) -> Installed {
+    match mode {
+        // 0440 is not world-readable; sudo ignores a looser mode. A user can stat the file and not read it.
+        Ok(m) if matches!(m & 0o777, 0o440 | 0o400) => installed_text(read(), sudoers_text_ok),
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => Installed::Unreadable,
+        _ => Installed::No,
     }
 }
 
@@ -1357,10 +1369,10 @@ fn in_rokast_group() -> bool {
 pub fn install_status(env: &Env) -> InstallStatus {
     InstallStatus {
         helper: find_helper(env),
-        policy: text_has(POLICY_PATH, policy_text_ok),
-        rules: text_has(RULES_PATH, rules_text_ok),
-        pkla: text_has_or_hidden(PKLA_PATH, pkla_text_ok),
-        sudoers: sudoers_ok(),
+        policy: installed_file(POLICY_PATH, policy_text_ok),
+        rules: installed_file(RULES_PATH, rules_text_ok),
+        pkla: installed_file(PKLA_PATH, pkla_text_ok),
+        sudoers: sudoers_state(fs::metadata(SUDOERS_PATH).map(|m| m.mode()), || fs::read_to_string(SUDOERS_PATH)),
         packaged: running_packaged(),
         in_group: in_rokast_group(),
     }
@@ -1770,11 +1782,20 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_pkla_counts_as_installed() {
+    fn a_file_in_a_closed_directory_is_neither_installed_nor_missing() {
         let denied = || Err(std::io::Error::from(ErrorKind::PermissionDenied));
-        assert!(read_ok_or_hidden(denied(), pkla_text_ok), "polkitd-only /var/lib/polkit-1 (#16, #17)");
-        assert!(!read_ok_or_hidden(Err(std::io::Error::from(ErrorKind::NotFound)), pkla_text_ok));
-        assert!(!read_ok_or_hidden(Ok("[wrong]\n".into()), pkla_text_ok));
+        let missing = || Err(std::io::Error::from(ErrorKind::NotFound));
+        assert_eq!(installed_text(denied(), pkla_text_ok), Installed::Unreadable, "#16, #17");
+        assert_eq!(installed_text(missing(), pkla_text_ok), Installed::No);
+        assert_eq!(installed_text(Ok("[wrong]\n".into()), pkla_text_ok), Installed::No);
+        // Fedora: /etc/sudoers.d is 0750, so even stat fails (#26)
+        let stat = Err(std::io::Error::from(ErrorKind::PermissionDenied));
+        assert_eq!(sudoers_state(stat, denied), Installed::Unreadable);
+        assert_eq!(sudoers_state(Err(std::io::Error::from(ErrorKind::NotFound)), missing), Installed::No);
+        assert_eq!(sudoers_state(Ok(0o100440), denied), Installed::Unreadable);
+        assert_eq!(sudoers_state(Ok(0o100644), denied), Installed::No);
+        assert_eq!(Installed::Yes.and(Installed::Unreadable), Installed::Unreadable);
+        assert_eq!(Installed::Unreadable.and(Installed::No), Installed::No);
     }
 
     /// A fake helper (sh): greets, answers request 1 with a 200 KB stdout, then answers request 2 as id 99.

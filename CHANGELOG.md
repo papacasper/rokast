@@ -4,6 +4,13 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Clearer errors when NetworkManager's wpa_supplicant can't be reached** (GitHub issue #26, Fedora 43). `rokast
+  start` used to show a raw `wpa_cli ... Connection refused`, and `rokast doctor` said the p2p-dev interface was
+  fine. Both now talk to the control socket first and say whether it is stale or missing, and what to do.
+
+- **Fix: `rokast doctor` failed "sudoers fallback" on Fedora although it was installed** (GitHub issue #26). Files
+  in directories only root can read are now reported as "can't check" instead.
+
 - **Fix: the TV often refused the next session after a stop until it was restarted** (GitHub issue #18). When
   rokast ended a session it dropped the Wi-Fi Direct link without telling the TV, so some TVs kept waiting for the
   old session. rokast now asks the TV to end it first (the Wi-Fi Display TEARDOWN trigger, as Android does) and
