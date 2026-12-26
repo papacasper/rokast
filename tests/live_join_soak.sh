@@ -10,8 +10,10 @@ repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 n="${1:-10}"; idle="${2:-15}"; tv=("${@:3}")
 log="$(mktemp -d)"; pid=""
 trap '[ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null; echo "logs: $log"' EXIT
-wifi="$(sudo ls /run/wpa_supplicant | sed -n 's/^p2p-dev-//p' | head -1)"
-[ -n "$wifi" ] || { echo "live_join_soak: no p2p-dev interface"; exit 1; }
+socks="$(sudo ls /run/wpa_supplicant)"
+wifi="$(sed -n 's/^p2p-dev-//p' <<<"$socks" | head -1)"
+[ -n "$wifi" ] || wifi="$(grep -v '^p2p-' <<<"$socks" | head -1)"
+[ -n "$wifi" ] || { echo "live_join_soak: no wpa_supplicant control socket"; exit 1; }
 ok=0
 for i in $(seq "$n"); do
     [ "$i" = 1 ] || { echo "run $i: idle ${idle} min"; sleep "$((idle * 60))"; }

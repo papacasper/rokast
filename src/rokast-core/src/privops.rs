@@ -129,7 +129,7 @@ fn group_iface(name: &str) -> Result<(), String> {
     }
 }
 
-/// `wpa_cli -i`: NetworkManager's `p2p-dev-*` or our group iface. Never the station iface.
+/// `wpa_cli -i` on our own supplicant: the group iface only.
 fn p2p_ctl_iface(name: &str) -> Result<(), String> {
     if iface_ok(name) && name.starts_with("p2p-") {
         Ok(())
@@ -331,7 +331,13 @@ pub fn check_supplicant_trust(path: &Path) -> Result<(), String> {
 }
 
 fn wpa_ok(own: bool, iface: &str, args: &[String]) -> Result<(), String> {
-    p2p_ctl_iface(iface)?;
+    // NetworkManager's supplicant is driven through `p2p-dev-*`, or the station iface when there is none (ctrl.rs);
+    // what may be asked of either is limited to `nm_cmd`
+    if own {
+        p2p_ctl_iface(iface)?;
+    } else if !iface_ok(iface) {
+        return Err("rejected: bad interface name".into());
+    }
     if args.len() > 6 {
         return Err("rejected: wpa_cli command not allowed".into());
     }
@@ -1461,6 +1467,9 @@ mod tests {
             a.extend(args);
             allows(&a);
         }
+        // the station socket, for a card with no p2p-dev
+        allows(&["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlp3s0", "status"]);
+        allows(&["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlp3s0", "p2p_find"]);
         let own = ["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "p2p-wlo1-mir"];
         for args in [
             vec!["status"],
@@ -1519,7 +1528,12 @@ mod tests {
             vec!["sudo", "iw", "dev", "wlo1", "interface", "add", "wlan9", "type", "managed"],
             vec!["sudo", "iw", "dev", "wlo1", "interface", "add", "p2p-wlo1-mir", "type", "managed"],
             vec!["sudo", "wpa_cli", "-p", "/tmp/evil", "-i", "p2p-dev-wlo1", "status"],
-            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlan0", "status"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "../wlo1", "status"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlo1", "disconnect"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlo1", "reconfigure"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlo1", "p2p_connect", "aa:bb:cc:dd:ee:ff"],
+            vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "wlo1", "p2p_group_remove", "wlo1"],
+            vec!["sudo", "wpa_cli", "-p", "/run/rokast/ctrl", "-i", "wlo1", "status"],
             vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "reconfigure"],
             vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "save_config"],
             vec!["sudo", "wpa_cli", "-p", "/run/wpa_supplicant", "-i", "p2p-dev-wlo1", "set", "password", "secret"],

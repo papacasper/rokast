@@ -11,7 +11,7 @@ use rokast_core::session::{self, Link};
 use rokast_core::stop::{self, Fail};
 use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
-use rokast_core::{lan, p2p::Roku, update};
+use rokast_core::{ctrl, lan, p2p::Roku, update};
 use std::cell::{Cell, RefCell};
 use std::process::exit;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
@@ -189,7 +189,7 @@ impl Link for RealLink<'_> {
             // the TV picks its group channel each time: say so when it is not the one this computer is on
             let freq =
                 |dev: &str| lan::parse_info_freq(&lan::sh(&["iw", "dev", dev, "info"], false, env).unwrap_or_default());
-            let home = lan::wifi_iface(env).ok().and_then(|w| freq(&w));
+            let home = ctrl::wifi_behind(env, &self.dev).ok().and_then(|w| freq(&w));
             if let Some(note) = lan::channel_mismatch(home, freq(iface)) {
                 say(&format!("note: {note}"));
             }
@@ -303,7 +303,7 @@ fn steps(
         cast = Some(c);
     }
     // checked before joining: a dead control socket is not something a second round would fix
-    let d = lan::nm_p2p_dev(&ctx.env)?;
+    let d = ctrl::find(&ctx.env)?.dev;
     *dev = Some(d.clone());
     stop::check()?;
     let radio = Wpa { env: ctx.env.clone(), root: ctx.root.clone() };

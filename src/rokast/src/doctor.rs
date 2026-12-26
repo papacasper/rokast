@@ -4,7 +4,7 @@
 use crate::Ctx;
 use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
-use rokast_core::{audio, capture, conf, extend, fit, joinlog, lan, paths, proc, selftest, update, wayland};
+use rokast_core::{audio, capture, conf, ctrl, extend, fit, joinlog, lan, paths, proc, selftest, update, wayland};
 use std::path::Path;
 use std::time::Duration;
 
@@ -192,9 +192,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         let user = env.get("USER").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("USER");
         println!("note  skip the password: sudo usermod -aG rokast {user}   (then log out and back in)");
     }
-    match lan::nm_p2p_dev(env) {
-        Ok(_) => c.chk("p2p-dev interface", true, ""),
-        Err(e) => c.chk("p2p-dev interface", false, &e),
+    match ctrl::find(env) {
+        Ok(ctl) => c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, ""),
+        Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
     }
     let mac = conf["TV_MAC"].trim();
     if !mac.is_empty() {
@@ -265,8 +265,7 @@ fn wifi_channels(
     known: &[rokast_core::known::KnownTv],
     rokus: &[rokast_core::p2p::Roku],
 ) {
-    let Ok(dev) = lan::p2p_dev_iface(env) else { return };
-    let Ok(wifi) = lan::wifi_iface(env) else { return };
+    let Ok(ctrl::Ctl { dev, wifi }) = ctrl::find(env) else { return };
     let link = lan::sh(&["iw", "dev", &wifi, "link"], false, env).unwrap_or_default();
     let Some(home) = lan::parse_link_freq(&link) else { return };
     let targets = lan::channel_targets(target, known, rokus);

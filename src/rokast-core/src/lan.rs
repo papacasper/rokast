@@ -1,6 +1,6 @@
 //! Finding Rokus on our own LAN over ECP (:8060), and the shell helpers the p2p side uses.
 use crate::known::KnownTv;
-use crate::p2p::{p2p_mac_of, Roku, CTRL};
+use crate::p2p::{p2p_mac_of, Roku};
 use crate::{proc, Env};
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -38,74 +38,9 @@ pub fn sh_t(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<
     Ok(stdout)
 }
 
-pub fn p2p_dev_iface(env: &Env) -> Result<String, String> {
-    p2p_dev_of(&sh(&["sudo", "ls", CTRL], true, env)?)
-}
-
-/// `p2p_dev_iface`, checked: the socket has to answer too. A file left behind by a dead wpa_supplicant is listed
-/// like a live one (GitHub issue #26). Errors say what is wrong with the socket instead of quoting wpa_cli.
-pub fn nm_p2p_dev(env: &Env) -> Result<String, String> {
-    let listing = sh(&["sudo", "ls", CTRL], true, env).map_err(explain_ctrl)?;
-    if listing.trim().is_empty() {
-        return Err(no_ctrl_socket());
-    }
-    let dev = p2p_dev_of(&listing)?;
-    sh(&["sudo", "wpa_cli", "-p", CTRL, "-i", &dev, "status"], true, env).map_err(explain_ctrl)?;
-    Ok(dev)
-}
-
-fn no_ctrl_socket() -> String {
-    format!(
-        "no wpa_supplicant control socket in {CTRL}: Wi-Fi is off or NetworkManager doesn't manage it (nmcli radio \
-         wifi; nmcli device status), wpa_supplicant isn't running (NetworkManager has to use it, not iwd), or it was \
-         started without a socket. For the last, add -O DIR={CTRL} to its ExecStart (sudo systemctl edit \
-         wpa_supplicant), then reboot"
-    )
-}
-
-/// A failed `ls` or `wpa_cli` on NetworkManager's control dir, in words; other errors as they are.
-pub fn explain_ctrl(e: String) -> String {
-    let wpa_cli = e.contains("ctrl_ifname");
-    if wpa_cli && e.contains("Connection refused") {
-        return format!(
-            "stale wpa_supplicant control socket in {CTRL}: the file is there but no process answers on it. Reboot \
-             to clear it; if rokast then finds no control socket, add -O DIR={CTRL} to wpa_supplicant's ExecStart \
-             (sudo systemctl edit wpa_supplicant)"
-        );
-    }
-    if e.contains("No such file or directory") && (wpa_cli || e.contains(&format!("ls {CTRL} ->"))) {
-        return no_ctrl_socket();
-    }
-    e
-}
-
-/// The `p2p-dev-*` entry of a listing of NetworkManager's control dir.
-pub fn p2p_dev_of(listing: &str) -> Result<String, String> {
-    listing
-        .split_whitespace()
-        .find(|n| n.starts_with("p2p-dev-"))
-        .map(String::from)
-        .ok_or_else(|| "no p2p-dev-* interface (is Wi-Fi P2P enabled in NetworkManager/wpa_supplicant?)".into())
-}
-
-/// The Wi-Fi interface behind `dev`. Interface names stop at 15 characters, so `p2p-dev-wlp0s20f3` is listed as
-/// `p2p-dev-wlp0s20` (GitHub issue #3, Ubuntu 24.04 + Intel): the real name is the one other entry of the same
-/// listing that starts with what is left. Ambiguous or absent: what is left.
-pub fn wifi_of(listing: &str, dev: &str) -> String {
-    let cut = dev.trim_start_matches("p2p-dev-");
-    let names: Vec<&str> = listing.split_whitespace().filter(|n| !n.starts_with("p2p-")).collect();
-    if names.contains(&cut) {
-        return cut.to_string();
-    }
-    match names.iter().filter(|n| n.starts_with(cut)).collect::<Vec<_>>()[..] {
-        [one] => one.to_string(),
-        _ => cut.to_string(),
-    }
-}
-
+/// The Wi-Fi interface Wi-Fi Direct goes through (see ctrl.rs).
 pub fn wifi_iface(env: &Env) -> Result<String, String> {
-    let listing = sh(&["sudo", "ls", CTRL], true, env)?;
-    Ok(wifi_of(&listing, &p2p_dev_of(&listing)?))
+    Ok(crate::ctrl::find(env)?.wifi)
 }
 
 /// The first station interface `iw dev` lists. Not every card gets a `p2p-dev-*` (the stock rtw89 driver, GitHub
@@ -334,17 +269,6 @@ mod tests {
                         <user-device-name>Living Room</user-device-name>\n</device-info>";
 
     #[test]
-    fn a_dead_or_missing_control_socket_is_explained() {
-        let refused = "sudo wpa_cli -p /run/wpa_supplicant -i p2p-dev-wlo1 status -> 255: Failed to connect to \
-                       non-global ctrl_ifname: p2p-dev-wlo1  error: Connection refused";
-        assert!(explain_ctrl(refused.into()).starts_with("stale wpa_supplicant control socket"));
-        let gone = "sudo ls /run/wpa_supplicant -> 2: No such file or directory (os error 2)";
-        assert!(explain_ctrl(gone.into()).starts_with("no wpa_supplicant control socket"));
-        let other = "sudo wpa_cli: a password is required";
-        assert_eq!(explain_ctrl(other.into()), other);
-    }
-
-    #[test]
     fn channel_mismatch_note() {
         let wlo1 =
             "Interface wlo1\n\tifindex 3\n\ttype managed\n\tchannel 44 (5220 MHz), width: 80 MHz, center1: 5210 MHz";
@@ -405,17 +329,6 @@ mod tests {
                   \t\ttype P2P-client\n\tInterface wlp3s0\n\t\tifindex 3\n\t\ttype managed\n";
         assert_eq!(managed_iface(iw).as_deref(), Some("wlp3s0"));
         assert_eq!(managed_iface("phy#0\n\tInterface mon0\n\t\ttype monitor\n"), None);
-    }
-
-    #[test]
-    fn test_wifi_of_a_cut_p2p_dev_name() {
-        // GitHub issue #3: /run/wpa_supplicant on Ubuntu 24.04 with an Intel card
-        let listing = "p2p-dev-wlp0s20  wlp0s20f3";
-        assert_eq!(p2p_dev_of(listing).unwrap(), "p2p-dev-wlp0s20");
-        assert_eq!(wifi_of(listing, "p2p-dev-wlp0s20"), "wlp0s20f3");
-        assert_eq!(wifi_of("p2p-dev-wlo1 wlo1", "p2p-dev-wlo1"), "wlo1");
-        assert_eq!(wifi_of("p2p-dev-wlp0s20 wlp0s20f3 wlp0s20f4", "p2p-dev-wlp0s20"), "wlp0s20"); // ambiguous
-        assert!(p2p_dev_of("wlo1").is_err());
     }
 
     #[test]

@@ -4,8 +4,12 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Cards with no `p2p-dev-*` interface can now be used** (GitHub issue #27, e.g. Realtek RTL8852BE): rokast finds the
+  TV through the Wi-Fi interface's own wpa_supplicant socket, also when a `p2p-dev-*` socket is dead. Joining a TV this
+  way has not been run against a real TV yet. If you installed from source, run `scripts/install` again: the helper
+  changed. `doctor` calls its check "Wi-Fi Direct control socket" and names the socket used.
 - **Fix: the search for TVs on the network failed on cards with no `p2p-dev-*` interface** (GitHub issue #27).
-  `rokast doctor`, `list` and the app now search from the Wi-Fi interface. Mirroring itself still needs `p2p-dev-*`.
+  `rokast doctor`, `list` and the app now search from the Wi-Fi interface.
 
 - **Clearer errors when NetworkManager's wpa_supplicant can't be reached** (GitHub issue #26, Fedora 43). `rokast
   start` used to show a raw `wpa_cli ... Connection refused`, and `rokast doctor` said the p2p-dev interface was

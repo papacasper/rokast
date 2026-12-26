@@ -7,7 +7,7 @@ cost: free
 ## How it works
 
 Native Miracast (Wi-Fi Display), same as Windows/Android "Cast":
-1. NetworkManager's wpa_supplicant (`p2p-dev-wlo1`) finds the TV and sends a PBC provision discovery -> the TV opens a WPS push-button window on its always-on P2P group.
+1. NetworkManager's wpa_supplicant (`p2p-dev-wlo1`, or `wlo1` when there is none: ctrl.rs) finds the TV and sends a PBC provision discovery -> the TV opens a WPS push-button window on its always-on P2P group.
 2. A **patched** wpa_supplicant (ours, `/run/rokast`) on our own P2P-client iface `p2p-wlo1-mir` joins that group by WPS, with a phone-style P2P IE + WFD IE in the assoc request (p2p.rs).
 3. dhcpcd on the group iface (no gateway, no DNS). The TV connects to OUR :7236 ~0.5 s after its lease; RTSP M1..M7 (wfd.rs, rtsp.rs).
 4. x11grab (X11) or portal ScreenCast + PipeWire via gst-launch pipewiresrc -> raw I420 on ffmpeg stdin (Wayland, wayland.rs) + NVENC -> RTP/MPEG-TS to the TV (capture.rs).
@@ -15,7 +15,7 @@ Native Miracast (Wi-Fi Display), same as Windows/Android "Cast":
 ## Preconditions
 
 - X11 session (XFCE here), or Wayland with xdg-desktop-portal + backend, gst-plugin-pipewire. Wi-Fi chip with P2P (Intel AX211: yes; `iw list | rg P2P`).
-- NetworkManager's wpa_supplicant exposes `p2p-dev-<wifi>` (check: `sudo ls /run/wpa_supplicant`).
+- NetworkManager's wpa_supplicant has a control socket, `p2p-dev-<wifi>` or `<wifi>` (check: `sudo ls /run/wpa_supplicant`).
 - Patched supplicant built: `scripts/install` or `scripts/build-supplicant` (clones hostap_2_11 into `~/.cache/rokast/hostap-src`, applies `patches/hostap-2.11-roku.patch`, installs to `~/.local/share/rokast/supplicant/` with a `patch.sha256` stamp; `doctor` FAILs when the stamp no longer matches the patch).
 - Roku: Settings > System > Screen mirroring = "Prompt" or "Always allow".
 - `scripts/rokast doctor` prints only `ok`.
