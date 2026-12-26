@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# rokast-usb-update: install the newest rokast-git-*.pkg.tar.zst from the Ventoy USB's data partition (put a new
+# build there from any computer), so a new rokast needs no new ISO. With persistence it stays installed.
+set -euo pipefail
+dev=/dev/disk/by-label/Ventoy
+[ -e "$dev" ] || { echo "no Ventoy data partition found"; exit 1; }
+mnt=$(findmnt -rno TARGET -S LABEL=Ventoy | head -1)
+if [ -z "$mnt" ]; then mnt=/run/media/rokast-usb; sudo mkdir -p "$mnt"; sudo mount "$dev" "$mnt"; fi
+pkg=$(find "$mnt" -maxdepth 1 -name 'rokast-git-*.pkg.tar.zst' ! -name '*debug*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | head -1 | cut -d' ' -f2-)
+[ -n "$pkg" ] || { echo "no rokast-git-*.pkg.tar.zst on the USB ($mnt)"; exit 1; }
+sudo pacman -U --noconfirm "$pkg"
+rokast version

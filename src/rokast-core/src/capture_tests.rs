@@ -110,7 +110,8 @@ fn vaapi_cqp_when_the_driver_has_no_cbr() {
 fn encoder_choice_falls_back_when_cbr_fails() {
     let fail = |msg: &str| Probe { ok: false, error: msg.into() };
     let ok = Probe { ok: true, error: String::new() };
-    let cbr = choose_encoder("h264_vaapi", |enc, rc| {
+    let one = [VAAPI_DEVICE.to_string()];
+    let cbr = choose_encoder("h264_vaapi", &one, |enc, rc, _| {
         assert_eq!(enc, "h264_vaapi");
         assert_eq!(rc, RateControl::Cbr);
         ok.clone()
@@ -119,7 +120,7 @@ fn encoder_choice_falls_back_when_cbr_fails() {
     assert_eq!(cbr.label(), "h264_vaapi CBR");
     assert!(cbr.note.is_none());
     let mut calls = Vec::new();
-    let cqp = choose_encoder("h264_vaapi", |enc, rc| {
+    let cqp = choose_encoder("h264_vaapi", &one, |enc, rc, _| {
         calls.push((enc.to_string(), rc));
         if rc == RateControl::Cbr {
             fail("Driver does not support CBR RC mode (supported modes: CQP)")
@@ -132,7 +133,7 @@ fn encoder_choice_falls_back_when_cbr_fails() {
     let note = cqp.note.expect("CBR failure is reported");
     assert!(note.contains("intel-media-driver") && note.contains("intel-media-va-driver-non-free"), "{note}");
     assert!(note.contains("CQP"), "{note}");
-    let soft = choose_encoder("auto", |enc, rc| {
+    let soft = choose_encoder("auto", &one, |enc, rc, _| {
         if enc == "h264_nvenc" {
             return fail("no nvenc");
         }
@@ -147,7 +148,7 @@ fn encoder_choice_falls_back_when_cbr_fails() {
     .unwrap();
     assert_eq!(soft.name, "libx264");
     assert!(soft.note.as_deref().unwrap().contains("Using libx264."), "{:?}", soft.note);
-    assert_eq!(choose_encoder("libx264", |_, _| fail("not called")).unwrap().name, "libx264");
+    assert_eq!(choose_encoder("libx264", &one, |_, _, _| fail("not called")).unwrap().name, "libx264");
     let _ = calls;
 }
 
@@ -298,4 +299,86 @@ fn ffmpeg91_gets_no_input_queue_option() {
     assert!(!cmd.iter().any(|a| a == "-thread_queue_size"), "{cmd:?}");
     assert_eq!(at(&cmd, "-fragment_size"), "1920");
     assert!(cmd.iter().any(|a| a == "pulse"));
+}
+
+#[test]
+fn render_nodes_in_number_order() {
+    let names = ["card1", "renderD129", "card0", "renderD128", "renderD130", "renderDx", "by-path", "renderD128"];
+    assert_eq!(render_nodes(&names), ["/dev/dri/renderD128", "/dev/dri/renderD129", "/dev/dri/renderD130"]);
+    assert!(render_nodes::<&str>(&[]).is_empty());
+    assert_eq!(vaapi_devices("/dev/dri/renderD129"), ["/dev/dri/renderD129"]); // set: only that one, no listing
+}
+
+/// GitHub issue #20: NVIDIA on renderD128 (no VA-API encode), Intel on renderD129.
+#[test]
+fn vaapi_tries_every_render_node() {
+    let devs = ["/dev/dri/renderD128".to_string(), "/dev/dri/renderD129".to_string()];
+    let ok = Probe { ok: true, error: String::new() };
+    let fail = |msg: &str| Probe { ok: false, error: msg.into() };
+    let mut calls = Vec::new();
+    let c = choose_encoder("auto", &devs, |enc, rc, dev| {
+        calls.push((enc.to_string(), rc, dev.to_string()));
+        match (enc, dev) {
+            ("h264_vaapi", "/dev/dri/renderD129") => ok.clone(),
+            _ => fail("Input/output error"),
+        }
+    })
+    .unwrap();
+    assert_eq!((c.name.as_str(), c.rc), ("h264_vaapi", RateControl::Cbr));
+    assert_eq!(c.device.as_deref(), Some("/dev/dri/renderD129"));
+    assert_eq!(c.describe(), "h264_vaapi CBR on /dev/dri/renderD129");
+    assert!(c.note.is_none());
+    assert_eq!(calls[0].0, "h264_nvenc");
+    assert_eq!(calls[0].2, "", "only h264_vaapi gets a device");
+
+    // CBR on the second GPU beats CQP on the first
+    let c = choose_encoder("h264_vaapi", &devs, |_, rc, dev| {
+        if dev.ends_with("128") && rc == RateControl::Cqp || dev.ends_with("129") && rc == RateControl::Cbr {
+            ok.clone()
+        } else {
+            fail("no")
+        }
+    })
+    .unwrap();
+    assert_eq!((c.rc, c.device.as_deref()), (RateControl::Cbr, Some("/dev/dri/renderD129")));
+
+    // CQP: the note quotes the CBR error of the node it runs on, not the NVIDIA one
+    let c = choose_encoder("h264_vaapi", &devs, |_, rc, dev| match (rc, dev) {
+        (RateControl::Cqp, "/dev/dri/renderD129") => ok.clone(),
+        (_, "/dev/dri/renderD129") => fail("Driver does not support CBR RC mode"),
+        _ => fail("Input/output error"),
+    })
+    .unwrap();
+    assert_eq!((c.rc, c.device.as_deref()), (RateControl::Cqp, Some("/dev/dri/renderD129")));
+    let note = c.note.unwrap();
+    assert!(note.contains("does not support CBR") && !note.contains("Input/output"), "{note}");
+
+    // none: each node's error, named
+    let c = choose_encoder("auto", &devs, |enc, _, dev| {
+        if enc == "libx264" {
+            ok.clone()
+        } else {
+            fail(&format!("bad {}", dev.rsplit('/').next().unwrap()))
+        }
+    })
+    .unwrap();
+    assert_eq!((c.name.as_str(), c.device.as_deref()), ("libx264", None));
+    let note = c.note.unwrap();
+    assert!(note.contains("/dev/dri/renderD128: bad renderD128; /dev/dri/renderD129: bad renderD129"), "{note}");
+}
+
+#[test]
+fn build_cmd_uses_the_probed_vaapi_device() {
+    let o = Opts { encoder: "h264_vaapi".into(), vaapi_device: "/dev/dri/renderD129".into(), ..Opts::default() };
+    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &o);
+    assert_eq!(at(&cmd, "-vaapi_device"), "/dev/dri/renderD129");
+}
+
+#[test]
+fn xauthority_follows_the_session() {
+    let env = |pairs: &[(&str, &str)]| -> Env { pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    // SDDM (XFCE, Plasma X11) keeps the cookie in /tmp, not ~/.Xauthority: x11grab must get that file
+    assert_eq!(xauthority(&env(&[("XAUTHORITY", "/tmp/xauth_abc"), ("HOME", "/h")])), "/tmp/xauth_abc");
+    assert_eq!(xauthority(&env(&[("XAUTHORITY", ""), ("HOME", "/h")])), "/h/.Xauthority");
+    assert_eq!(xauthority(&env(&[("HOME", "/h")])), "/h/.Xauthority");
 }

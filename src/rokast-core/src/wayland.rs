@@ -9,6 +9,11 @@
 //!
 //! SCREEN=extend: asked for source type VIRTUAL, the portal has the compositor add a new screen and streams that
 //! (GNOME's and KDE's portals; others list only MONITOR/WINDOW in AvailableSourceTypes and get a copy instead).
+//!
+//! Cinnamon on Wayland has no ScreenCast portal backend (xapp and gtk don't implement it, and GNOME's portal needs
+//! org.gnome.Mutter.ScreenCast). Its compositor Muffin has the same screen-cast API under its own name, so with no
+//! portal rokast asks Muffin directly for the primary monitor: no picker, no fd (pipewiresrc connects to the
+//! user's PipeWire itself), and SCREEN=extend mirrors.
 use crate::stop::{self, Fail};
 use crate::Env;
 use std::collections::hash_map::RandomState;
@@ -30,6 +35,9 @@ const VIRTUAL: u32 = 4;
 const CURSOR_EMBEDDED: u32 = 2;
 const CURSOR_HIDDEN: u32 = 1;
 const PERSIST_UNTIL_REVOKED: u32 = 2;
+const MUFFIN: &str = "org.cinnamon.Muffin.ScreenCast"; // bus name and interface prefix
+const MUFFIN_OBJ: &str = "/org/cinnamon/Muffin/ScreenCast";
+const MUFFIN_CURSOR_EMBEDDED: u32 = 1; // Mutter's cursor-mode numbering, not the portal's
 
 /// Where the portal's restore token is kept: $XDG_CONFIG_HOME/rokast/portal-token, or portal-token-virtual for a
 /// virtual screen (a monitor's token must not restore a virtual session, nor the reverse).
@@ -82,13 +90,39 @@ pub struct ScreenCast {
     pub node: u32,
     /// Some(size) when the stream is a virtual screen the compositor added (SCREEN=extend).
     pub virt: Option<(u32, u32)>,
+    /// The session is Muffin's own (Cinnamon), not the portal's.
+    muffin: bool,
 }
 
 impl ScreenCast {
     pub fn new() -> Result<Self, String> {
         let bus = Connection::session().map_err(|e| format!("no D-Bus session bus: {e}"))?;
         let sender = bus.unique_name().map(|n| n.as_str()[1..].replace('.', "_")).unwrap_or_default();
-        Ok(ScreenCast { bus, sender, session: None, fd: None, node: 0, virt: None })
+        Ok(ScreenCast { bus, sender, session: None, fd: None, node: 0, virt: None, muffin: false })
+    }
+
+    /// Is Muffin's (Cinnamon's compositor) screen-cast service on the bus?
+    pub fn has_muffin(&self) -> bool {
+        self.bus
+            .call_method(
+                Some("org.freedesktop.DBus"),
+                "/org/freedesktop/DBus",
+                Some("org.freedesktop.DBus"),
+                "NameHasOwner",
+                &(MUFFIN,),
+            )
+            .ok()
+            .and_then(|r| r.body().deserialize::<bool>().ok())
+            .unwrap_or(false)
+    }
+
+    /// What will capture the screen, for doctor: "screen-sharing portal v5" or "Cinnamon screen cast (Muffin)".
+    pub fn backend(&self) -> Result<String, String> {
+        match self.prop("version") {
+            Ok(v) => Ok(format!("screen-sharing portal v{v}")),
+            Err(_) if self.has_muffin() => Ok("Cinnamon screen cast (Muffin, no portal needed)".into()),
+            Err(e) => Err(no_portal(&e)),
+        }
     }
 
     /// A ScreenCast property (version, AvailableCursorModes).
@@ -149,9 +183,11 @@ impl ScreenCast {
     /// `virt`: a new screen of that size instead, if the portal can (then `self.virt` is set; else a picked monitor).
     pub fn open(&mut self, env: &Env, virt: Option<(u32, u32)>) -> Result<(), Fail> {
         let props = self.prop("version").and_then(|v| Ok((v, self.prop("AvailableCursorModes")?)));
-        let (version, cursors) = props.map_err(|e| {
-            format!("no screen-sharing portal (install xdg-desktop-portal + a backend for your desktop): {e}")
-        })?;
+        let (version, cursors) = match props {
+            Ok(p) => p,
+            Err(_) if self.has_muffin() => return self.open_muffin(),
+            Err(e) => return Err(no_portal(&e).into()),
+        };
         let session_tok = token();
         let res =
             self.request(
@@ -214,6 +250,61 @@ impl ScreenCast {
         Ok(())
     }
 
+    /// Cinnamon: record the primary monitor through Muffin's own screen-cast API (Mutter's, renamed). The session
+    /// lives as long as this bus connection; the stream's PipeWire node comes in a signal after Start.
+    fn open_muffin(&mut self) -> Result<(), Fail> {
+        let err = |what: &str, e: zbus::Error| Fail::Err(format!("Cinnamon screen cast: {what}: {e}"));
+        let session_iface = format!("{MUFFIN}.Session");
+        let opts: HashMap<&str, Value> = HashMap::new();
+        let r = self
+            .bus
+            .call_method(Some(MUFFIN), MUFFIN_OBJ, Some(MUFFIN), "CreateSession", &(opts,))
+            .map_err(|e| err("CreateSession", e))?;
+        let session: OwnedObjectPath = r.body().deserialize().map_err(|e| err("CreateSession", e))?;
+        self.session = Some(session.clone());
+        self.muffin = true;
+        // Muffin's RecordVirtual is not used: SCREEN=extend mirrors here
+        self.virt = None;
+        // "" is the primary monitor
+        let props = HashMap::from([("cursor-mode", Value::from(MUFFIN_CURSOR_EMBEDDED))]);
+        let r = self
+            .bus
+            .call_method(Some(MUFFIN), &session, Some(session_iface.as_str()), "RecordMonitor", &("", props))
+            .map_err(|e| err("RecordMonitor", e))?;
+        let stream: OwnedObjectPath = r.body().deserialize().map_err(|e| err("RecordMonitor", e))?;
+        let stream_iface = format!("{MUFFIN}.Stream");
+        let rule = MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .sender(MUFFIN)
+            .and_then(|b| b.interface(stream_iface.as_str()))
+            .and_then(|b| b.member("PipeWireStreamAdded"))
+            .and_then(|b| b.path(stream.as_str()))
+            .map_err(|e| err("signal", e))?
+            .build();
+        let signals = MessageIterator::for_match_rule(rule, &self.bus, Some(4)).map_err(|e| err("signal", e))?;
+        self.bus
+            .call_method(Some(MUFFIN), &session, Some(session_iface.as_str()), "Start", &())
+            .map_err(|e| err("Start", e))?;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            if let Some(m) = signals.into_iter().next() {
+                let _ = tx.send(m.and_then(|m| m.body().deserialize::<(u32,)>()));
+            }
+        });
+        let end = Instant::now() + Duration::from_secs(15);
+        let (node,) = loop {
+            stop::check()?;
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(r) => break r.map_err(|e| err("PipeWireStreamAdded", e))?,
+                Err(RecvTimeoutError::Timeout) if Instant::now() < end => {}
+                Err(_) => return Err("Cinnamon screen cast: no PipeWire stream in 15s".into()),
+            }
+        };
+        self.node = node;
+        Ok(())
+    }
+
+    /// The portal's PipeWire fd, or -1 when there is none (Muffin: pipewiresrc connects to PipeWire itself).
     pub fn raw_fd(&self) -> i32 {
         self.fd.as_ref().map(AsRawFd::as_raw_fd).unwrap_or(-1)
     }
@@ -221,9 +312,19 @@ impl ScreenCast {
     pub fn close(&mut self) {
         self.fd = None;
         if let Some(s) = self.session.take() {
-            let _ = self.bus.call_method(Some(BUS), &s, Some("org.freedesktop.portal.Session"), "Close", &());
+            if self.muffin {
+                let iface = format!("{MUFFIN}.Session");
+                let _ = self.bus.call_method(Some(MUFFIN), &s, Some(iface.as_str()), "Stop", &());
+            } else {
+                let _ = self.bus.call_method(Some(BUS), &s, Some("org.freedesktop.portal.Session"), "Close", &());
+            }
         }
     }
+}
+
+/// The error when there is no way to capture: no ScreenCast portal and no Muffin.
+fn no_portal(e: &str) -> String {
+    format!("no screen-sharing portal (install xdg-desktop-portal + a backend for your desktop): {e}")
 }
 
 impl Drop for ScreenCast {
@@ -290,12 +391,17 @@ pub fn gst_cmd(
     };
     #[rustfmt::skip]
     let mut v: Vec<String> = vec![
-        "gst-launch-1.0".into(), "-q".into(),
-        // keepalive: PipeWire only delivers frames on damage; resend the last one so a static screen keeps flowing
-        "pipewiresrc".into(), format!("fd={fd}"), format!("path={node}"), "do-timestamp=true".into(),
-        "keepalive-time=100".into(), "always-copy=true".into(),
-        "!".into(), format!("video/x-raw{size},max-framerate={fps}/1;video/x-raw{size}"), "!".into(),
+        "gst-launch-1.0".into(), "-q".into(), "pipewiresrc".into(),
     ];
+    if fd >= 0 {
+        v.push(format!("fd={fd}")); // the portal's PipeWire remote; without one (Muffin) the user's own PipeWire
+    }
+    // keepalive: PipeWire only delivers frames on damage; resend the last one so a static screen keeps flowing
+    #[rustfmt::skip]
+    v.extend([
+        format!("path={node}"), "do-timestamp=true".into(), "keepalive-time=100".into(), "always-copy=true".into(),
+        "!".into(), format!("video/x-raw{size},max-framerate={fps}/1;video/x-raw{size}"), "!".into(),
+    ]);
     v.extend(queue("qcap", 2, true));
     if convertscale {
         v.extend(["!", "videoconvertscale", "add-borders=true", "n-threads=4", "!"].map(String::from));
@@ -332,6 +438,15 @@ mod tests {
         assert!(cmd[q..q + 6].contains(&"name=qcap".to_string()));
         assert!(cmd.iter().any(|a| a == "name=qout"));
         assert!(cmd.iter().any(|a| a == "max-size-buffers=1"));
+    }
+
+    #[test]
+    fn no_fd_without_a_portal() {
+        // Muffin (Cinnamon) gives no fd: pipewiresrc then connects to the user's PipeWire by itself
+        let cmd = gst_cmd(-1, 42, 1920, 1080, 30, None, true);
+        assert_eq!(cmd[..4], ["gst-launch-1.0", "-q", "pipewiresrc", "path=42"]);
+        assert_eq!(cmd.iter().filter(|a| a.starts_with("fd=")).count(), 1, "only fdsink's fd=1");
+        assert_eq!(cmd.len(), gst_cmd(7, 42, 1920, 1080, 30, None, true).len() - 1);
     }
 
     #[test]

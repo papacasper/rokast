@@ -34,6 +34,7 @@ struct RealLink<'a> {
     conf: &'a Conf,
     geometry: Option<Monitor>,
     rc: capture::RateControl,
+    vaapi_device: String, // the render node the encoder probe used
     cast: Option<&'a ScreenCast>,
     router: Router,     // its Drop restores the sound in any exit path
     fitter: Fitter,     // and this one the screen mode
@@ -106,6 +107,9 @@ impl Link for RealLink<'_> {
                     Ok(Some((new, kind))) => {
                         let at = format!("{}x{}+{}+{}", new.width, new.height, new.x, new.y);
                         say(&format!("extend: the TV is screen {} {at} ({kind})", new.name));
+                        if kind.starts_with("basic") && extend::lockdown().is_some() {
+                            say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
+                        }
                         geometry = Some(new);
                         extended = true;
                     }
@@ -148,6 +152,7 @@ impl Link for RealLink<'_> {
                 seconds: None,
                 geometry,
                 rc: self.rc,
+                vaapi_device: self.vaapi_device.clone(),
                 timing: rokast_core::timing::enabled(&self.radio.env),
             };
             let cmd = capture::build_cmd(&sent, Some(ip), Some(port), &opts);
@@ -247,12 +252,12 @@ fn steps(
     let ip = if target.ip.is_empty() { "not on the LAN" } else { target.ip.as_str() };
     say(&format!("target: {} ({ip}, p2p {})", target.name, target.p2p_mac));
     stop::check()?;
-    let enc = capture::pick_encoder(&conf["ENCODER"])?; // probe before joining: the TV's RTSP window is short
+    let enc = capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"])?; // probe before joining: the TV's RTSP window is short
     if let Some(note) = &enc.note {
         say(note);
     }
     conf.insert("ENCODER".into(), enc.name.clone());
-    say(&format!("encoder: {}", enc.label()));
+    say(&format!("encoder: {}", enc.describe()));
     stop::check()?;
     let router = Router::new(&conf["AUDIO"], &ctx.env)?; // a bad AUDIO= fails here, before joining
     if audio::recover(&ctx.env) {
@@ -308,6 +313,7 @@ fn steps(
         conf,
         geometry,
         rc: enc.rc,
+        vaapi_device: enc.device.clone().unwrap_or_else(|| capture::VAAPI_DEVICE.into()),
         cast: cast.as_ref(),
         router,
         fitter,

@@ -1,0 +1,9 @@
+{
+    "persistence": [
+        {
+            "image": "/rokast-live.iso",
+            "backend": "/persistence/rokast-live.dat",
+            "autosel": 1
+        }
+    ]
+}

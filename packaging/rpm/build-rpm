@@ -25,8 +25,7 @@ License:        MIT
 URL:            https://github.com/papacasper/rokast
 BuildArch:      x86_64
 Requires:       (ffmpeg-free or ffmpeg), iw, dhcpcd, wpa_supplicant, sudo, iproute, openssh-clients, shadow-utils
-Recommends:     xrandr, pulseaudio-utils
-Suggests:       gstreamer1, gstreamer1-plugins-base, pipewire-gstreamer, xdg-desktop-portal
+Recommends:     xrandr, pulseaudio-utils, gstreamer1, gstreamer1-plugins-base, pipewire-gstreamer, xdg-desktop-portal
 # prebuilt tree: no debuginfo split, no stripping passes (the binaries are built and stripped by cargo)
 %global debug_package %{nil}
 %global __os_install_post %{nil}

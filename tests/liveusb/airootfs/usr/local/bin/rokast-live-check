@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# QEMU boot test only (kernel parameter rokast.check=1, tests/liveusb/test-boot.sh): report to the serial console
+# whether the live system came up, then power off. Never runs on a normal boot.
+exec > /dev/ttyS0 2>&1
+for _ in $(seq 90); do systemctl is-active -q sddm && break; sleep 2; done
+r() { if eval "$2" >/dev/null 2>&1; then echo "LIVECHECK ok    $1"; else echo "LIVECHECK FAIL  $1"; fi; }
+r "sddm running" 'systemctl is-active -q sddm'
+r "NetworkManager running" 'systemctl is-active -q NetworkManager'
+r "user tester in rokast group" 'id -nG tester | grep -qw rokast'
+r "rokast installed" 'rokast version'
+r "rokast helper" 'test -x /usr/lib/rokast/rokast-helper'
+r "patched wpa_supplicant" 'test -x /usr/lib/rokast/wpa_supplicant'
+r "nvidia module present" 'modinfo nvidia'
+for s in gnome plasma hyprland sway xfce cinnamon cosmic; do
+    r "session $s" "ls /usr/share/wayland-sessions/ /usr/share/xsessions/ | grep -qi $s"
+done
+echo "LIVECHECK sessions: $(find /usr/share/wayland-sessions/ /usr/share/xsessions/ -name '*.desktop' -printf '%f ' 2>/dev/null)"
+echo "LIVECHECK rokast: $(rokast version 2>&1)"
+echo "LIVECHECK done"
+systemctl poweroff

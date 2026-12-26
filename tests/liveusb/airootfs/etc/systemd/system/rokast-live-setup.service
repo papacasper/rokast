@@ -1,0 +1,11 @@
+[Unit]
+Description=rokast test USB: create the tester user
+Before=display-manager.service
+After=systemd-sysusers.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/rokast-live-setup
+
+[Install]
+WantedBy=multi-user.target

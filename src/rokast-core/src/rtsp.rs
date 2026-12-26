@@ -1,4 +1,4 @@
-//! Wi-Fi Display RTSP *source*, M1..M7 + keepalive, on blocking sockets.
+//! Wi-Fi Display RTSP *source*, M1..M7 + keepalive (+ fork: the TEARDOWN trigger when we end it), on blocking sockets.
 //!
 //! The SOURCE (us) listens on TCP 7236 (advertised in our WFD IE); the sink (TV) connects in. We send M1, answer the
 //! sink's M2, query its capabilities (M3), pick a format (M4), trigger SETUP (M5), answer SETUP/PLAY (M6/M7), then
@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_millis(100);
 const REPLY: Duration = Duration::from_secs(10);
 const KEEPALIVE: Duration = Duration::from_secs(20);
+/// Fork: how long a session we end waits for the sink's TEARDOWN (M8) after our TEARDOWN trigger.
+const BYE: Duration = Duration::from_secs(2);
 
 /// Called every tick with "is the stream playing": an Err ends the session (stop, DHCP failed, no PLAY in time).
 pub type Poll<'a> = dyn FnMut(bool) -> Result<(), Fail> + 'a;
@@ -131,6 +133,9 @@ impl<'a> Source<'a> {
         });
         let mut c = Conn { w: s, rx, m2_seen: false, playing: false, teardown: false, closed: false, aborted: false };
         let res = self.session(&mut c, &sink_ip, poll, on_play);
+        if c.m2_seen && !c.teardown && !c.closed {
+            self.goodbye(&mut c);
+        }
         let _ = c.w.shutdown(std::net::Shutdown::Both);
         res
     }
@@ -182,6 +187,42 @@ impl<'a> Source<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Fork: end a session from our side the way Android does: M5 with `wfd_trigger_method: TEARDOWN`, then answer
+    /// the sink's M8 TEARDOWN, for at most `BYE`. Without it some Roku TVs refuse the next session (DHCP times out,
+    /// Wi-Fi Direct stops advertising) until they are restarted (upstream issue #18). Not polled: the stop flag or
+    /// the error that ended the session is already set, and the P2P group is removed only after this returns.
+    fn goodbye(&mut self, c: &mut Conn) {
+        self.cseq += 1;
+        let h = [("CSeq", self.cseq.to_string())];
+        let req = Self::head("SET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0", &h, "wfd_trigger_method: TEARDOWN\r\n");
+        if self.send(c, &req).is_err() {
+            return;
+        }
+        let end = Instant::now() + BYE;
+        while !c.teardown {
+            let left = end.saturating_duration_since(Instant::now());
+            match c.rx.recv_timeout(left) {
+                Ok(m) if m.method() == "TEARDOWN" => {
+                    let _ = self.respond(c, &m, &[("Session", self.session.clone())]);
+                    c.teardown = true;
+                }
+                Ok(m) if m.is_request() => {
+                    let _ = self.respond(c, &m, &[]); // a keepalive or IDR request in between; no new SETUP/PLAY
+                }
+                Ok(_) => {} // the reply to our trigger
+                Err(RecvTimeoutError::Timeout) => {
+                    (self.log)(&format!("wfd: the sink did not tear down within {} s", BYE.as_secs()));
+                    return;
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    (self.log)("wfd: the sink closed the connection on our TEARDOWN trigger");
+                    return;
+                }
+            }
+        }
+        (self.log)("wfd: the sink tore the session down");
     }
 
     /// The next message within `wait` (None if none came); polls every tick.

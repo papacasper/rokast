@@ -135,7 +135,7 @@ pub fn run(
         return Err("ffprobe not found (it comes with ffmpeg)".into());
     }
     let n = negotiated(&conf["RES"])?;
-    let choice = capture::pick_encoder(&conf["ENCODER"])?;
+    let choice = capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"])?;
     if let Some(note) = &choice.note {
         log(note);
     }
@@ -159,7 +159,7 @@ pub fn run(
     let sound = monitor.as_ref().map(|m| format!("from {m}")).unwrap_or("off".into());
     log(&format!(
         "selftest: {mode} capture{of}, {}, {}x{}@{}, audio {sound}, {seconds}s -> {out}",
-        choice.label(),
+        choice.describe(),
         n.width,
         n.height,
         n.fps
@@ -195,6 +195,7 @@ pub fn run(
         seconds: Some(seconds),
         geometry,
         rc: choice.rc,
+        vaapi_device: choice.device.clone().unwrap_or_else(|| capture::VAAPI_DEVICE.into()),
         timing: crate::timing::enabled(env),
     };
     let cmd = capture::build_cmd(&n, None, None, &opts);

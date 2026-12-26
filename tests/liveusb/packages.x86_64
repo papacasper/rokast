@@ -1,0 +1,93 @@
+# rokast test USB: added to archiso's baseline profile (tests/liveusb/build.sh). One name per line.
+# boot, firmware, drivers (Intel + NVIDIA laptop: VA-API on the iGPU, NVENC on the dGPU)
+linux-firmware
+sof-firmware
+intel-ucode
+amd-ucode
+mesa
+vulkan-intel
+intel-media-driver
+libva-utils
+nvidia-open
+nvidia-utils
+libva-nvidia-driver
+# network: NetworkManager on wpa_supplicant (rokast drives its p2p-dev interface), not iwd
+networkmanager
+network-manager-applet
+wpa_supplicant
+iw
+dhcpcd
+wireless-regdb
+openssh
+# sound
+pipewire
+pipewire-pulse
+pipewire-alsa
+wireplumber
+libpulse
+alsa-utils
+pavucontrol
+# rokast and what it runs
+rokast-git
+ffmpeg
+gstreamer
+gst-plugins-base
+gst-plugins-good
+gst-plugin-pipewire
+polkit
+sudo
+xorg-server
+xorg-xrandr
+xorg-xwayland
+xdg-desktop-portal
+xdg-desktop-portal-gtk
+# login screen: lists every session below, X11 and Wayland
+sddm
+# GNOME (Wayland)
+gnome-shell
+gnome-session
+gnome-control-center
+gnome-console
+nautilus
+xdg-desktop-portal-gnome
+# KDE Plasma (Wayland)
+plasma-desktop
+plasma-pa
+plasma-nm
+kscreen
+konsole
+dolphin
+xdg-desktop-portal-kde
+# Hyprland
+hyprland
+kitty
+xdg-desktop-portal-hyprland
+# Sway
+sway
+swaybg
+foot
+wmenu
+xdg-desktop-portal-wlr
+# XFCE (X11)
+xfce4
+# Cinnamon (X11)
+cinnamon
+xdg-desktop-portal-xapp
+# COSMIC
+cosmic-session
+cosmic-terminal
+cosmic-files
+xdg-desktop-portal-cosmic
+# test tools: a browser for fullscreen video (#22), a player, diagnostics
+chromium
+mpv
+pciutils
+usbutils
+htop
+jq
+git
+nano
+less
+bash-completion
+ttf-dejavu
+noto-fonts

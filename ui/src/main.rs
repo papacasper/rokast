@@ -31,7 +31,7 @@ const RES: [(&str, Option<&str>); 4] = [
     ("720p 60 fps", Some("720p60,720p30")),
     ("720p 30 fps", Some("720p30")),
 ];
-const BITRATES: [&str; 6] = ["2M", "3M", "4M", "8M", "12M", "20M"]; // order: config.rs Prefs.rates
+const BITRATES: [&str; 8] = ["2M", "3M", "4M", "5M", "6M", "8M", "12M", "20M"]; // order: config.rs Prefs.rates
 const CSS: &str = "
 .status-title { font-size: 20pt; font-weight: 800; }
 .status-detail { opacity: 0.75; }
@@ -143,6 +143,8 @@ fn build(app: &gtk::Application) {
         "2" => "2 Mbit/s (least delay)",
         "3" => "3 Mbit/s (weak Wi-Fi)",
         "4" => "4 Mbit/s",
+        "5" => "5 Mbit/s",
+        "6" => "6 Mbit/s",
         "8" => "8 Mbit/s",
         "12" => "12 Mbit/s",
         _ => "20 Mbit/s (sharpest)",
