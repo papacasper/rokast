@@ -36,7 +36,7 @@ left click toggles the window; menu = status, Start/Stop, Show/Hide, Quit. With 
 ## Verify
 
 - Capture without a TV: `rokast selftest` (`selftest: ok h264 1920x1080 ~146 frames, aac audio`; `ENCODER=h264_vaapi|libx264`
-  to test the others). Hardware report: `rokast doctor --report`. Results table: README "Status / compatibility".
+  to test the others). Hardware report: `rokast doctor --report`. Results table: `docs/compatibility.md`.
 
 - Monitor choice (X11): `rokast monitors`; `bash tests/test_monitor_capture.sh` checks MONITOR= in a scratch Xvfb
   (never run `xrandr --setmonitor` on the real display).
