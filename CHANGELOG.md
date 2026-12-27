@@ -4,32 +4,24 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
-- **The app and `rokast start` share `rokast.conf`** (GitHub issue #19): the app shows what the file sets, and writes
-  what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
-  over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
-  default (as in a copy of `config/rokast.conf.example`).
-- **Fix: on Hyprland, the share dialog stayed open when rokast was stopped before you had picked a screen** (GitHub
-  issue #37). rokast took up to 25 seconds to end, and the next start got no dialog. It now closes the dialog when
-  the order of events indicates it is rokast's own (the dialog itself does not say), and leaves it alone otherwise.
-- **Fix: a TV missed by the first Wi-Fi Direct scan was only found by the next attempt, 30 seconds later.** One
-  `p2p_find` scans every channel once and then only channels 1, 6 and 11, so a TV on another channel (5 GHz, for
-  example) had a single chance per attempt. While the TV is not listed, rokast now repeats the full scan 8 seconds
-  after the last one, at most 3 times, and prints a line each time.
-- **The connection with the TV has limits.** A message may have 16 KB of lines and 64 KB of body, only a few messages
-  wait at a time, and a TV that stops reading ends the session after 5 seconds. The first connection that speaks RTSP
-  is the TV, so another one that is silent or hangs up no longer keeps it out. What the TV says is logged without
-  control characters.
-- **Fix: closing the terminal of `rokast start`** ended it on the spot: the computer's sound stayed on rokast's silent
-  output and the Wi-Fi link to the TV was not taken down. It now stops as with Ctrl+C. Under `nohup` it still runs on.
-- **Fix: a second `rokast start` while one is running** undid what the first one had set up: the sound also played on the
-  computer again, and the screen mode (`FIT=match`) or the extra screen (`SCREEN=extend`) was gone. It now says that
-  another session is running and changes nothing.
-- **Fix: rokast forgot what it had to put back** when that failed, for example with the sound server or the display out
-  of reach: `rokast doctor --fix` and the next start said it was put back and deleted the note of what was there before.
-  They now say that it failed and keep it for the next try.
-- **On Wayland, a screen capture that ends by itself no longer drops the cast** (part of GitHub issue #22). rokast starts
-  only the capture again and keeps the connection to the TV, instead of joining the TV again. `status: restarting` says so
-  and why. If the capture keeps ending (more than 8 times in a minute), it joins the TV again as before. X11 is unchanged.
+- **The app and `rokast start` share `rokast.conf`** (GitHub issue #19). The app shows what the file sets and writes
+  your changes back on Start, keeping your other lines and comments. A setting in the file now wins over the one the app
+  remembered; on the first run, a remembered choice replaces a line that still holds the default.
+- **On Wayland, a screen capture that stops by itself no longer drops the cast** (part of GitHub issue #22). rokast
+  restarts only the capture and keeps the connection to the TV (`status: restarting`). After more than 8 restarts in a
+  minute it joins the TV again. X11 is unchanged.
+- **The connection with the TV now has limits** on message size (16 KB of lines, 64 KB of body), on waiting messages,
+  and on a TV that stops reading (5 seconds). A connection that is silent or hangs up no longer keeps the TV out.
+- **Fix: closing the terminal of `rokast start`** left the computer's sound on rokast's silent output and the Wi-Fi link
+  up. It now stops as with Ctrl+C. Under `nohup` it still runs on.
+- **Fix: a second `rokast start`** undid the running session's sound and screen setup. It now says another session is
+  running and changes nothing.
+- **Fix: rokast forgot what it had to put back** when putting it back failed. `rokast doctor --fix` and the next start
+  now report the failure and try again later.
+- **Fix: a TV missed by the first Wi-Fi Direct scan** was only found 30 seconds later. rokast now repeats the scan, up
+  to 3 times.
+- **Fix: on Hyprland, the share dialog stayed open** when rokast was stopped before you picked a screen (GitHub issue
+  #37). rokast now closes it when it can tell the dialog is its own.
 
 ## 0.10.1-alpha.3
 

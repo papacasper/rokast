@@ -13,6 +13,7 @@ use crate::stop::{self, Fail};
 use crate::{ctrl, lan, paths, Env};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -290,7 +291,9 @@ pub trait Radio {
                 }
                 if !seen.contains(&mac) && rescans < RESCAN_MAX && refind.elapsed() >= rescan {
                     rescans += 1;
-                    eprintln!(
+                    // not eprintln!, which panics on a closed terminal: that would skip the teardown
+                    let _ = writeln!(
+                        std::io::stderr(),
                         "p2p: {} not listed after {}s, full scan again ({rescans}/{RESCAN_MAX})",
                         target.name,
                         t0.elapsed().as_secs()
