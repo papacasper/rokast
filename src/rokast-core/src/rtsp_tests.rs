@@ -1,6 +1,7 @@
 //! WFD source vs a fake Roku sink: full M1..M7 handshake, no radio, no TV.
 use super::*;
 use std::cell::RefCell;
+use std::os::fd::AsRawFd;
 
 const CAPS: &str = "wfd_video_formats: 00 00 03 10 0001ffff 1fffffff 00000fff 00 0000 0000 11 none none\r\n\
                     wfd_audio_codecs: LPCM 00000003 00, AAC 0000000f 00\r\n\
@@ -366,4 +367,131 @@ fn lines_may_end_in_a_bare_lf() {
     let next = Msg::read(&mut r).unwrap();
     assert_eq!((next.method(), next.cseq()), ("OPTIONS", 2));
     assert!(Msg::read(&mut r).is_err());
+}
+
+/// Runs a session with `sink` on the other side, for at most 10 s: how it ended, the log, how often it played.
+fn serve_to(sink: impl FnOnce(u16) + Send + 'static) -> (Result<(), Fail>, Vec<String>, u32) {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || sink(port));
+    let logs = RefCell::new(vec![]);
+    let log = |m: &str| logs.borrow_mut().push(m.to_string());
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    let mut plays = 0;
+    let res = Source::new(vec!["1080p30".into()], &log).serve(&l, &mut poll, &mut |_, _, _| {
+        plays += 1;
+        Ok(())
+    });
+    drop(l);
+    let _ = sink.join(); // it may have failed: then so did the session
+    (res, logs.into_inner(), plays)
+}
+
+#[test]
+fn other_connections_do_not_keep_the_tv_out() {
+    let (res, logs, plays) = serve_to(|port| {
+        let connect = || TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let _silent = connect();
+        let mut web = connect();
+        web.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        drop(connect());
+        fake_sink(port);
+    });
+    assert_eq!((res, plays), (Ok(()), 1), "{logs:?}");
+}
+
+#[test]
+fn only_so_many_silent_connections_are_kept() {
+    let (res, logs, plays) = serve_to(|port| {
+        let all: Vec<_> = (0..=CALLERS).map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+        all[0].set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let mut first = BufReader::new(&all[0]);
+        assert_eq!(Msg::read(&mut first).unwrap().method(), "OPTIONS");
+        assert_eq!(Msg::read(&mut first).unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof); // we hung up
+        fake_sink(port);
+    });
+    assert_eq!((res, plays), (Ok(()), 1), "{logs:?}");
+}
+
+#[test]
+fn unread_messages_wait_at_the_sink() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let mut sink = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let _c = Source::new(vec![], &|_| ()).open(l.accept().unwrap().0).unwrap(); // and nobody takes its messages
+    let mut m = b"RTSP/1.0 200 OK\r\nContent-Length: 65536\r\n\r\n".to_vec();
+    m.extend([b'x'; 65536]);
+    sink.set_write_timeout(Some(Duration::from_secs(1))).unwrap();
+    let mut sent = 0;
+    while sent < 64 << 20 && sink.write_all(&m).is_ok() {
+        sent += m.len();
+    }
+    assert!(sent < 16 << 20, "{sent} bytes taken"); // some MB are in the system's own buffers
+}
+
+const IDR: &str = "SET_PARAMETER rtsp://x/wfd1.0 RTSP/1.0\r\nCSeq: 9\r\n\r\n";
+
+#[test]
+fn a_sink_that_stops_reading_does_not_hold_us_up() {
+    let (res, logs, plays) = serve_to(|port| {
+        let (_, _r, mut w) = handshake(port);
+        w.set_write_timeout(Some(Duration::from_secs(12))).unwrap();
+        while w.write_all(IDR.repeat(1000).as_bytes()).is_ok() {}
+    });
+    assert_eq!((res, plays), (Err("the TV stopped reading what we send".into()), 1), "{logs:?}");
+}
+
+#[test]
+fn a_sink_that_stops_reading_before_the_picture_is_an_error_too() {
+    let (res, logs, plays) = serve_to(|port| {
+        let mut w = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        w.set_write_timeout(Some(Duration::from_secs(12))).unwrap();
+        while w.write_all(IDR.repeat(1000).as_bytes()).is_ok() {} // and reads neither M1 nor our answers
+    });
+    assert_eq!((res, plays), (Err("the TV stopped reading what we send".into()), 0), "{logs:?}");
+}
+
+#[test]
+fn a_sink_that_only_asks_does_not_hold_up_a_stop() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let sink = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+    let mut src = Source::new(vec![], &|_| ());
+    let mut c = src.open(l.accept().unwrap().0).unwrap();
+    // it has asked many times and reads no answer: with small buffers most of ours wait until the write timeout
+    let (tx, rx) = sync_channel(10_000);
+    (0..10_000).for_each(|_| tx.send(Msg::read(&mut IDR.as_bytes())).unwrap());
+    c.rx = rx;
+    for (s, buf) in [(&c.w, libc::SO_SNDBUF), (&sink, libc::SO_RCVBUF)] {
+        let small: libc::c_int = 4096;
+        let len = std::mem::size_of_val(&small) as libc::socklen_t;
+        let p = &small as *const _ as *const libc::c_void;
+        assert_eq!(unsafe { libc::setsockopt(s.as_raw_fd(), libc::SOL_SOCKET, buf, p, len) }, 0);
+    }
+    c.w.set_write_timeout(Some(Duration::from_millis(10))).unwrap();
+    let t0 = Instant::now();
+    src.goodbye(&mut c);
+    assert!(t0.elapsed() < 2 * BYE, "{:?}", t0.elapsed());
+}
+
+#[test]
+fn a_message_that_is_too_large_ends_the_session() {
+    let (res, logs, plays) = serve_to(|port| {
+        let (_, _r, mut w) = handshake(port);
+        while w.write_all(&[b'a'; 65536]).is_ok() {}
+    });
+    assert_eq!((res, plays), (Err("the TV sent a message that is too large".into()), 1), "{logs:?}");
+}
+
+#[test]
+fn what_the_sink_says_is_logged_without_control_characters() {
+    let (_, logs, _) = serve_to(|port| {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let no = format!("RTSP/1.0 400 \x1b[2J\u{9b}2JNo{}\r\nCSeq: 1\r\n\r\n", "o".repeat(5000));
+        s.write_all(no.as_bytes()).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+    });
+    let said = logs.iter().find(|l| l.contains("negotiation failed")).unwrap();
+    assert!(said.contains("OPTIONS -> RTSP/1.0 400 [2J2JNoooo") && said.len() < 200, "{said}");
+    assert!(!said.contains(char::is_control), "{said:?}");
 }

@@ -13,7 +13,7 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::FromRawFd;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(100);
@@ -21,6 +21,12 @@ const REPLY: Duration = Duration::from_secs(10);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 /// Fork: how long a session we end waits for the sink's TEARDOWN (M8) after our TEARDOWN trigger.
 const BYE: Duration = Duration::from_secs(2);
+/// How long a write may wait for the sink. It only waits when the sink has left thousands of our messages unread.
+const SEND: Duration = Duration::from_secs(5);
+/// Messages of the sink that wait for us; with more than that, the sink waits.
+const QUEUE: usize = 8;
+/// Connections we listen to at once until one of them speaks RTSP.
+const CALLERS: usize = 8;
 
 /// Called every tick with "is the stream playing": an Err ends the session (stop, DHCP failed, no PLAY in time).
 pub type Poll<'a> = dyn FnMut(bool) -> Result<(), Fail> + 'a;
@@ -73,13 +79,20 @@ pub fn listen(port: u16, device: Option<&str>, ip: &str) -> std::io::Result<TcpL
 /// The connection to the sink while a session runs.
 struct Conn {
     w: TcpStream,
-    rx: Receiver<Msg>,
+    rx: Receiver<std::io::Result<Msg>>, // an Err is the last one
+    first: Option<Msg>,                 // what showed that this is the sink
     m2_seen: bool,
     playing: bool,
     paused: bool, // PAUSE stopped the stream; the session goes on
     teardown: bool,
     closed: bool,  // the sink closed the connection
-    aborted: bool, // the poll ended it
+    aborted: bool, // the poll ended it, or we did
+}
+
+impl Drop for Conn {
+    fn drop(&mut self) {
+        let _ = self.w.shutdown(std::net::Shutdown::Both); // also ends its reader thread
+    }
 }
 
 pub struct Source<'a> {
@@ -105,29 +118,67 @@ impl<'a> Source<'a> {
         }
     }
 
-    /// Accept the sink's one connection and run the session until it ends (Ok) or the poll ends it (its Err).
+    /// Accept the sink's connection and run the session until it ends (Ok) or the poll ends it (its Err).
     pub fn serve(&mut self, l: &TcpListener, poll: &mut Poll, on_play: &mut OnPlay) -> Result<(), Fail> {
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let (s, peer) = loop {
+        self.cseq += 1; // of M1, which everybody who connects gets
+        let (mut c, sink_ip) = self.first_to_speak(l, poll)?;
+        self.local_ip = c.w.local_addr().map(|a| a.ip().to_string()).unwrap_or_default();
+        let res = self.session(&mut c, &sink_ip, poll, on_play);
+        if c.m2_seen && !c.teardown && !c.closed {
+            self.goodbye(&mut c);
+        }
+        res
+    }
+
+    /// The first connection that says something in RTSP is the sink. One that is silent, says something else or hangs
+    /// up doesn't keep the TV out.
+    fn first_to_speak(&self, l: &TcpListener, poll: &mut Poll) -> Result<(Conn, String), Fail> {
+        let mut callers: Vec<(Conn, String)> = vec![];
+        loop {
             match l.accept() {
-                Ok(c) => break c,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    poll(false)?;
-                    std::thread::sleep(Duration::from_millis(50));
+                Ok((s, peer)) => {
+                    if callers.len() == CALLERS {
+                        callers.remove(0);
+                    }
+                    let ip = peer.ip().to_string();
+                    (self.log)(&format!("wfd: sink {ip} connected"));
+                    callers.push((self.open(s)?, ip));
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(e) => return Err(format!("wfd: accept: {e}").into()),
             }
-        };
-        s.set_nonblocking(false).map_err(|e| e.to_string())?;
-        self.local_ip = s.local_addr().map(|a| a.ip().to_string()).unwrap_or_default();
-        let sink_ip = peer.ip().to_string();
-        (self.log)(&format!("wfd: sink {sink_ip} connected"));
+            poll(false)?;
+            std::thread::sleep(Duration::from_millis(50));
+            let mut i = 0;
+            while i < callers.len() {
+                match callers[i].0.rx.try_recv() {
+                    Ok(Ok(m)) if m.start.contains("RTSP/") => {
+                        let (mut c, ip) = callers.swap_remove(i);
+                        c.first = Some(m);
+                        return Ok((c, ip));
+                    }
+                    Ok(Ok(_)) | Err(TryRecvError::Empty) => i += 1,
+                    Ok(Err(_)) | Err(TryRecvError::Disconnected) => {
+                        let (_, ip) = callers.remove(i);
+                        (self.log)(&format!("wfd: {ip} hung up, or sent something that isn't RTSP"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Start reading from a new connection, and send it M1.
+    fn open(&self, s: TcpStream) -> Result<Conn, Fail> {
+        s.set_nonblocking(false).and_then(|()| s.set_write_timeout(Some(SEND))).map_err(|e| e.to_string())?;
         let r = s.try_clone().map_err(|e| e.to_string())?;
-        let (tx, rx) = channel();
+        let (tx, rx) = sync_channel(QUEUE);
         std::thread::spawn(move || {
             let mut r = BufReader::new(r);
-            while let Ok(m) = Msg::read(&mut r) {
-                if tx.send(m).is_err() {
+            loop {
+                let m = Msg::read(&mut r);
+                let last = m.is_err();
+                if tx.send(m).is_err() || last {
                     break;
                 }
             }
@@ -135,6 +186,7 @@ impl<'a> Source<'a> {
         let mut c = Conn {
             w: s,
             rx,
+            first: None,
             m2_seen: false,
             playing: false,
             paused: false,
@@ -142,12 +194,9 @@ impl<'a> Source<'a> {
             closed: false,
             aborted: false,
         };
-        let res = self.session(&mut c, &sink_ip, poll, on_play);
-        if c.m2_seen && !c.teardown && !c.closed {
-            self.goodbye(&mut c);
-        }
-        let _ = c.w.shutdown(std::net::Shutdown::Both);
-        res
+        let m1 = [("CSeq", self.cseq.to_string()), ("Require", "org.wfa.wfd1.0".into())];
+        let _ = self.send(&mut c, &Self::head("OPTIONS * RTSP/1.0", &m1, "")); // gone already: its reader says so
+        Ok(c)
     }
 
     fn session(&mut self, c: &mut Conn, sink_ip: &str, poll: &mut Poll, on_play: &mut OnPlay) -> Result<(), Fail> {
@@ -213,20 +262,22 @@ impl<'a> Source<'a> {
         let end = Instant::now() + BYE;
         while !c.teardown {
             let left = end.saturating_duration_since(Instant::now());
-            match c.rx.recv_timeout(left) {
-                Ok(m) if m.method() == "TEARDOWN" => {
+            // no time left: also when there is always one more message
+            let got = if left.is_zero() { Err(RecvTimeoutError::Timeout) } else { c.rx.recv_timeout(left) };
+            match got {
+                Ok(Ok(m)) if m.method() == "TEARDOWN" => {
                     let _ = self.respond(c, &m, &[("Session", self.session.clone())]);
                     c.teardown = true;
                 }
-                Ok(m) if m.is_request() => {
+                Ok(Ok(m)) if m.is_request() => {
                     let _ = self.respond(c, &m, &[]); // a keepalive or IDR request in between; no new SETUP/PLAY
                 }
-                Ok(_) => {} // the reply to our trigger
+                Ok(Ok(_)) => {} // the reply to our trigger
                 Err(RecvTimeoutError::Timeout) => {
                     (self.log)(&format!("wfd: the sink did not tear down within {} s", BYE.as_secs()));
                     return;
                 }
-                Err(RecvTimeoutError::Disconnected) => {
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
                     (self.log)("wfd: the sink closed the connection on our TEARDOWN trigger");
                     return;
                 }
@@ -243,10 +294,17 @@ impl<'a> Source<'a> {
                 c.aborted = true;
                 return Err(e);
             }
+            if let Some(m) = c.first.take() {
+                return Ok(Some(m));
+            }
             let left = end.saturating_duration_since(Instant::now());
             match c.rx.recv_timeout(left.min(TICK)) {
-                Ok(m) => return Ok(Some(m)),
-                Err(RecvTimeoutError::Disconnected) => {
+                Ok(Ok(m)) => return Ok(Some(m)),
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::InvalidData => {
+                    c.aborted = true;
+                    return Err("the TV sent a message that is too large".into());
+                }
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
                     c.closed = true;
                     return Err("the sink closed the connection".into());
                 }
@@ -259,6 +317,10 @@ impl<'a> Source<'a> {
     fn send(&self, c: &mut Conn, text: &str) -> Result<(), Fail> {
         c.w.write_all(text.as_bytes()).map_err(|e| {
             c.closed = true;
+            if e.kind() == std::io::ErrorKind::WouldBlock {
+                c.aborted = true;
+                return "the TV stopped reading what we send".into();
+            }
             Fail::Err(format!("wfd: send: {e}"))
         })
     }
@@ -279,7 +341,7 @@ impl<'a> Source<'a> {
         self.send(c, &Self::head("RTSP/1.0 200 OK", &h, ""))
     }
 
-    /// Send a request and wait for its reply, answering the sink's own requests meanwhile.
+    /// Send a request and wait for its reply.
     #[allow(clippy::too_many_arguments)]
     fn request(
         &mut self,
@@ -296,12 +358,26 @@ impl<'a> Source<'a> {
         let mut h = vec![("CSeq", self.cseq.to_string())];
         h.extend_from_slice(headers);
         self.send(c, &Self::head(&format!("{method} {uri} RTSP/1.0"), &h, body))?;
+        self.reply(c, method, sink_ip, poll, on_play)
+    }
+
+    /// Wait for the reply to our last request, answering the sink's own requests meanwhile.
+    fn reply(
+        &mut self,
+        c: &mut Conn,
+        method: &str,
+        sink_ip: &str,
+        poll: &mut Poll,
+        on_play: &mut OnPlay,
+    ) -> Result<Msg, Fail> {
         let end = Instant::now() + REPLY;
         while Instant::now() < end {
             match self.next(c, TICK, poll)? {
                 Some(m) if !m.is_request() && m.cseq() == self.cseq => {
                     if m.start.split_whitespace().nth(1) != Some("200") {
-                        return Err(format!("{method} -> {}", m.start).into());
+                        // the sink's words go to the log and the terminal: no control characters, not too many
+                        let said: String = m.start.chars().filter(|c| !c.is_control()).take(100).collect();
+                        return Err(format!("{method} -> {said}").into());
                     }
                     return Ok(m);
                 }
@@ -375,7 +451,7 @@ impl<'a> Source<'a> {
 
     fn negotiate(&mut self, c: &mut Conn, sink_ip: &str, poll: &mut Poll, on_play: &mut OnPlay) -> Result<(), Fail> {
         let wfd1 = "rtsp://localhost/wfd1.0";
-        self.request(c, "OPTIONS", "*", &[("Require", "org.wfa.wfd1.0".into())], "", sink_ip, poll, on_play)?; // M1
+        self.reply(c, "OPTIONS", sink_ip, poll, on_play)?; // to M1, sent when it connected
         let end = Instant::now() + REPLY; // M2 from the sink
         while !c.m2_seen {
             if Instant::now() >= end {
