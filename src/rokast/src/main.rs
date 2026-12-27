@@ -212,6 +212,10 @@ fn cmd_ui(ctx: &Ctx, args: &[String]) -> ! {
 }
 
 fn main() {
+    // before any thread starts: the programs rokast runs by name are looked up here too
+    if let Ok(path) = std::env::var("PATH") {
+        std::env::set_var("PATH", paths::with_sbin(&path));
+    }
     let env = rokast_core::env();
     let root = find_root(&env);
     let mut args: Vec<String> = std::env::args().skip(1).collect();

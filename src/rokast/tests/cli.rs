@@ -71,3 +71,21 @@ fn test_check_updates_0_makes_no_request_from_the_binary() {
     rokast(t.path(), &url, &["version", "--check", "--json"], &[]);
     assert_eq!(hits.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn programs_are_looked_up_in_sbin_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    // a normal user's PATH on Debian; the xrandr in it writes down the PATH that rokast's programs get
+    let xrandr = t.path().join("xrandr");
+    std::fs::write(&xrandr, "#!/bin/sh\necho \"$PATH\" > \"$HOME/path\"\n").unwrap();
+    std::fs::set_permissions(&xrandr, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:/usr/local/bin:/usr/bin:/bin", t.path().display());
+    rokast(t.path(), "", &["monitors"], &[("PATH", &path), ("CAPTURE", "x11")]);
+    let got = std::fs::read_to_string(t.path().join("path")).unwrap();
+    assert_eq!(got.trim(), format!("{path}:/usr/sbin:/sbin"));
+    // already there: PATH stays as it is
+    let path = format!("{}:/sbin:/usr/sbin:/usr/bin:/bin", t.path().display());
+    rokast(t.path(), "", &["monitors"], &[("PATH", &path), ("CAPTURE", "x11")]);
+    assert_eq!(std::fs::read_to_string(t.path().join("path")).unwrap().trim(), path);
+}
