@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: on Debian, `rokast doctor` said `wpa_cli`, `dhcpcd` and `iw` were not installed when they were.** Debian keeps
+  them in `/usr/sbin`, which is not on a normal user's PATH. rokast now looks there too, also when it runs `iw` itself.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a

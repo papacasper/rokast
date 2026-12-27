@@ -13,6 +13,18 @@ use std::path::{Path, PathBuf};
 pub const PACKAGED_SUPPLICANT: &str = "/usr/lib/rokast/wpa_supplicant";
 pub const PATCH_FILES: [&str; 2] = ["patches/hostap-2.11-roku.patch", "patches/hostap.config"];
 
+/// `path` with /usr/sbin and /sbin at the end if they are missing. Debian keeps iw, dhcpcd and wpa_cli there, and a
+/// normal user's PATH does not have them.
+pub fn with_sbin(path: &str) -> String {
+    let mut dirs: Vec<&str> = path.split(':').collect();
+    for d in ["/usr/sbin", "/sbin"] {
+        if !dirs.contains(&d) {
+            dirs.push(d);
+        }
+    }
+    dirs.join(":")
+}
+
 fn home(env: &Env) -> PathBuf {
     PathBuf::from(env.get("HOME").filter(|h| !h.is_empty()).cloned().unwrap_or_else(|| "/".into()))
 }
