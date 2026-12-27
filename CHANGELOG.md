@@ -15,6 +15,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   `p2p_find` scans every channel once and then only channels 1, 6 and 11, so a TV on another channel (5 GHz, for
   example) had a single chance per attempt. While the TV is not listed, rokast now repeats the full scan 8 seconds
   after the last one, at most 3 times, and prints a line each time.
+- **The connection with the TV has limits.** A message may have 16 KB of lines and 64 KB of body, only a few messages
+  wait at a time, and a TV that stops reading ends the session after 5 seconds. The first connection that speaks RTSP
+  is the TV, so another one that is silent or hangs up no longer keeps it out. What the TV says is logged without
+  control characters.
 
 ## 0.10.1-alpha.3
 
