@@ -94,6 +94,19 @@ fn values(p: &Prefs) -> [(&'static str, Option<String>, &'static str); 11] {
     ]
 }
 
+/// Once, on the first run that shares the file: a copy of the example sets most keys to their defaults, so there a
+/// remembered choice still counts. A line with any other value was edited, and wins.
+pub fn adopt(remembered: &Prefs, conf: &str) -> Vec<(&'static str, String)> {
+    let mut p = remembered.clone();
+    overlay(&mut p, ""); // an older ui.json's values as the current lists count them
+    values(&p)
+        .into_iter()
+        .filter_map(|(key, value, default)| {
+            value.filter(|v| !v.is_empty() && v != default && lookup(conf, key).as_deref() == Some(default)).map(|v| (key, v))
+        })
+        .collect()
+}
+
 /// The lines to change: what was changed in the app (`loaded`: what it showed before), and remembered choices the file
 /// does not set yet. A value edited in the file while the app was open is left alone.
 pub fn changes(loaded: &Prefs, now: &Prefs, conf: &str) -> Vec<(&'static str, String)> {
@@ -180,6 +193,13 @@ mod tests {
         let p = shown(CONF);
         assert_eq!((p.bitrate, p.sound.as_str(), p.name.as_str()), (3, "tv", "my-laptop"));
         assert_eq!(changes(&p, &p, CONF), [], "nothing changed in the app: nothing written");
+    }
+
+    #[test]
+    fn a_remembered_choice_replaces_only_a_default_line_the_first_time() {
+        // AUDIO=tv is the example's line; BITRATE=5M and NAME were edited
+        assert_eq!(adopt(&app(), CONF), [("AUDIO", "both".to_string())]);
+        assert_eq!(adopt(&app(), ""), [], "nothing set: changes() fills it on Start");
     }
 
     #[test]

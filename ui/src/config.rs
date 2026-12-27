@@ -44,6 +44,9 @@ pub struct Prefs {
     pub height: i32,
     #[serde(default)]
     pub details: bool,
+    /// The choices remembered before rokast.conf was shared have been carried into it (shared.rs `adopt`).
+    #[serde(default)]
+    pub shared: bool,
     /// A BITRATE or RES from rokast.conf that the dropdown's own entries don't cover (shared.rs).
     #[serde(skip)]
     pub custom_rate: String,
@@ -89,7 +92,15 @@ pub fn prefs_path() -> PathBuf {
 /// The app's choices with what rokast.conf sets on top (shared.rs): what the window shows.
 pub fn load_prefs() -> Prefs {
     let mut p = load_ui();
-    crate::shared::overlay(&mut p, &crate::shared::read().unwrap_or_default());
+    let mut conf = crate::shared::read();
+    if let (false, Ok(text)) = (p.shared, &conf) {
+        if crate::shared::save(&crate::shared::adopt(&p, text)).is_ok() {
+            p.shared = true;
+            update_prefs(|u| u.shared = true);
+            conf = crate::shared::read();
+        }
+    }
+    crate::shared::overlay(&mut p, &conf.unwrap_or_default());
     p
 }
 

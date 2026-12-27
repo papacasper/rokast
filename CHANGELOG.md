@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **The app and `rokast start` share `rokast.conf`** (GitHub issue #19): the app shows what the file sets, and writes
+  what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
+  over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
+  default (as in a copy of `config/rokast.conf.example`).
 - **Finding the TV is faster**: all 254 addresses of the network are asked at once, not 64 at a time. If the system
   will not give rokast that many threads, it searches with the ones it gets (GitHub issue #39).
 

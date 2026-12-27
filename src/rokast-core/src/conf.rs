@@ -1,5 +1,5 @@
 //! rokast.conf: defaults, the KEY=value file, environment overrides.
-//! The app reads the same file (ui/src/config.rs).
+//! The app reads and writes the same file (ui/src/shared.rs).
 use crate::pyfmt::{is_printable, repr};
 use crate::{wayland, Env};
 use std::collections::BTreeMap;

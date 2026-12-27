@@ -35,7 +35,8 @@ If a start fails, `rokast doctor --report` collects what is needed for a bug rep
 ## Configuration (`~/.config/rokast/rokast.conf`)
 
 `rokast config` prints the file in use; `ROKAST_CONFIG=/path/to/file` uses another one.
-Environment variables with the same names override the file.
+Environment variables with the same names override the file. The [desktop app](desktop-app.md) reads and writes the same
+file.
 
 | Key | Default | Meaning |
 |---|---|---|

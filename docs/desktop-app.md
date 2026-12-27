@@ -29,4 +29,6 @@ rokast ui              # or launch from the menu; `rokast ui --tray` to start in
 ```
 
 It asks for your password once per mirror (a system dialog, or `zenity` / `kdialog` where polkit is not available). Members of the `rokast` group are not asked.
-Your last choices, the window size and whether Details is open are remembered in `~/.config/rokast/ui.json`.
+The app and the `rokast` command share [`~/.config/rokast/rokast.conf`](usage.md#configuration-configrokastrokastconf):
+what the file sets is what the app shows, and what you change in the app is written back to it on **Start**, keeping your
+other lines and comments. The window size and whether Details is open are remembered in `~/.config/rokast/ui.json`.
