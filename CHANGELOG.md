@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **README and CONTRIBUTING: a Rust that can build rokast on Debian 13 and Ubuntu 24.04.** `apt install cargo` gives
+  one that is too old there (rokast needs 1.92 or newer with the desktop app); they now name `rustup`, which is a
+  package in both.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a

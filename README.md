@@ -103,8 +103,9 @@ Then run `rokast doctor`. Update with your package manager (or a newer package).
    #   Debian/Ubuntu: sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire
    #   Fedora:        sudo dnf install gstreamer1 gstreamer1-plugins-base pipewire-gstreamer
    # plus your desktop's portal backend (usually already installed: xdg-desktop-portal-gnome / -kde / -wlr / -hyprland)
-   # A git clone also needs Rust (cargo, from https://rustup.rs or your distro) and the GTK 4 dev files for the app
-   # (libgtk-4-dev / gtk4-devel / gtk4); a release tarball has both programs prebuilt.
+   # A git clone also needs Rust 1.92 or newer (cargo, from https://rustup.rs or your distro; the `cargo` package of
+   # Debian 13 and Ubuntu 24.04 is older, see "Desktop app") and the GTK 4 dev files for the app (libgtk-4-dev /
+   # gtk4-devel / gtk4); a release tarball has both programs prebuilt.
    ```
 
 2. Get rokast, either the latest [release](https://github.com/papacasper/rokast/releases) tarball
@@ -173,8 +174,9 @@ that writes `~/.config/autostart/io.github.papacasper.rokast.desktop`, and turni
 more monitors on X11, a **Monitor** dropdown picks which one to mirror (on Wayland the screen-sharing dialog asks).
 
 ```bash
-# needs Rust (cargo) and GTK 4 development files:
-#   Arch/Manjaro: sudo pacman -S --needed rust gtk4    Debian/Ubuntu: sudo apt install cargo libgtk-4-dev    Fedora: sudo dnf install cargo gtk4-devel
+# needs Rust (cargo) 1.92 or newer and GTK 4 development files:
+#   Arch/Manjaro: sudo pacman -S --needed rust gtk4    Fedora: sudo dnf install cargo gtk4-devel
+#   Debian 13, Ubuntu 24.04 (their `cargo` package is too old): sudo apt install rustup libgtk-4-dev && rustup default stable
 scripts/install        # (step 2) builds it, or uses the release tarball's prebuilt binary, and adds "rokast" to the app menu
 rokast ui              # or launch from the menu; `rokast ui --tray` to start in the tray
 ```
