@@ -123,10 +123,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     // a running session has a state file too; only a leftover one is a problem
     if audio::state_file(env).exists() && !update::mirroring(env) {
-        if fix && audio::recover(env) {
-            c.chk("sound routing a crashed session left behind: put back", true, "");
-        } else {
-            c.chk("sound routing", false, "a crashed session left the sound on rokast: run rokast doctor --fix");
+        match fix.then(|| audio::recover(env)) {
+            Some(Ok(true)) => c.chk("sound routing a crashed session left behind: put back", true, ""),
+            Some(Err(e)) => {
+                c.chk("sound routing", false, &format!("a crashed session's change could not be undone: {e}"))
+            }
+            _ => c.chk("sound routing", false, "a crashed session left the sound on rokast: run rokast doctor --fix"),
         }
     }
     if let Err(e) = capture::parse_fps(&conf["FPS"]) {
@@ -142,10 +144,16 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         c.chk("FIT setting", false, &e);
     }
     if fit::state_file(env).exists() && !update::mirroring(env) {
-        if fix && fit::recover(env) {
-            c.chk("screen mode a crashed session left behind: put back", true, "");
-        } else {
-            c.chk("screen mode", false, "a crashed session left the screen at the TV's size: run rokast doctor --fix");
+        match fix.then(|| fit::recover(env)) {
+            Some(Ok(true)) => c.chk("screen mode a crashed session left behind: put back", true, ""),
+            Some(Err(e)) => {
+                c.chk("screen mode", false, &format!("a crashed session's change could not be undone: {e}"))
+            }
+            _ => c.chk(
+                "screen mode",
+                false,
+                "a crashed session left the screen at the TV's size: run rokast doctor --fix",
+            ),
         }
     }
     match (extend::parse_screen(&conf["SCREEN"]), extend::parse_side(&conf["EXTEND_SIDE"])) {
@@ -162,10 +170,10 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         _ => {}
     }
     if extend::state_file(env).exists() && !update::mirroring(env) {
-        if fix && extend::recover(env) {
-            c.chk("TV screen a crashed session left behind: removed", true, "");
-        } else {
-            c.chk("TV screen", false, "a crashed session left the TV screen in place: run rokast doctor --fix");
+        match fix.then(|| extend::recover(env)) {
+            Some(Ok(true)) => c.chk("TV screen a crashed session left behind: removed", true, ""),
+            Some(Err(e)) => c.chk("TV screen", false, &format!("a crashed session's change could not be undone: {e}")),
+            _ => c.chk("TV screen", false, "a crashed session left the TV screen in place: run rokast doctor --fix"),
         }
     }
     let privs = rokast_core::privops::install_status(env);

@@ -12,6 +12,7 @@ use crate::pyfmt::repr;
 use crate::{link, proc, update, Env};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -196,15 +197,16 @@ pub fn restore_state(st: &State, env: &Env) -> Result<(), String> {
     }
 }
 
-/// A previous session died with the TV screen still there: remove it. True if there was something to undo.
-pub fn recover(env: &Env) -> bool {
+/// A previous session died with the TV screen still there: remove it. Ok(true) if removed, Ok(false) if there was
+/// nothing to undo, Err if the removal failed (the saved state is kept).
+pub fn recover(env: &Env) -> Result<bool, String> {
     let path = state_file(env);
     let Some(st) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()) else {
-        return false;
+        return Ok(false);
     };
-    let _ = restore_state(&st, env);
+    restore_state(&st, env).map_err(|e| format!("{e} (saved state kept: {})", path.display()))?;
     let _ = fs::remove_file(path);
-    true
+    Ok(true)
 }
 
 /// Whether "full" works here: Ok(port) or Err(why not) (then "basic").
@@ -239,6 +241,9 @@ impl Extender {
 
     fn save(&mut self, st: State) -> Result<(), String> {
         let path = state_file(&self.env);
+        if self.saved.is_none() && path.exists() {
+            return Err("an earlier session's TV screen is still to be removed (run rokast doctor --fix)".into());
+        }
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
@@ -384,8 +389,18 @@ impl Extender {
 
     pub fn restore(&mut self) {
         if let Some(st) = self.saved.take() {
-            let _ = restore_state(&st, &self.env);
-            let _ = fs::remove_file(state_file(&self.env));
+            match restore_state(&st, &self.env) {
+                Ok(()) => {
+                    let _ = fs::remove_file(state_file(&self.env));
+                }
+                // kept for the next try. Not eprintln!, which panics on a closed terminal: Drop runs this
+                Err(e) => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "extend: the TV screen was not removed: {e} (run rokast doctor --fix)"
+                    );
+                }
+            }
         }
     }
 }

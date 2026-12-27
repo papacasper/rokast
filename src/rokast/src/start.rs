@@ -281,12 +281,16 @@ fn steps(
     say(&format!("encoder: {}", enc.describe()));
     stop::check()?;
     let router = Router::new(&conf["AUDIO"], &ctx.env)?; // a bad AUDIO= fails here, before joining
-    if audio::recover(&ctx.env) {
-        say("audio: put back the sound routing a previous session left behind");
+    match audio::recover(&ctx.env) {
+        Ok(true) => say("audio: put back the sound routing a previous session left behind"),
+        Ok(false) => {}
+        Err(e) => say(&format!("audio: the sound routing a previous session left behind was not put back: {e}")),
     }
     let fitter = Fitter::new(&conf["FIT"], &conf["DISPLAY"], &ctx.env)?; // so does a bad FIT=
-    if fit::recover(&ctx.env) {
-        say("fit: put back the screen mode a previous session left behind");
+    match fit::recover(&ctx.env) {
+        Ok(true) => say("fit: put back the screen mode a previous session left behind"),
+        Ok(false) => {}
+        Err(e) => say(&format!("fit: the screen mode a previous session left behind was not put back: {e}")),
     }
     if fitter.mode == "match" && mode == "wayland" {
         say("fit: FIT=match works on X11 only; on Wayland the picture keeps black bars");
@@ -295,8 +299,10 @@ fn steps(
     conf::check_bitrate(&conf["BITRATE"])?;
     conf::audio_delay(&conf["AUDIO_DELAY"])?;
     let extender = Extender::new(&conf["SCREEN"], &conf["EXTEND_SIDE"], &conf["DISPLAY"], &ctx.env)?;
-    if extend::recover(&ctx.env) {
-        say("extend: removed the TV screen a previous session left behind");
+    match extend::recover(&ctx.env) {
+        Ok(true) => say("extend: removed the TV screen a previous session left behind"),
+        Ok(false) => {}
+        Err(e) => say(&format!("extend: the TV screen a previous session left behind was not removed: {e}")),
     }
     // measured only after the recovers above: a screen mode or TV screen a crashed session left behind would
     // otherwise give the wrong size (a cropped picture). Unknown MONITOR fails here, before joining; on Wayland the

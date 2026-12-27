@@ -24,6 +24,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: a second `rokast start` while one is running** undid what the first one had set up: the sound also played on the
   computer again, and the screen mode (`FIT=match`) or the extra screen (`SCREEN=extend`) was gone. It now says that
   another session is running and changes nothing.
+- **Fix: rokast forgot what it had to put back** when that failed, for example with the sound server or the display out
+  of reach: `rokast doctor --fix` and the next start said it was put back and deleted the note of what was there before.
+  They now say that it failed and keep it for the next try.
 
 ## 0.10.1-alpha.3
 
