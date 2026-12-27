@@ -411,3 +411,95 @@ fn xauthority_follows_the_session() {
     assert_eq!(xauthority(&env(&[("XAUTHORITY", ""), ("HOME", "/h")])), "/h/.Xauthority");
     assert_eq!(xauthority(&env(&[("HOME", "/h")])), "/h/.Xauthority");
 }
+
+fn sh(script: String) -> Vec<String> {
+    vec!["sh".into(), "-c".into(), script]
+}
+
+/// `check` until it says something (or 30 s).
+fn next_check(c: &mut Capture) -> Result<String, String> {
+    let end = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < end {
+        if let Some(why) = c.check()? {
+            return Ok(why);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the capture neither ended nor failed");
+}
+
+#[test]
+fn gst_ends_at_the_first_critical_and_leaves_no_core() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let gst = sh("echo $G_DEBUG $(ulimit -Hc)".into());
+    let ff = sh(format!("cat > {}", out.display()));
+    let mut p = start(&ff, ":0", &Env::new(), Some((&gst, -1))).unwrap();
+    assert!(p.ffmpeg().wait().unwrap().success());
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "fatal-criticals 0\n");
+}
+
+/// GitHub issue #22: gst aborts when the shared window shrinks; only gst and ffmpeg start again.
+#[test]
+fn a_capture_that_ended_is_started_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    let o = out.display();
+    // the first gst aborts like a fatal critical once ffmpeg has its frame, the second one runs on
+    let gst = sh(format!(
+        "[ -s {o} ] && echo again && exec sleep 60; echo first; until [ -s {o} ]; do sleep 0.01; done; kill -TRAP $$"
+    ));
+    let ff = sh(format!("while read -r l; do echo $l >> {o}; done"));
+    let mut c = Capture::start(ff, ":0", &Env::new(), Some((gst, -1))).unwrap();
+    let why = next_check(&mut c).unwrap();
+    assert!(why.starts_with("GStreamer stopped (signal: 5") && why.ends_with("change size?"), "{why}");
+    let end = Instant::now() + Duration::from_secs(30);
+    while !std::fs::read_to_string(&out).unwrap().contains("again\n") && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(c.check(), Ok(None), "the new capture runs");
+    assert_eq!(std::fs::read_to_string(&out).unwrap(), "first\nagain\n");
+}
+
+/// The process that is seen ended first need not be the one that ended the other.
+#[test]
+fn the_process_that_ended_the_capture_is_named() {
+    let named = |gst: &str, ff: &str| {
+        let mut p = start(&sh(ff.into()), ":0", &Env::new(), Some((&sh(gst.into()), -1))).unwrap();
+        while p.procs.iter_mut().all(|c| matches!(c.try_wait(), Ok(None))) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        p.ended().unwrap()
+    };
+    // gst closes the pipe, ffmpeg is gone at once, gst a little later
+    assert_eq!(named("exec >&-; sleep 0.1; exit 1", "cat"), "GStreamer stopped (exit status: 1)");
+    let frames = "while :; do echo frame; done";
+    assert_eq!(named(frames, "exit 234"), "ffmpeg stopped (exit status: 234)");
+    // ffmpeg closes the pipe, gst is gone at once (SIGPIPE), ffmpeg a little later
+    assert_eq!(named(frames, "exec <&-; sleep 0.1; exit 234"), "ffmpeg stopped (exit status: 234)");
+}
+
+#[test]
+fn a_capture_that_dies_at_once_is_given_up() {
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((sh("exit 1".into()), -1))).unwrap();
+    for _ in 0..MAX_RESTARTS {
+        assert_eq!(next_check(&mut c).unwrap(), "GStreamer stopped (exit status: 1)");
+    }
+    let e = next_check(&mut c).unwrap_err(); // start.rs: the stream is lost, session.rs joins the TV again
+    assert_eq!(e, "the screen capture keeps ending (8 restarts in 60 s): GStreamer stopped (exit status: 1)");
+}
+
+#[test]
+fn restarts_are_counted_per_window() {
+    let (t0, mut r) = (Instant::now(), Restarts::default());
+    assert!((0..MAX_RESTARTS).all(|i| r.allow(t0 + Duration::from_secs(i as u64))));
+    assert!(!r.allow(t0 + Duration::from_secs(30)));
+    assert!(r.allow(t0 + RESTART_WINDOW), "the first one has aged out");
+    assert!(!r.allow(t0 + RESTART_WINDOW));
+}
+
+#[test]
+fn x11_capture_is_not_started_again() {
+    let mut c = Capture::start(sh("exit 3".into()), ":0", &Env::new(), None).unwrap();
+    assert_eq!(next_check(&mut c), Err(ffmpeg_lost("exit status: 3")));
+}

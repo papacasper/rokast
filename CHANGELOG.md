@@ -27,6 +27,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: rokast forgot what it had to put back** when that failed, for example with the sound server or the display out
   of reach: `rokast doctor --fix` and the next start said it was put back and deleted the note of what was there before.
   They now say that it failed and keep it for the next try.
+- **On Wayland, a screen capture that ends by itself no longer drops the cast** (part of GitHub issue #22). rokast starts
+  only the capture again and keeps the connection to the TV, instead of joining the TV again. `status: restarting` says so
+  and why. If the capture keeps ending (more than 8 times in a minute), it joins the TV again as before. X11 is unchanged.
 
 ## 0.10.1-alpha.3
 
