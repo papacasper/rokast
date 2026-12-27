@@ -2,9 +2,9 @@
 # a copy of the screen and as a new screen (SCREEN=extend: the portal's virtual monitor), in
 # fedora:43 containers. On demand and when the Rust code changes; slow
 # (installs two desktops).
-# KDE is allowed to fail: the share dialog opens and is answered, but KWin screencasts only with OpenGL compositing,
-# and its virtual backend has no OpenGL without a GPU render node (/dev/dri), which hosted runners lack. The portal
-# then answers Start with code 2 ("Unsupported compositing type" in the backend log).
+# KDE cannot finish here: the share dialog opens and is answered, but KWin screencasts only with OpenGL compositing,
+# and its virtual backend has no OpenGL without a GPU render node (/dev/dri), which hosted runners lack. The script
+# reports that one error ("Unsupported compositing type" in the backend log) as a skip; other KDE failures fail.
 # python3-dbusmock is the test desktop's mock logind (no systemd in the container); rokast itself has no Python.
 name: wayland
 
@@ -23,7 +23,6 @@ jobs:
   desktop:
     runs-on: ubuntu-24.04
     container: fedora:43
-    continue-on-error: ${{ matrix.desktop == 'kde' }}
     strategy:
       fail-fast: false
       matrix:
