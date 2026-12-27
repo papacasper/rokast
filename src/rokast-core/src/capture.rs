@@ -365,6 +365,14 @@ impl Pipeline {
     }
 }
 
+/// A pipeline that is dropped, or replaced, takes its processes with it: ffmpeg left running goes on capturing the
+/// screen and sending it, also after rokast has exited.
+impl Drop for Pipeline {
+    fn drop(&mut self) {
+        self.terminate(Duration::from_secs(5));
+    }
+}
+
 fn watch_ffmpeg(child: &mut Child, env: &Env) {
     if crate::timing::enabled(env) {
         crate::timing::spawn_watch(None::<std::process::ChildStderr>, child.stderr.take(), -1);

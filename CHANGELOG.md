@@ -11,22 +11,20 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   failure it includes.
 - **Fix: a TV that hides its group name could make a join attempt fail** (GitHub issue #27): the hidden name, all zero
   bytes, is now treated as no name.
-
 - **Fix: a second PLAY from the TV started a second stream and ended the session.** The first ffmpeg was
   not stopped and could keep running after rokast had exited. A PLAY while the stream runs is now answered and nothing
   more. A PLAY before the picture format is agreed no longer counts as a running stream.
-
 - **Fix: a shared window or screen that isn't 16:9 was stretched over the whole picture, or came out plain green**
   (Wayland, seen on GNOME and Hyprland). PipeWire doesn't say what shape the pixels have, and rokast didn't ask for
   square ones, so GStreamer scaled the picture wrongly. It now keeps its shape, with black bars
   at the sides or above and below.
-
 - **Fix: on Debian, `rokast doctor` said `wpa_cli`, `dhcpcd` and `iw` were not installed when they were.** Debian keeps
   them in `/usr/sbin`, which is not on a normal user's PATH. rokast now looks there too, also when it runs `iw` itself.
-
 - **README and CONTRIBUTING: a Rust that can build rokast on Debian 13 and Ubuntu 24.04.** `apt install cargo` gives
   one that is too old there (rokast needs 1.92 or newer with the desktop app); they now name `rustup`, which is a
   package in both.
+- **ffmpeg is stopped whenever its stream is dropped or replaced**, so it cannot be left capturing and sending the
+  screen.
 
 ## 0.10.1-alpha.1
 
