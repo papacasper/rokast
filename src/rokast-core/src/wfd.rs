@@ -173,7 +173,7 @@ impl Msg {
     /// Parse the head (everything up to and including the blank line); returns the message and its Content-Length.
     pub fn parse_head(head: &[u8]) -> (Msg, usize) {
         let text = String::from_utf8_lossy(head);
-        let mut lines = text.split(CRLF);
+        let mut lines = text.lines(); // CRLF, or a bare LF
         let start = lines.next().unwrap_or("").to_string();
         let mut headers = BTreeMap::new();
         for ln in lines {
@@ -188,12 +188,20 @@ impl Msg {
     /// Read one message from a stream (blocking).
     pub fn read(r: &mut impl std::io::BufRead) -> std::io::Result<Msg> {
         let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
+        loop {
             let mut line = Vec::new();
             if r.read_until(b'\n', &mut line)? == 0 {
                 return Err(std::io::ErrorKind::UnexpectedEof.into());
             }
+            // a blank line ends the head; a bare LF counts as a line end too (RFC 2326 section 4)
+            let blank = line == b"\r\n" || line == b"\n";
+            if blank && head.is_empty() {
+                continue; // nothing before it: not a message yet
+            }
             head.extend(line);
+            if blank {
+                break;
+            }
         }
         let (mut m, n) = Msg::parse_head(&head);
         if n > 0 {
