@@ -10,11 +10,13 @@ mod monitors;
 mod fit;
 use fit::row;
 mod mac;
+mod shared;
 mod sound;
 mod tray;
 mod update;
 
-use config::{conf_target, load_prefs, rokast_cmd, rokast_script, save_prefs, update_prefs, Prefs};
+use config::{load_prefs, rokast_cmd, rokast_script, save_prefs, update_prefs, Prefs};
+use shared::{BITRATES, RES};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
@@ -25,13 +27,6 @@ use std::process::Stdio;
 use std::rc::Rc;
 
 const APP_ID: &str = "io.github.papacasper.rokast";
-const RES: [(&str, Option<&str>); 4] = [
-    ("Best available", None),
-    ("1080p 30 fps", Some("1080p30,720p60,720p30")),
-    ("720p 60 fps", Some("720p60,720p30")),
-    ("720p 30 fps", Some("720p30")),
-];
-const BITRATES: [&str; 8] = ["2M", "3M", "4M", "5M", "6M", "8M", "12M", "20M"]; // order: config.rs Prefs.rates
 const CSS: &str = "
 .status-title { font-size: 20pt; font-weight: 800; }
 .status-detail { opacity: 0.75; }
@@ -90,6 +85,8 @@ struct State {
     stopping: bool,
     quit_after: bool,
     last_error: Option<String>,
+    /// The settings the window was filled with (or last started with), to tell what was changed in the app.
+    loaded: Prefs,
     /// The MAC the TV list was last searched with, to search again only when it changes.
     scanned_mac: Option<String>,
 }
@@ -138,7 +135,12 @@ fn build(app: &gtk::Application) {
     let tv_model = gtk::StringList::new(&[]);
     let tv_drop = gtk::DropDown::new(Some(tv_model.clone()), None::<gtk::Expression>);
     tv_drop.set_hexpand(true);
-    let res_drop = gtk::DropDown::from_strings(&RES.map(|r| r.0));
+    let prefs = load_prefs();
+    let mut res_names: Vec<String> = RES.iter().map(|r| r.0.to_string()).collect();
+    if !prefs.custom_res.is_empty() {
+        res_names.push("From rokast.conf".into());
+    }
+    let res_drop = gtk::DropDown::from_strings(&res_names.iter().map(String::as_str).collect::<Vec<_>>());
     let rate_drop = gtk::DropDown::from_strings(&BITRATES.map(|b| b.trim_end_matches('M')).map(|b| match b {
         "2" => "2 Mbit/s (least delay)",
         "3" => "3 Mbit/s (weak Wi-Fi)",
@@ -149,6 +151,9 @@ fn build(app: &gtk::Application) {
         "12" => "12 Mbit/s",
         _ => "20 Mbit/s (sharpest)",
     }));
+    if let (false, Some(list)) = (prefs.custom_rate.is_empty(), rate_drop.model().and_downcast::<gtk::StringList>()) {
+        list.append(&format!("{} (rokast.conf)", prefs.custom_rate));
+    }
     let name = gtk::Entry::new();
     name.set_max_length(32); // Wi-Fi Direct device-name limit (bytes; the CLI trims multi-byte names further)
     name.set_width_chars(18);
@@ -163,8 +168,7 @@ fn build(app: &gtk::Application) {
          \"Wireless MAC address\" (like 4c:50:dd:21:8b:c4). rokast then finds it over Wi-Fi Direct.",
     ));
 
-    let prefs = load_prefs();
-    let monitor = monitors::Picker::new(|l, w| row(l, w), prefs.monitor.clone());
+    let monitor = monitors::Picker::new(row, prefs.monitor.clone());
     let sound = sound::Picker::new(sound::from_prefs(&prefs.sound, prefs.audio));
     let screen = fit::Screen::new(&prefs);
     let boot = fit::switch(autostart::enabled(), "Open rokast as a tray icon (no window) when you log in");
@@ -182,7 +186,7 @@ fn build(app: &gtk::Application) {
     form.append(&row("Quality", &res_drop));
     form.append(&row("Bitrate", &rate_drop));
     form.append(&row("Sound", &sound.drop));
-    screen.rows(&form, |l, w| row(l, w));
+    screen.rows(&form, row);
     form.append(&row("Start with my computer, in the tray", &boot));
     frame.set_child(Some(&form));
     root.append(&frame);
@@ -222,8 +226,8 @@ fn build(app: &gtk::Application) {
             win.set_default_size(win.width(), -1); // closing Details gives the log's height back
         }
     });
-    res_drop.set_selected(prefs.res.min(RES.len() as u32 - 1));
-    rate_drop.set_selected(prefs.bitrate.min(BITRATES.len() as u32 - 1));
+    res_drop.set_selected(prefs.res);
+    rate_drop.set_selected(prefs.bitrate);
     name.set_text(&prefs.name);
     mac.set_text(&prefs.tv_mac);
 
@@ -234,7 +238,7 @@ fn build(app: &gtk::Application) {
     let ui = Rc::new(Ui {
         window, tv_model, tv_drop, monitor, refresh, res_drop, rate_drop, sound, screen, name, mac, title, detail, spinner, button, log, tray,
     });
-    let st = Rc::new(RefCell::new(State::default()));
+    let st = Rc::new(RefCell::new(State { loaded: prefs.clone(), ..State::default() }));
     let (tx, rx) = async_channel::unbounded::<Ev>();
 
     {
@@ -256,7 +260,7 @@ fn build(app: &gtk::Application) {
     // Event loop: all child/scan output arrives here on the GTK main thread.
     {
         let (ui, st) = (ui.clone(), st.clone());
-        let preferred = if prefs.target.is_empty() { conf_target() } else { prefs.target.clone() };
+        let preferred = prefs.target.clone();
         glib::spawn_future_local(async move {
             while let Ok(ev) = rx.recv().await {
                 handle(&ui, &st, ev, &preferred);
@@ -323,7 +327,7 @@ fn build(app: &gtk::Application) {
     }
 
     if prefs.name.is_empty() {
-        // Show the name the CLI would use (config NAME, else this computer's name) instead of a blank box.
+        // Show, greyed, the name the CLI would use (this computer's) instead of a blank box.
         let tx = tx.clone();
         std::thread::spawn(move || {
             if let Ok(o) = rokast_cmd(&["name"]).output() {
@@ -439,6 +443,7 @@ fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
         return set_status(ui, "Check the MAC address", "The TV's Wi-Fi MAC should look like 4c:50:dd:21:8b:c4.", false);
     }
     let Some(tv) = st.borrow().tvs.get(ui.tv_drop.selected() as usize).cloned() else { return };
+    let loaded = st.borrow().loaded.clone();
     let mut prefs = Prefs {
         target: tv.name.clone(),
         res: ui.res_drop.selected(),
@@ -447,32 +452,31 @@ fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
         sound: ui.sound.selected(),
         name: ui.name.text().trim().to_string(),
         tv_mac: ui.mac.text().trim().to_string(),
-        monitor: ui.monitor.selected(),
+        monitor: if ui.monitor.row.is_visible() { ui.monitor.selected() } else { loaded.monitor.clone() },
         ..load_prefs()
     };
     ui.screen.save(&mut prefs);
     save_prefs(&prefs);
+    // What changed goes into rokast.conf, which the CLI reads; also passed as environment, in case the write fails.
+    let changes = shared::changes(&loaded, &prefs, &shared::read().unwrap_or_default());
+    let saved = shared::save(&changes);
+    st.borrow_mut().loaded = prefs;
 
     let mut cmd = rokast_cmd(&["start", &tv.name]);
+    for (key, value) in &changes {
+        cmd.env(key, value);
+    }
     if let Some(mac) = typed_mac(ui) {
         cmd.env("TV_MAC", mac);
-    }
-    cmd.env("BITRATE", BITRATES[prefs.bitrate as usize]).env("AUDIO", &prefs.sound);
-    fit::Screen::env(&prefs, &mut cmd);
-    if let Some(res) = RES[prefs.res as usize].1 {
-        cmd.env("RES", res);
-    }
-    if !prefs.name.is_empty() {
-        cmd.env("NAME", &prefs.name);
-    }
-    if ui.monitor.row.is_visible() {
-        cmd.env("MONITOR", &prefs.monitor); // "" = main monitor; hidden picker: rokast.conf decides
     }
     let mut child = match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(c) => c,
         Err(e) => return set_status(ui, "Can't start", &format!("{}: {e}", rokast_script().display()), false),
     };
     ui.log.buffer().set_text("");
+    if let Err(e) = saved {
+        append_log(ui, &format!("note: couldn't save rokast.conf: {e}"));
+    }
     {
         let mut s = st.borrow_mut();
         s.child = Some(child.id() as i32);
@@ -545,9 +549,7 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
             st.borrow_mut().tvs = tvs;
         }
         Ev::DefaultName(n) => {
-            if ui.name.text().is_empty() {
-                ui.name.set_text(&n);
-            }
+            ui.name.set_placeholder_text(Some(&n));
         }
         Ev::Tvs(Err(e)) => {
             ui.refresh.set_sensitive(true);
