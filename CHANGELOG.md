@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Fix: `rokast update` could fail on a .deb install and leave it half installed** when `/etc/sudoers.d/rokast` had
+  been changed (GitHub issue #27): apt asked what to do with it and got no answer. Your file is now kept. This
+  applies to updates made from a version that has this fix.
+
 - **Fix: a shared window or screen that isn't 16:9 was stretched over the whole picture, or came out plain green**
   (Wayland, seen on GNOME and Hyprland). PipeWire doesn't say what shape the pixels have, and rokast didn't ask for
   square ones, so GStreamer scaled the picture wrongly. It now keeps its shape, with black bars

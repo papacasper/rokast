@@ -52,10 +52,11 @@ pub fn asset(kind: &str, v: &str) -> Option<String> {
     }
 }
 
-fn pkg_tool(kind: &str) -> Option<[&'static str; 3]> {
+fn pkg_tool(kind: &str) -> Option<&'static [&'static str]> {
     match kind {
-        "deb" => Some(["apt-get", "install", "-y"]),
-        "rpm" => Some(["dnf", "install", "-y"]),
+        // no terminal to answer on: without --force-confold dpkg fails when /etc/sudoers.d/rokast was changed
+        "deb" => Some(&["apt-get", "install", "-y", "-o", "Dpkg::Options::=--force-confold"]),
+        "rpm" => Some(&["dnf", "install", "-y"]),
         _ => None,
     }
 }
@@ -331,7 +332,7 @@ pub fn run_update(
         verify(&folder, &tarball, &root.join("config").join("release-signers"))?;
         say("installing", v);
         if let Some(tool) = pkg_tool(kind) {
-            return install_package(&folder.join(&tarball), v, &tool, env);
+            return install_package(&folder.join(&tarball), v, tool, env);
         }
         let new = extract(&folder.join(&tarball), &folder.join("x"), v)?;
         install(&new, v, env)
@@ -368,7 +369,7 @@ fn install(new: &Path, v: &str, env: &Env) -> Result<i32, String> {
 
 /// apt-get/dnf install the verified package: directly as root, else through pkexec. If that can't ask for the
 /// password (no pkexec, no polkit agent, dialog dismissed), keep the package and print the command instead.
-fn install_package(pkg: &Path, v: &str, tool: &[&str; 3], env: &Env) -> Result<i32, String> {
+fn install_package(pkg: &Path, v: &str, tool: &[&str], env: &Env) -> Result<i32, String> {
     let mut cmd: Vec<String> = tool.iter().map(|s| s.to_string()).collect();
     cmd.push(pkg.to_string_lossy().into_owned());
     // SAFETY: geteuid has no preconditions
