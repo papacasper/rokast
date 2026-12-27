@@ -11,6 +11,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: on Hyprland, the share dialog stayed open when rokast was stopped before you had picked a screen** (GitHub
   issue #37). rokast took up to 25 seconds to end, and the next start got no dialog. It now closes the dialog when
   the order of events indicates it is rokast's own (the dialog itself does not say), and leaves it alone otherwise.
+- **Fix: a TV missed by the first Wi-Fi Direct scan was only found by the next attempt, 30 seconds later.** One
+  `p2p_find` scans every channel once and then only channels 1, 6 and 11, so a TV on another channel (5 GHz, for
+  example) had a single chance per attempt. While the TV is not listed, rokast now repeats the full scan 8 seconds
+  after the last one, at most 3 times, and prints a line each time.
 
 ## 0.10.1-alpha.3
 

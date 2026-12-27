@@ -273,6 +273,8 @@ struct ScriptRadio {
     walk: Vec<String>,
     wpa_error: Option<String>,
     calls: Vec<String>,
+    timeout: Duration,
+    listed_from: usize, // `p2p_peers` lists `peers` only once this many `p2p_find` were sent
 }
 
 impl ScriptRadio {
@@ -284,7 +286,13 @@ impl ScriptRadio {
             walk: walk.iter().map(|s| s.to_string()).collect(),
             wpa_error: None,
             calls: vec![],
+            timeout: Duration::ZERO, // one pass, no sleeping
+            listed_from: 1,
         }
+    }
+
+    fn finds(&self) -> usize {
+        self.calls.iter().filter(|c| *c == "p2p_find").count()
     }
 }
 
@@ -299,7 +307,10 @@ impl Radio for ScriptRadio {
         Ok(String::new())
     }
     fn peer_timeout(&self) -> Duration {
-        Duration::ZERO // one pass, no sleeping
+        self.timeout
+    }
+    fn rescan_after(&self) -> Duration {
+        Duration::ZERO // at every pass
     }
     fn group_iface(&mut self, _: &str) -> Result<String, String> {
         Ok("p2p-wlo1-mir".into())
@@ -319,6 +330,7 @@ impl Radio for ScriptRadio {
         }
         let fail = || "FAIL\n".to_string(); // what wpa_cli prints, with exit 0, for a refused command
         Ok(match (args[0], args.get(1).copied()) {
+            ("p2p_peers", _) if self.finds() < self.listed_from => String::new(),
             ("p2p_peers", _) => self.peers.clone(),
             ("p2p_peer", Some("FIRST")) => self.walk.first().cloned().unwrap_or_else(fail),
             ("p2p_peer", Some(c)) if c.starts_with("NEXT-") => {
@@ -378,6 +390,34 @@ fn target_mac_in_any_case_matches_the_lowercase_peer_list() {
     let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[("aa:bb:cc:dd:ee:ff", Some(TV))], &[]);
     assert_eq!(find(&mut r, " AA:BB:CC:DD:EE:FF ").unwrap()["device_name"], "Living Room");
     assert!(r.calls.contains(&"p2p_peer aa:bb:cc:dd:ee:ff".to_string()));
+}
+
+/// After its one full scan `p2p_find` only searches the social channels; a TV on 5180 MHz that this
+/// scan missed is found by a new `p2p_find`, in the same attempt.
+#[test]
+fn a_tv_missed_by_the_first_scan_is_found_by_a_repeated_find() {
+    let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[("aa:bb:cc:dd:ee:ff", Some(TV))], &[]);
+    (r.timeout, r.listed_from) = (Duration::from_secs(4), 2);
+    assert_eq!(find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap()["device_name"], "Living Room");
+    assert_eq!(r.finds(), 2);
+    assert_eq!(r.calls.last().unwrap(), "p2p_stop_find");
+}
+
+#[test]
+fn a_tv_seen_by_the_first_scan_gets_one_find_only() {
+    let mut r = ScriptRadio::new("aa:bb:cc:dd:ee:ff", &[("aa:bb:cc:dd:ee:ff", Some(TV))], &[]);
+    r.timeout = Duration::from_secs(4);
+    find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap();
+    assert_eq!(r.calls, ["p2p_find", "p2p_peers", "p2p_peer aa:bb:cc:dd:ee:ff", "p2p_stop_find"]);
+}
+
+#[test]
+fn a_tv_never_listed_gets_a_bounded_number_of_finds() {
+    let mut r = ScriptRadio::new("4e:11:22:33:44:55", &[("4e:11:22:33:44:55", Some(OTHER))], &[]);
+    r.timeout = Duration::from_secs(4); // five passes
+    let e = find(&mut r, "aa:bb:cc:dd:ee:ff").unwrap_err();
+    assert!(e.contains("not visible over Wi-Fi Direct in 4s"), "{e}");
+    assert_eq!(r.finds(), 1 + RESCAN_MAX as usize);
 }
 
 #[test]
