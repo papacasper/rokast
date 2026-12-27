@@ -21,7 +21,7 @@ Releases (alphas from the `alpha` branch, betas and rcs from `beta`, stable from
 changes up): add a `## X.Y.Z` section to `CHANGELOG.md`, then `scripts/release X.Y.Z`;
 the pushed tag starts the `release` workflow, which builds, tests, signs and publishes (see `playbooks/release.md`).
 
-Layout: `src/rokast-core/` (the library: p2p, link, wfd, rtsp, capture, wayland, audio, fit, extend, edid, paths, selftest, update),
+Layout: `src/rokast-core/` (the library: p2p, link, over_lan, wfd, rtsp, capture, wayland, audio, fit, extend, edid, paths, selftest, update),
 `src/rokast/` (the `rokast` command), `ui/` (Rust GTK 4 desktop app),
 `patches/` (wpa_supplicant patch + build config), `scripts/` (entry points), `playbooks/` (operational runbook).
 
@@ -38,6 +38,9 @@ ends can use them too.
 3. DHCP from the TV; the TV then opens RTSP to us on port 7236 (the Miracast M1–M7 handshake).
 4. `ffmpeg` captures the screen (X11: `x11grab`; Wayland: portal + PipeWire via GStreamer) and
    audio, encodes H.264/AAC and sends RTP/MPEG-TS to the TV.
+
+With `LINK=lan` there are no steps 1 and 2 and no DHCP: rokast tells the TV over the home network (its TCP port 7250) to
+connect to port 7236 here (`over_lan.rs`).
 
 The full write-up, including what did *not* work and why, is in
 [how-it-works.md](how-it-works.md).

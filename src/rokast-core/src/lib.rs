@@ -12,6 +12,7 @@ pub mod joinlog;
 pub mod known;
 pub mod lan;
 pub mod link;
+pub mod over_lan;
 pub mod p2p;
 pub mod paths;
 pub mod privops;

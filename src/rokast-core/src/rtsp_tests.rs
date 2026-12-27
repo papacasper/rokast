@@ -287,6 +287,37 @@ fn the_poll_ends_a_wait_for_the_sink() {
 }
 
 #[test]
+fn only_the_tv_gets_in_where_others_reach_the_port() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let at = l.local_addr().unwrap();
+    let said = RefCell::new(vec![]);
+    let log = |m: &str| said.borrow_mut().push(m.to_string());
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    let came = Cell::new(false);
+    let mut others = [TcpStream::connect(at).unwrap(), TcpStream::connect(at).unwrap()];
+    let mut polls = 0;
+    let mut poll = |playing: bool| {
+        polls += 1;
+        assert!(!playing);
+        if polls > 4 {
+            return Err(Fail::Stop);
+        }
+        Ok(())
+    };
+    assert_eq!(src.accept(&l, Some("127.0.0.2"), &came, &mut poll).err(), Some(Fail::Stop));
+    assert_eq!(*said.borrow(), ["wfd: 127.0.0.1 is not the TV, refused"], "said once");
+    for other in &mut others {
+        assert_eq!(std::io::Read::read(other, &mut [0; 9]).unwrap(), 0, "closed without a word");
+    }
+    assert!(!came.get());
+    let mut tv = TcpStream::connect(at).unwrap();
+    std::io::Write::write_all(&mut tv, b"OPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n").unwrap();
+    let (c, ip) = src.accept(&l, Some("127.0.0.1"), &came, &mut |_| Ok(())).unwrap();
+    assert_eq!((c.w.peer_addr().unwrap(), ip.as_str()), (tv.local_addr().unwrap(), "127.0.0.1"));
+    assert!(came.get());
+}
+
+#[test]
 fn session_ids_and_ports_are_in_range() {
     let log = |_: &str| {};
     let src = Source::new(vec![], &log);

@@ -25,7 +25,8 @@
 </p>
 
 rokast uses **native Miracast** (Wi-Fi Display), the same way Android "Smart View"/"Cast" and Windows "Connect" (Win+K)
-do it. The video goes from the laptop to the TV directly over Wi-Fi Direct.
+do it. The video goes from the laptop to the TV directly over Wi-Fi Direct. With `LINK=lan` or `LINK=auto` it can go over
+your home network instead: [off by default, and **unencrypted**](docs/usage.md#over-the-home-network).
 
 - **1080p30 with sound**, hardware encoding (NVENC / VAAPI) with software fallback
 - **X11 and Wayland** (GNOME, KDE, sway, Hyprland...)
@@ -86,6 +87,9 @@ output of `rokast doctor --report`. To send a change, see [CONTRIBUTING.md](CONT
 
 - **Only your own TV can be selected**, never a neighbour's.
 - rokast listens only on the direct link to the TV, not on your network.
+- **`LINK=lan` and `LINK=auto` (both off by default) are different: picture and sound cross your home network
+  unencrypted**, with `auto` whenever the TV offers it, and rokast listens there, for the TV's address only. See
+  [Over the home network](docs/usage.md#over-the-home-network).
 - Everything it sets up is removed when you stop.
 
 [The details](docs/how-it-works.md#safety).

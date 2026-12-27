@@ -24,7 +24,8 @@ The choice is remembered (portal restore token in `~/.config/rokast/portal-token
 don't ask again on desktops that support it.
 
 The laptop must be on the same LAN as the TV **once per run** so the tool can verify which TV is
-yours (see [Safety](how-it-works.md#safety)). The mirror itself runs over Wi-Fi Direct. If the TV is not on your network (another network, or
+yours (see [Safety](how-it-works.md#safety)). The mirror itself runs over Wi-Fi Direct, unless you choose
+[the home network](#over-the-home-network). If the TV is not on your network (another network, or
 none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > Network > About. In the app, type
 it in the **TV's Wi-Fi MAC** box (it turns red until it looks like `4c:50:dd:21:8b:c4`, and the TV then shows in the
 list). After a TV has mirrored once, rokast remembers it (`~/.config/rokast/known-tvs.json`), so later runs find it by
@@ -42,6 +43,7 @@ file.
 |---|---|---|
 | `TARGET` | | TV name exactly as `rokast list` prints it |
 | `TV_MAC` | | The TV's Wi-Fi MAC address (Settings > Network > About, "Wireless MAC address"), for a TV that is not on your network; `rokast start --mac MAC` sets it for one run. With it set, rokast finds the TV over Wi-Fi Direct by that address and does not need the TV on your network. Added in 0.9.0-beta.1 |
+| `LINK` | `direct` | How the picture gets to the TV (see [Over the home network](#over-the-home-network)): `direct` (Wi-Fi Direct), `lan` (over your home network, **unencrypted**) or `auto` (over your home network, **unencrypted**, where the TV offers it, else Wi-Fi Direct) |
 | `NAME` | this computer's name | Name the TV shows for this computer (max 32 bytes) |
 | `RES` | `1080p30,720p60,720p30` | Preference order; the best mode the TV supports is used |
 | `BITRATE` | `8M` | Video bitrate, from `100k` to `100M` |
@@ -61,6 +63,46 @@ file.
 | `AUTO_UPDATE` | `0` | `1`: the desktop app installs a new release by itself when it starts (`rokast update --auto`), only for installs made by `scripts/install` and never while mirroring |
 
 Every key can also be set as an environment variable, e.g. `BITRATE=12M scripts/rokast start`.
+
+## Over the home network
+
+By default (`LINK=direct`) picture and sound go to the TV over Wi-Fi Direct. Some Roku TVs can also be asked over the
+network they are on (Miracast over Infrastructure). rokast then needs no Wi-Fi Direct, no patched `wpa_supplicant` and
+no admin password (`SCREEN=extend` on X11 may still ask for one), and the computer and the TV may each be on Wi-Fi or on
+a cable.
+
+> **Picture and sound cross your home network unencrypted**, with `LINK=lan` and with `LINK=auto` whenever it goes this
+> way. Anybody who can listen in on that network can watch and hear them. Wi-Fi Direct encrypts its link. rokast prints
+> which way it goes each time it connects.
+
+| `LINK=` | |
+|---|---|
+| `direct` | Wi-Fi Direct only (the default) |
+| `lan` | the home network only; an error if the TV does not offer it |
+| `auto` | the home network, **unencrypted**, where the TV offers it; else Wi-Fi Direct. In an open Wi-Fi (no password) always Wi-Fi Direct |
+
+`LINK=lan rokast start "Living Room"` tries it once without editing the file. The desktop app has no switch for it, but
+follows the line in `rokast.conf`.
+
+**Firewall.** The TV connects to this computer on **TCP port 7236**, so a firewall here has to let the TV in. With the
+TV's address from `rokast list` (`192.0.2.10` in these examples; give the TV a fixed address in your router):
+
+```bash
+sudo ufw allow proto tcp from 192.0.2.10 to any port 7236                             # ufw
+sudo firewall-cmd --permanent --add-rich-rule='rule family=ipv4 source address=192.0.2.10 port port=7236 protocol=tcp accept' \
+  && sudo firewall-cmd --reload                                                      # firewalld
+sudo nft insert rule inet filter input ip saddr 192.0.2.10 tcp dport 7236 accept      # nftables (your table and chain; until the next restart)
+```
+
+rokast itself lets only the TV's address in, and closes the port once its session begins. Picture and sound go out
+from this computer (UDP) and need no rule.
+
+What to expect:
+
+- The TV has to be found on a network this computer is in. `TV_MAC` and remembered TVs do not help with `LINK=lan`.
+- `rokast doctor` leaves out the Wi-Fi Direct checks with `LINK=lan`. It cannot tell whether your TV offers this way:
+  a start does, with an error if TCP port 7250 of the TV does not answer.
+- With `LINK=auto` a TV that was asked and has not connected within 30 seconds is joined over Wi-Fi Direct.
 
 ## Sound
 

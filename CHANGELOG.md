@@ -7,6 +7,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **The app and `rokast start` share `rokast.conf`** (GitHub issue #19). The app shows what the file sets and writes
   your changes back on Start, keeping your other lines and comments. A setting in the file now wins over the one the app
   remembered; on the first run, a remembered choice replaces a line that still holds the default.
+- **Mirroring over the home network** (GitHub issue #40), off by default. With `LINK=lan` the TV connects to this
+  computer over your network: no Wi-Fi Direct, no patched `wpa_supplicant`, no admin password. **Picture and sound then
+  cross the home network unencrypted.** `LINK=auto` does that where the TV offers it, else Wi-Fi Direct. A firewall has
+  to let the TV reach TCP port 7236: see [usage](docs/usage.md#over-the-home-network).
 - **On Wayland, a screen capture that stops by itself no longer drops the cast** (part of GitHub issue #22). rokast
   restarts only the capture and keeps the connection to the TV (`status: restarting`). After more than 8 restarts in a
   minute it joins the TV again. X11 is unchanged.

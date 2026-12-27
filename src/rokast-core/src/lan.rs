@@ -42,6 +42,44 @@ pub fn sh_t(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<
     Ok(stdout)
 }
 
+/// The networks (as `prefix_of`) this computer is in, from `ip -o link show up` and `ip -4 -o addr show`: of every
+/// interface with a cable or a Wi-Fi connection and an address. Not of a VPN (no broadcast), nor the loopback.
+fn networks_of(links: &str, addrs: &str) -> Vec<String> {
+    let up: Vec<&str> = links
+        .lines()
+        .filter_map(|l| {
+            let mut w = l.split_whitespace().skip(1);
+            let (name, flags) = (w.next()?.trim_end_matches(':'), w.next()?.trim_matches(['<', '>']));
+            let has = |f: &str| flags.split(',').any(|x| x == f);
+            (has("BROADCAST") && has("LOWER_UP")).then(|| name.split('@').next().unwrap_or(name))
+        })
+        .collect();
+    let mut nets: Vec<String> = vec![];
+    for l in addrs.lines() {
+        let on = l.split_whitespace().nth(1).is_some_and(|dev| up.contains(&dev));
+        if let Some(p) = prefix_of(l).filter(|p| on && !l.contains("/32 ") && !nets.contains(p)) {
+            nets.push(p);
+        }
+    }
+    nets
+}
+
+/// Where to look for the TV: the Wi-Fi interface's network. With LINK=lan or auto every network this computer is in, also
+/// by cable, and without the control socket, which takes root to find.
+fn home_nets(link: &str, env: &Env) -> Result<Vec<String>, String> {
+    if link == "direct" {
+        let wifi = wifi_iface(env).or_else(|e| managed_iface(&sh(&["iw", "dev"], false, env)?).ok_or(e))?;
+        let out = sh(&["ip", "-4", "-o", "addr", "show", "dev", &wifi], true, env)?;
+        return Ok(vec![prefix_of(&out).ok_or_else(|| format!("no IPv4 address on {wifi}"))?]);
+    }
+    let links = sh(&["ip", "-o", "link", "show", "up"], true, env)?;
+    let nets = networks_of(&links, &sh(&["ip", "-4", "-o", "addr", "show"], true, env)?);
+    if nets.is_empty() {
+        return Err("this computer is in no network (no interface that is up has an IPv4 address)".into());
+    }
+    Ok(nets)
+}
+
 /// The Wi-Fi interface Wi-Fi Direct goes through (see ctrl.rs).
 pub fn wifi_iface(env: &Env) -> Result<String, String> {
     Ok(crate::ctrl::find(env)?.wifi)
@@ -85,14 +123,22 @@ fn clean(s: &str) -> String {
 
 /// A device-info answer -> the Roku, if it reports a wifi MAC.
 pub fn parse_device_info(ip: &str, xml: &str) -> Option<Roku> {
+    any_roku(ip, xml).filter(|r| !r.p2p_mac.is_empty())
+}
+
+/// The same, also for a Roku without a wifi MAC (both addresses are then ""): over the home network it needs none.
+fn any_roku(ip: &str, xml: &str) -> Option<Roku> {
+    if !xml.contains("<device-info>") {
+        return None;
+    }
     let mac = tag(xml, "wifi-mac").to_lowercase();
-    let p2p_mac = p2p_mac_of(&mac)?;
+    let (wifi_mac, p2p_mac) = p2p_mac_of(&mac).map(|p2p| (mac, p2p)).unwrap_or_default();
     let name = match tag(xml, "user-device-name") {
         n if n.is_empty() => tag(xml, "friendly-device-name"),
         n => n,
     };
     let model = clean(&tag(xml, "model-name"));
-    Some(Roku { ip: ip.into(), name: clean(&name), model, wifi_mac: mac, p2p_mac })
+    Some(Roku { ip: ip.into(), name: clean(&name), model, wifi_mac, p2p_mac })
 }
 
 /// GET http://ip:8060/query/<what>; the body, or None on any failure.
@@ -162,26 +208,28 @@ fn sweep<T: Send>(probe: impl Fn(usize) -> Option<T> + Sync, may_spawn: impl Fn(
 }
 
 /// Scan the Wi-Fi interface's /24 for Rokus answering ECP, sorted by name. Uses the Wi-Fi iface address, NOT the
-/// default route: a VPN may own the default route.
-pub fn lan_rokus(prefix: Option<&str>, env: &Env) -> Result<Vec<Roku>, String> {
-    let prefix = match prefix {
-        Some(p) => p.to_string(),
-        None => {
-            let wifi = wifi_iface(env).or_else(|e| managed_iface(&sh(&["iw", "dev"], false, env)?).ok_or(e))?;
-            let out = sh(&["ip", "-4", "-o", "addr", "show", "dev", &wifi], true, env)?;
-            prefix_of(&out).ok_or_else(|| format!("no IPv4 address on {wifi}"))?
-        }
-    };
-    let found = sweep(
-        |i| {
-            let ip = format!("{prefix}{i}");
-            ecp_get(&ip, "device-info").and_then(|x| parse_device_info(&ip, &x))
-        },
-        |_| true,
-    );
-    let mut rokus = found; // address order, as Python's map(), then a stable sort by name
+/// default route: a VPN may own the default route. `link` is the LINK setting: see `home_nets`.
+pub fn lan_rokus(link: &str, env: &Env) -> Result<Vec<Roku>, String> {
+    let parse = if link == "direct" { parse_device_info } else { any_roku };
+    let mut rokus: Vec<Roku> = vec![]; // address order, as Python's map(), then a stable sort by name
+    for prefix in home_nets(link, env)? {
+        let found = sweep(
+            |i| {
+                let ip = format!("{prefix}{i}");
+                ecp_get(&ip, "device-info").and_then(|x| parse(&ip, &x))
+            },
+            |_| true,
+        );
+        add_new(&mut rokus, found);
+    }
     rokus.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rokus)
+}
+
+/// A TV that is in two of the networks is one TV.
+fn add_new(rokus: &mut Vec<Roku>, found: Vec<Roku>) {
+    let seen: Vec<String> = rokus.iter().map(|r| r.wifi_mac.clone()).filter(|m| !m.is_empty()).collect();
+    rokus.extend(found.into_iter().filter(|r| !seen.contains(&r.wifi_mac)));
 }
 
 /// MHz the interface is associated on, from `iw dev IFACE link` (`freq: 2437`). None when it is not connected.
@@ -326,6 +374,40 @@ mod tests {
         assert!(n.starts_with("channel: ") && n.contains("(channel 44)") && n.contains("(channel 1)"), "{n}");
         assert_eq!(channel_mismatch(Some(5220), Some(5220)), None);
         assert_eq!(channel_mismatch(None, Some(2412)), None);
+    }
+
+    #[test]
+    fn the_home_networks_of_a_computer_on_a_cable() {
+        let links = "1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue\n\
+                     2: enp4s0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc fq_codel\n\
+                     3: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue\n\
+                     4: wg0: <POINTOPOINT,NOARP,UP,LOWER_UP> mtu 1420 qdisc noqueue\n\
+                     5: docker0: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue\n\
+                     6: veth1@if5: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue";
+        let addrs = "1: lo    inet 127.0.0.1/8 scope host lo\\       valid_lft forever preferred_lft forever\n\
+                     2: enp4s0    inet 192.0.2.5/24 brd 192.0.2.255 scope global dynamic enp4s0\\       valid_lft\n\
+                     2: enp4s0    inet 198.51.100.5/32 scope global enp4s0\\       valid_lft forever\n\
+                     3: wlan0    inet 192.0.2.6/24 brd 192.0.2.255 scope global dynamic wlan0\\       valid_lft\n\
+                     4: wg0    inet 10.0.0.2/24 scope global wg0\\       valid_lft forever\n\
+                     5: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0\\       valid_lft\n\
+                     6: veth1    inet 203.0.113.5/24 scope global veth1\\       valid_lft forever";
+        assert_eq!(networks_of(links, addrs), ["192.0.2.", "203.0.113."]); // cable and Wi-Fi in one network: once
+        assert!(networks_of("", addrs).is_empty());
+    }
+
+    #[test]
+    fn a_roku_without_a_wifi_mac_is_found_for_the_home_network_only() {
+        let wired = INFO.replace("<wifi-mac>4C:50:DD:21:8B:C4</wifi-mac>", "");
+        let r = any_roku("192.0.2.9", &wired).unwrap();
+        assert_eq!((r.name.as_str(), r.wifi_mac.as_str(), r.p2p_mac.as_str()), ("Living Room", "", ""));
+        assert!(parse_device_info("192.0.2.9", &wired).is_none(), "Wi-Fi Direct needs the address");
+        assert_eq!(any_roku("x", INFO), parse_device_info("x", INFO));
+        assert!(any_roku("x", "<html>").is_none());
+        // in two networks: listed once, unless nothing says that it is the same one
+        let mut all = vec![any_roku("192.0.2.9", INFO).unwrap(), r.clone()];
+        add_new(&mut all, vec![any_roku("203.0.113.9", INFO).unwrap(), r]);
+        assert_eq!(all.iter().map(|r| r.ip.as_str()).collect::<Vec<_>>(), ["192.0.2.9"; 3]);
+        assert_eq!(all.iter().filter(|r| !r.wifi_mac.is_empty()).count(), 1);
     }
 
     #[test]

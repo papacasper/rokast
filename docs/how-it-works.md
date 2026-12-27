@@ -158,6 +158,21 @@ the phone-style IEs in the association request on a P2P-client interface, and th
 Stopping removes everything: the supplicant gets `terminate`, the DHCP client is released and the
 interface is deleted.
 
+### Over the home network (`LINK=lan`)
+
+`src/rokast-core/src/over_lan.rs` replaces steps 2 to 5, and needs no root. Microsoft's open specification MS-MICE
+("Miracast over Infrastructure") describes it: a TV that offers it listens on TCP port 7250. rokast finds the TV over
+ECP on every network this computer is in, opens its RTSP listener on its own address there, then connects to port 7250 and
+sends one SOURCE_READY message: its name, the RTSP port (7236) and a random id. The TV connects back to that port, and
+step 6 is the same as over Wi-Fi Direct. The connection to port 7250 stays open for the session; STOP_PROJECTION on it, from
+either side, ends the mirroring.
+
+- The listener is reachable from the home network, so any address but the TV's is refused, and it is closed once the TV
+  has connected and spoken.
+- Nothing is encrypted. MS-MICE has an optional encryption, which rokast does not do.
+- Our side is opened before the TV hears of it, and rokast never connects to port 7250 just to look: a connection closed
+  without a message upset the next session on a TCL 75R635.
+
 ## 6. The wpa_supplicant patch
 
 `patches/hostap-2.11-roku.patch` (applied by `scripts/build-supplicant` on top of `hostap_2_11`):
@@ -207,5 +222,9 @@ It doesn't replace or touch the system `wpa_supplicant`.
   network check. Copy it from the TV's own screen. A TV is remembered (`known-tvs.json`) only after it has played
   rokast's stream, so a neighbour's TV never gets in by accident.
 - The RTSP listener is bound to the Wi-Fi Direct interface only (`SO_BINDTODEVICE`), never the LAN.
+- **`LINK=lan` and `LINK=auto` (both off by default) are different: picture and sound cross your home network
+  unencrypted**, with `auto` whenever the TV offers it. The listener is then on this computer's address in that network,
+  lets in only the TV's address, and closes once the TV has connected and spoken. See
+  [Over the home network](usage.md#over-the-home-network), also for the firewall rule (TCP port 7236).
 - DHCP on the TV link installs no default route and no DNS servers.
 - Everything is removed on exit: the patched supplicant, the P2P interface and the DHCP client.
