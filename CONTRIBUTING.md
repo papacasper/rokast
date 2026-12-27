@@ -13,7 +13,7 @@ Open a [Hardware report](https://github.com/papacasper/rokast/issues/new?templat
 - your TV model (Settings > System > About on the TV).
 
 Remove anything you'd rather not share: the report shows your TV's IP and Wi-Fi Direct address, your computer's
-name, and your user name in file paths. "It works on my hardware" reports are welcome too: they fill in the compatibility list in the README.
+name, and your user name in file paths. "It works on my hardware" reports are welcome too: they fill in the [compatibility list](docs/compatibility.md).
 
 ## Branches
 
@@ -39,7 +39,7 @@ git clone https://github.com/papacasper/rokast && cd rokast && git checkout alph
 scripts/build-supplicant   # the patched wpa_supplicant; only needed to mirror for real
 ```
 
-The [Development](README.md#development) section of the README lists every test and the source layout.
+[docs/development.md](docs/development.md) lists every test and the source layout.
 [docs/how-it-works.md](docs/how-it-works.md) explains the Wi-Fi Direct and Miracast parts, including what did not
 work.
 
