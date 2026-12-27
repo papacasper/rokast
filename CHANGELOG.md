@@ -2,6 +2,10 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- Docs: a plain list of every command (`docs/commands.md`), screenshots, and a shorter README.
+
 ## 0.10.0
 
 - **Update channels:** `rokast update --channel beta` or `--channel alpha` also updates from pre-releases; the choice

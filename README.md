@@ -15,8 +15,13 @@
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#use-it">Use it</a> ·
+  <a href="docs/commands.md">Commands</a> ·
   <a href="#documentation">Documentation</a> ·
   <a href="#problems">Problems</a>
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-app.png" alt="The rokast app while mirroring to a TV" width="360">
 </p>
 
 rokast uses **native Miracast** (Wi-Fi Display), the same way Android "Smart View"/"Cast" and Windows "Connect" (Win+K)
@@ -26,6 +31,7 @@ do it. The video goes from the laptop to the TV directly over Wi-Fi Direct.
 - **X11 and Wayland** (GNOME, KDE, sway, Hyprland...)
 - **About 20 seconds** from start to picture; stopping cleans everything up
 - **Your Wi-Fi stays connected** the whole time
+- **Use the TV as a second screen**, not only a copy ([which desktops can](docs/second-screen.md))
 - **Desktop app and tray icon**, or one command in a terminal
 
 > **Poll: which display server do you run rokast on?** Your answer helps decide how much X11 support to keep.
@@ -61,7 +67,8 @@ that is not on your network, see [usage](docs/usage.md).
 
 | Page | What's in it |
 |---|---|
-| [Usage](docs/usage.md) | commands, configuration file, sound, picture size, smooth motion, updating |
+| [Commands](docs/commands.md) | every command, by what you want to do |
+| [Usage](docs/usage.md) | configuration file, sound, picture size, smooth motion, updating |
 | [Desktop app](docs/desktop-app.md) | the window, the tray icon, start at login |
 | [Second screen](docs/second-screen.md) | use the TV as an extra screen, and when that works |
 | [Compatibility](docs/compatibility.md) | what has been tested, and the limitations |
@@ -77,15 +84,11 @@ output of `rokast doctor --report`. To send a change, see [CONTRIBUTING.md](CONT
 
 ## Safety
 
-- **Only your own TV can be selected.** A Wi-Fi Direct peer is only connectable if a Roku on your
-  own LAN (answering Roku ECP on port 8060) reports the same name *and* a Wi-Fi MAC matching the
-  peer's P2P address. Neighbours' TVs that are merely in radio range are never used.
-  With `TV_MAC` (or `--mac`) you vouch for the TV yourself: rokast uses only the TV with that address, without the
-  network check. Copy it from the TV's own screen. A TV is remembered (`known-tvs.json`) only after it has played
-  rokast's stream, so a neighbour's TV never gets in by accident.
-- The RTSP listener is bound to the Wi-Fi Direct interface only (`SO_BINDTODEVICE`), never the LAN.
-- DHCP on the TV link installs no default route and no DNS servers.
-- Everything is removed on exit: the patched supplicant, the P2P interface and the DHCP client.
+- **Only your own TV can be selected**, never a neighbour's.
+- rokast listens only on the direct link to the TV, not on your network.
+- Everything it sets up is removed when you stop.
+
+[The details](docs/how-it-works.md#safety).
 
 ## License
 
