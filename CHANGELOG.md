@@ -8,6 +8,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
   over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
   default (as in a copy of `config/rokast.conf.example`).
+- **Fix: rokast forgot what it had to put back** when that failed, for example with the sound server or the display out
+  of reach: `rokast doctor --fix` and the next start said it was put back and deleted the note of what was there before.
+  They now say that it failed and keep it for the next try.
 
 ## 0.10.1-alpha.3
 

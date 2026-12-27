@@ -8,6 +8,7 @@ use crate::pyfmt::repr;
 use crate::{proc, update, Env};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -112,15 +113,16 @@ pub fn restore_state(st: &State, env: &Env) -> Result<(), String> {
     set_mode(st, env).map(|_| ())
 }
 
-/// A previous session died without restoring: do it now. Returns true if there was something to undo.
-pub fn recover(env: &Env) -> bool {
+/// A previous session died without restoring: do it now. Ok(true) if something was undone, Ok(false) if there was
+/// nothing to undo, Err if the undo failed (the saved state is kept).
+pub fn recover(env: &Env) -> Result<bool, String> {
     let path = state_file(env);
     let Some(st) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()) else {
-        return false;
+        return Ok(false);
     };
-    let _ = restore_state(&st, env);
+    restore_state(&st, env).map_err(|e| format!("{e} (saved state kept: {})", path.display()))?;
     let _ = fs::remove_file(path);
-    true
+    Ok(true)
 }
 
 /// apply() once the TV plays, restore() in every exit path (and Drop). Both are idempotent.
@@ -159,6 +161,9 @@ impl Fitter {
         }
         let st = State { display: self.display.clone(), output: out.name.clone(), mode, rate };
         let path = state_file(&self.env);
+        if self.saved.is_none() && path.exists() {
+            return Err("an earlier session's screen mode is still to be put back (run rokast doctor --fix)".into());
+        }
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir);
         }
@@ -186,8 +191,18 @@ impl Fitter {
 
     pub fn restore(&mut self) {
         if let Some(st) = self.saved.take() {
-            let _ = restore_state(&st, &self.env);
-            let _ = fs::remove_file(state_file(&self.env));
+            match restore_state(&st, &self.env) {
+                Ok(()) => {
+                    let _ = fs::remove_file(state_file(&self.env));
+                }
+                // kept for the next try. Not eprintln!, which panics on a closed terminal: Drop runs this
+                Err(e) => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "fit: the screen mode was not put back: {e} (run rokast doctor --fix)"
+                    );
+                }
+            }
         }
     }
 
