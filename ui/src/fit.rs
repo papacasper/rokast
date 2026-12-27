@@ -89,11 +89,6 @@ impl Screen {
         (p.fill, p.extend, p.smooth) = (self.fill.is_active(), self.extend.is_active(), self.smooth.is_active());
         self.delay.save(p);
     }
-
-    pub fn env(prefs: &Prefs, cmd: &mut std::process::Command) {
-        cmd.env("FIT", value(prefs.fill)).env("SCREEN", screen(prefs.extend)).env("FPS", fps(prefs.smooth));
-        Delay::env(prefs, cmd);
-    }
 }
 
 #[cfg(test)]

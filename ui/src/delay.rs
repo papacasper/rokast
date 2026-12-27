@@ -17,7 +17,7 @@ pub fn label(ms: i32) -> String {
     }
 }
 
-/// The starting value: the remembered one, else rokast.conf's, else 0 (kept within the slider).
+/// The starting value: the remembered one (none when rokast.conf sets it), else rokast.conf's, else 0 (kept within the slider).
 pub fn initial(saved: Option<i32>, conf: &str) -> i32 {
     saved.or_else(|| conf.trim().parse().ok()).unwrap_or(0).clamp(-MAX as i32, MAX as i32)
 }
@@ -58,12 +58,6 @@ impl Delay {
 
     pub fn save(&self, p: &mut Prefs) {
         p.audio_delay = self.moved.get().then(|| self.scale.value().round() as i32);
-    }
-
-    pub fn env(prefs: &Prefs, cmd: &mut std::process::Command) {
-        if let Some(ms) = prefs.audio_delay {
-            cmd.env("AUDIO_DELAY", ms.to_string());
-        }
     }
 }
 

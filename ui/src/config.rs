@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize, Default, Clone)]
 pub struct Prefs {
     pub target: String,
     pub res: u32,
@@ -44,6 +44,14 @@ pub struct Prefs {
     pub height: i32,
     #[serde(default)]
     pub details: bool,
+    /// The choices remembered before rokast.conf was shared have been carried into it (shared.rs `adopt`).
+    #[serde(default)]
+    pub shared: bool,
+    /// A BITRATE or RES from rokast.conf that the dropdown's own entries don't cover (shared.rs).
+    #[serde(skip)]
+    pub custom_rate: String,
+    #[serde(skip)]
+    pub custom_res: String,
 }
 
 pub fn rokast_script() -> PathBuf {
@@ -81,7 +89,23 @@ pub fn prefs_path() -> PathBuf {
     config_home().join("rokast/ui.json")
 }
 
+/// The app's choices with what rokast.conf sets on top (shared.rs): what the window shows.
 pub fn load_prefs() -> Prefs {
+    let mut p = load_ui();
+    let mut conf = crate::shared::read();
+    if let (false, Ok(text)) = (p.shared, &conf) {
+        if crate::shared::save(&crate::shared::adopt(&p, text)).is_ok() {
+            p.shared = true;
+            update_prefs(|u| u.shared = true);
+            conf = crate::shared::read();
+        }
+    }
+    crate::shared::overlay(&mut p, &conf.unwrap_or_default());
+    p
+}
+
+/// ui.json alone.
+fn load_ui() -> Prefs {
     std::fs::read_to_string(prefs_path())
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -116,14 +140,14 @@ pub fn save_prefs(p: &Prefs) {
 
 /// Change some remembered choices, keeping the rest.
 pub fn update_prefs(f: impl FnOnce(&mut Prefs)) {
-    let mut p = load_prefs();
+    let mut p = load_ui();
     f(&mut p);
     save_prefs(&p);
 }
 
 /// rokast.conf as the CLI finds it: $ROKAST_CONFIG, else ~/.config/rokast/rokast.conf,
 /// else the pre-0.2 in-tree config/rokast.conf (the CLI migrates it on its next run).
-fn conf_file() -> PathBuf {
+pub fn conf_file() -> PathBuf {
     if let Some(p) = std::env::var_os("ROKAST_CONFIG") {
         return p.into();
     }
@@ -134,20 +158,10 @@ fn conf_file() -> PathBuf {
     rokast_script().parent().map(|d| d.join("../config/rokast.conf")).unwrap_or(p)
 }
 
-/// TARGET from rokast.conf, used until the UI has remembered a choice of its own.
-pub fn conf_target() -> String {
-    conf_value("TARGET")
-}
-
 /// A KEY=value from rokast.conf (the last one wins; `#` starts a comment), empty when unset.
 pub fn conf_value(key: &str) -> String {
     let conf = conf_file();
-    std::fs::read_to_string(conf)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split('#').next()?.trim().strip_prefix(key)?.trim_start().strip_prefix('=').map(|v| v.trim().to_string()))
-        .last()
-        .unwrap_or_default()
+    crate::shared::lookup(&std::fs::read_to_string(conf).unwrap_or_default(), key).unwrap_or_default()
 }
 
 #[cfg(test)]
