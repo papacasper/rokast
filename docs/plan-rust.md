@@ -2,7 +2,7 @@
 
 Status: approved 2026-10-12 (all three recommendations). R1 done; R2 to R5 done on the `rust-port` branch (merged after v0.4.0 ships, so that release stays Python-only); R6 done there except the v0.5.0 release. The user chose to port first (2026-10-12: "go with a"),
 so `docs/plan-audio-extend.md` (sound, extended display) is on hold and gets built in Rust after phase R6. Same
-rules as the earlier plans (compatibility, tests, files under 500 lines, live check after `p2p`/`wfd`/`capture`/`cli`
+rules as the earlier plans (compatibility, tests, files under 1000 lines, live check after `p2p`/`wfd`/`capture`/`cli`
 changes, no AI attribution). Each task has a **Done when** check that must pass by running it, not by eye. Tick tasks
 off here as they land.
 

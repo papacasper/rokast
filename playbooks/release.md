@@ -11,7 +11,8 @@ alpha/beta/main and on pull requests; the release branch should be green before 
 (`gh auth refresh -h github.com -s workflow`).
 
 Pre-release (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`): same steps; it is published as a GitHub pre-release, which
-`rokast update` and the update notice skip (they read `/releases/latest`), so only people who download it get it.
+`rokast update` and the update notice skip on the default `stable` channel (it reads `/releases/latest`), so only
+people who download it or chose the `beta` or `alpha` channel get it.
 The .deb/.rpm carry `X.Y.Z~beta.N` inside (sorts before X.Y.Z), file names keep `X.Y.Z-beta.N`. **No AUR update for a
 pre-release.**
 

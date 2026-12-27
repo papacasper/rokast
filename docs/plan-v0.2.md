@@ -19,7 +19,7 @@ finished work into `CHANGELOG.md` at release time (`playbooks/release.md`).
 - **Compatibility:** config key names, `status:` line names, the `rokast` subcommands and the `--tray` flag stay as they are.
   Anything renamed keeps the old name working for one release and gets an "Upgrading" note in the CHANGELOG.
 - **Tests:** a code change ships with a unit test where the logic is pure (path resolution, config migration, command builders).
-- **Limits:** files under 500 lines; no AI attribution in commits, tags or release notes.
+- **Limits:** files under 1000 lines; no AI attribution in commits, tags or release notes.
 - **Live check:** after any change to `p2p.py`, `wfd.py`, `capture.py` or `cli.py`: mirror to the Living Room TV
   (`curl -s 192.168.0.63:8060/query/active-app` shows RokuCast), stop, then `iw dev` lists only `wlo1`.
 

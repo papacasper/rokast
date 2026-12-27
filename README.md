@@ -236,6 +236,7 @@ Environment variables with the same names override the file.
 | `EXTEND_SIDE` | `right` | Where the second screen sits: `right`, `left`, `above` or `below` |
 | `DISPLAY` | `:0` | X display to capture (X11 only) |
 | `CHECK_UPDATES` | `1` | Once a day, ask GitHub for the latest release and show a notice if it is newer (`rokast version --check`); `0` turns it off. Only `rokast update` (or the app's **Update** button) downloads anything |
+| `UPDATE_CHANNEL` | `stable` | Which releases `rokast update` and the update notice look at: `stable`, `beta` (also beta and rc pre-releases) or `alpha` (everything). `rokast update --channel NAME` sets it |
 | `AUTO_UPDATE` | `0` | `1`: the desktop app installs a new release by itself when it starts (`rokast update --auto`), only for installs made by `scripts/install` and never while mirroring |
 
 Every key can also be set as an environment variable, e.g. `BITRATE=12M scripts/rokast start`.
@@ -392,6 +393,11 @@ How you update depends on how you installed:
 | the .deb or .rpm | `rokast update` downloads and checks the new package, then installs it through your package manager (it asks for your password) |
 | the AUR | your AUR helper, e.g. `yay -Syu rokast` |
 | running from a git clone without installing | `git pull` |
+
+**Pre-releases:** `rokast update --channel beta` (or `alpha`) updates from pre-releases too and remembers the choice.
+Alpha builds have not been run on real hardware. `rokast update --channel stable` goes back to stable releases, but
+never installs an older version: you get the next stable release newer than what you have. The signature check is the
+same on every channel.
 
 `rokast update --check` only says whether there is something newer. Updating from v0.3.0 or older: install the new
 release by hand once (step 2 above); those versions don't have `rokast update` yet. Checking signatures needs
