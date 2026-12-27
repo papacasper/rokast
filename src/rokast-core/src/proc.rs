@@ -88,6 +88,23 @@ pub fn terminate(child: &mut Child, grace: Duration) {
     }
 }
 
+/// The pids of this user's processes whose program (the file name of argv[0]) is `name`.
+pub fn pids_named(name: &str) -> Vec<libc::pid_t> {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: getuid cannot fail and touches no memory.
+    let me = unsafe { libc::getuid() };
+    let Ok(dir) = std::fs::read_dir("/proc") else { return Vec::new() };
+    dir.flatten()
+        .filter(|e| e.metadata().is_ok_and(|m| m.uid() == me))
+        .filter_map(|e| e.file_name().to_str()?.parse().ok())
+        .filter(|pid: &libc::pid_t| {
+            let line = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let prog = line.split(|b| *b == 0).next().unwrap_or_default();
+            prog.rsplit(|b| *b == b'/').next() == Some(name.as_bytes())
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
