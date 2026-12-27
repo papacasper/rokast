@@ -35,9 +35,10 @@ Each stage is published from its own long-lived branch; `scripts/release` refuse
   `scripts/promote beta main` before a stable release. Then `scripts/release` on that branch.
 - After a stable release and its AUR commit: `scripts/promote main beta`, then `scripts/promote beta alpha`, so
   the release and packaging commits reach the lower branches and the next promotion merges cleanly.
-- Each branch keeps its own `VERSION`; `scripts/release` sets it. `scripts/promote` resolves conflicts in the
-  version files (VERSION, both Cargo.toml, both Cargo.lock) by taking the incoming changes and keeping the target
-  branch's version string; any other conflict stops it for a person.
+- Each branch keeps its own `VERSION`; `scripts/release` sets it. `scripts/promote` merges conflicts in the
+  version files (VERSION, both Cargo.toml, both Cargo.lock) line by line with rokast's own version set to the target's,
+  so both branches' dependency changes survive; a real clash, or a conflict in any other file, stops it for a person
+  (`tests/test_promote.sh`).
 - Delete a topic branch once its PR is merged (`gh pr merge --delete-branch`). Local test builds
   (`local/...`) are deleted once their version is released or dropped.
 
