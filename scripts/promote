@@ -3,8 +3,9 @@
 #   up:   alpha -> beta (before a beta/rc), beta -> main (before a stable release)
 #   down: main -> beta, beta -> alpha (after a stable release: brings the release and AUR commits back down)
 # Each branch has its own VERSION; scripts/release rewrites it, so a conflict there is expected. Conflicts in the
-# version files are resolved the same way every time: the other files' changes from FROM, TO's own version string.
-# Any other conflict stops the merge for a person to resolve.
+# version files are merged line by line with rokast's own version set to TO's on every side, so both branches' other
+# changes survive (taking FROM's whole lock file once dropped a security update TO had). Any other conflict, or a real
+# one inside those files, stops the merge for a person to resolve.
 set -euo pipefail
 root="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 cd "$root"
@@ -24,12 +25,26 @@ if git merge-base --is-ancestor "origin/$from" HEAD; then
 fi
 
 keep="$(cat VERSION)"
+# stdin -> stdout, with rokast's own version lines (a manifest's first, a lock file's rokast* packages) set to $keep
+own_version() {
+  awk -v v="$keep" -v lock="$1" '
+    /^name = "rokast/ { own = 1; print; next }
+    /^version = "/ && (own || (!lock && !done)) { print "version = \"" v "\""; own = 0; done = 1; next }
+    { own = 0; print }'
+}
 vfiles=(VERSION Cargo.toml ui/Cargo.toml Cargo.lock ui/Cargo.lock)
 if ! git merge -q --no-ff --no-edit -m "Merge $from into $to" "origin/$from"; then
   mapfile -t conflicted < <(git diff --name-only --diff-filter=U)
   for f in "${conflicted[@]}"; do
     [[ " ${vfiles[*]} " == *" $f "* ]] || { git merge --abort; die "conflict in $f: merge $from into $to by hand"; }
-    git checkout -q --theirs -- "$f"
+    [ "$f" = VERSION ] && continue
+    lock=0; [[ "$f" == *.lock ]] && lock=1
+    tmp="$(mktemp -d)"
+    for n in 1 2 3; do git show ":$n:$f" | own_version "$lock" > "$tmp/$n"; done
+    if ! git merge-file -q -p "$tmp/2" "$tmp/1" "$tmp/3" > "$tmp/merged"; then
+      rm -rf "$tmp"; git merge --abort; die "conflict in $f: merge $from into $to by hand"
+    fi
+    cp "$tmp/merged" "$f"; rm -rf "$tmp"
   done
   echo "$keep" > VERSION
   sed -i "0,/^version = \".*\"/s//version = \"$keep\"/" ui/Cargo.toml Cargo.toml
