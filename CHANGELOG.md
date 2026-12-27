@@ -9,6 +9,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   old session. rokast now asks the TV to end it first (the Wi-Fi Display TEARDOWN trigger, as Android does) and
   waits at most 2 seconds for its answer before it disconnects.
 
+## 0.10.0
+
+- **Update channels:** `rokast update --channel beta` or `--channel alpha` also updates from pre-releases; the choice
+  is saved as `UPDATE_CHANNEL`. The default, `stable`, behaves as before.
+
 ## 0.9.2-alpha.2
 
 - **Fix: SCREEN=extend in "basic" mode reconnected over and over when the desktop kept its screen size** (GitHub

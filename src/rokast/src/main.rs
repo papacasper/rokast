@@ -2,6 +2,7 @@
 mod doctor;
 mod start;
 
+use rokast_core::channel::Channel;
 use rokast_core::conf::{self, Conf};
 use rokast_core::pyfmt::dumps;
 use rokast_core::{audio, capture, lan, paths, proc, selftest, selfupdate, update, Env};
@@ -12,7 +13,7 @@ use std::process::{exit, Command};
 use std::time::Duration;
 
 const USAGE: &str = "usage: rokast {list [--json]|start [name] [--mac MAC]|name|config|doctor [--report] [--fix]|audio [--json]|selftest [--seconds N] \
-                     [--out FILE]|monitors [--json]|ui [--tray]|version [--check [--json]]|update [--check] [--yes] \
+                     [--out FILE]|monitors [--json]|ui [--tray]|version [--check [--json]]|update [--channel stable|beta|alpha] [--check] [--yes] \
                      [--rollback] [--auto]}";
 
 /// Where rokast lives: $ROKAST_ROOT (set by scripts/rokast), else the first folder above this program with a VERSION
@@ -174,7 +175,8 @@ fn cmd_version(ctx: &Ctx, args: &[String]) {
     let enabled = ctx.load_conf()["CHECK_UPDATES"] != "0";
     let now =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
-    let res = update::check(&v, enabled, &ctx.env, now, update::fetch);
+    let channel = Channel::parse(&ctx.load_conf()["UPDATE_CHANNEL"]).unwrap_or_default();
+    let res = update::check(&v, enabled, channel, &ctx.env, now, |url| update::fetch(channel, url));
     let root = ctx.root.to_string_lossy();
     let msg = update::message(&res, &root);
     if args.iter().any(|a| a == "--json") {

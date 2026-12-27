@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub type Conf = BTreeMap<String, String>;
 
-pub const DEFAULTS: [(&str, &str); 18] = [
+pub const DEFAULTS: [(&str, &str); 19] = [
     ("TARGET", ""),
     ("TV_MAC", ""),
     ("BITRATE", "8M"),
@@ -25,6 +25,7 @@ pub const DEFAULTS: [(&str, &str); 18] = [
     ("EXTEND_SIDE", "right"),
     ("CHECK_UPDATES", "1"),
     ("AUTO_UPDATE", "0"),
+    ("UPDATE_CHANNEL", "stable"),
 ];
 
 /// Defaults, then the file's KEY=value lines (`#` starts a comment), then the environment for known keys. NAME is

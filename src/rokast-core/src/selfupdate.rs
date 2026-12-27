@@ -1,11 +1,12 @@
-//! rokast update [--check] [--yes] [--rollback] [--auto]: replace this install with the latest signed release
-//!.
+//! rokast update [--channel stable|beta|alpha] [--check] [--yes] [--rollback] [--auto]: replace this install with the
+//! latest signed release.
 //!
 //! Installs made by scripts/install (update::kind() == "user") replace themselves. .deb/.rpm installs get the new
 //! package downloaded and checked the same way, then installed by apt-get/dnf through pkexec (the polkit password
 //! prompt is the consent; as root it runs directly; without pkexec or a polkit agent it prints the command). AUR
 //! installs and git clones are told how to update instead. Steps (docs/plan-v0.5.md, phase 9):
-//!   1. the latest release from the GitHub API (no drafts or prereleases; only if newer than this version)
+//!   1. the latest release on the update channel (channel.rs; no drafts, and no prereleases on stable; only if newer
+//!      than this version)
 //!   2. refuse while a `rokast start` runs (update::mirroring())
 //!   3. download the tarball, SHA256SUMS and SHA256SUMS.sig into $XDG_CACHE_HOME/rokast/download/<v>/
 //!   4. SHA256SUMS.sig must verify against THIS install's config/release-signers, the tarball must match SHA256SUMS
@@ -16,6 +17,7 @@
 //! Progress goes to stdout as `update: <state> [detail]` lines (checking, uptodate, available, downloading, verifying,
 //! installing, done, error, skipped); the app shows them. $ROKAST_UPDATE_URL (tests) also allows downloads from its
 //! origin. --auto (the app runs it at start) installs only if auto_reason() is None, and is silent otherwise.
+use crate::channel::{self, Channel};
 use crate::pyfmt::repr;
 use crate::{paths, proc, update, Env};
 use serde_json::Value;
@@ -93,7 +95,7 @@ pub trait Net {
 }
 
 /// GitHub over HTTPS; every redirect is checked against allowed().
-pub struct Http;
+pub struct Http(pub Channel);
 
 fn open(url: &str, env: &Env) -> Result<ureq::Response, String> {
     let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(30)).build();
@@ -127,9 +129,9 @@ fn open(url: &str, env: &Env) -> Result<ureq::Response, String> {
 
 impl Net for Http {
     fn latest_release(&self, env: &Env) -> Result<Release, String> {
-        let url = env.get("ROKAST_UPDATE_URL").filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(update::URL);
+        let url = env.get("ROKAST_UPDATE_URL").filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(self.0.url());
         let d: Value = open(url, env)?.into_json().map_err(|_| "GitHub sent something that is not JSON")?;
-        parse_release(&d)
+        parse_release(&self.0.select(d)?)
     }
 
     fn download(&self, url: &str, dest: &Path, env: &Env) -> Result<(), String> {
@@ -462,6 +464,13 @@ pub fn main(root: &Path, current: &str, args: &[String], conf: &BTreeMap<String,
     if has("--rollback") {
         return run_rollback(env);
     }
+    let channel = match channel::setting(args, conf) {
+        Ok(c) => c,
+        Err(e) => {
+            say("error", &e);
+            return 1;
+        }
+    };
     let kind = update::kind(root, env, update::owns);
     let mut yes = has("--yes");
     if has("--auto") {
@@ -471,7 +480,7 @@ pub fn main(root: &Path, current: &str, args: &[String], conf: &BTreeMap<String,
         }
         yes = true;
     }
-    run_update(&Http, root, kind, current, yes, has("--check"), env, &ask_stdin).unwrap_or_else(|e| {
+    run_update(&Http(channel), root, kind, current, yes, has("--check"), env, &ask_stdin).unwrap_or_else(|e| {
         say("error", &e);
         1
     })

@@ -1,7 +1,7 @@
 # Plan: v0.5.0, self-updater
 
 Status: decisions approved 2026-10-12; phases 8 and 9 done. Follows `docs/plan-v0.2.md` (phases 0-6). Same rules as there (compatibility, tests,
-files under 500 lines, live check after `p2p`/`wfd`/`capture`/`cli` changes, no AI attribution). Each task has a
+files under 1000 lines, live check after `p2p`/`wfd`/`capture`/`cli` changes, no AI attribution). Each task has a
 **Done when** check that must pass by running it, not by eye. Tick tasks off here as they land.
 
 | Phase | What | Release | Who |

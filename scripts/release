@@ -8,7 +8,7 @@ cd "$root"
 v="${1:-}"
 die() { echo "release: $*" >&2; exit 1; }
 
-# X.Y.Z, or a pre-release X.Y.Z-alpha.N / -beta.N / -rc.N (published as a GitHub pre-release: `rokast update` skips it)
+# X.Y.Z, or a pre-release X.Y.Z-alpha.N / -beta.N / -rc.N (published as a GitHub pre-release: `rokast update` skips it on stable)
 [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]] || die "usage: scripts/release X.Y.Z[-beta.N]"
 # Each stage is published from its own branch (playbooks/release.md "Branches"): alpha, beta (beta and rc), main.
 case "$v" in
