@@ -22,6 +22,7 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   to 3 times.
 - **Fix: on Hyprland, the share dialog stayed open** when rokast was stopped before you picked a screen (GitHub issue
   #37). rokast now closes it when it can tell the dialog is its own.
+- Docs: a plain list of every command (`docs/commands.md`), screenshots, and a shorter README.
 
 ## 0.10.1-alpha.3
 

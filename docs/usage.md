@@ -1,6 +1,6 @@
 # Usage
 
-[Back to the README](../README.md)
+[Back to the README](../README.md) · [All commands](commands.md)
 
 From a source folder without installing, use `scripts/rokast` in place of `rokast`.
 
@@ -24,7 +24,7 @@ The choice is remembered (portal restore token in `~/.config/rokast/portal-token
 don't ask again on desktops that support it.
 
 The laptop must be on the same LAN as the TV **once per run** so the tool can verify which TV is
-yours (see [Safety](../README.md#safety)). The mirror itself runs over Wi-Fi Direct. If the TV is not on your network (another network, or
+yours (see [Safety](how-it-works.md#safety)). The mirror itself runs over Wi-Fi Direct. If the TV is not on your network (another network, or
 none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > Network > About. In the app, type
 it in the **TV's Wi-Fi MAC** box (it turns red until it looks like `4c:50:dd:21:8b:c4`, and the TV then shows in the
 list). After a TV has mirrored once, rokast remembers it (`~/.config/rokast/known-tvs.json`), so later runs find it by
