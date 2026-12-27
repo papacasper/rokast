@@ -22,6 +22,7 @@ on:
 jobs:
   desktop:
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
     container: fedora:43
     strategy:
       fail-fast: false
