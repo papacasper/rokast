@@ -65,6 +65,12 @@ impl Link for RealLink<'_> {
         let lost = Cell::new(false);
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
+            if playing {
+                deadline = None; // the wait for PLAY is over, also for a later PAUSE
+            } else if ff.borrow_mut().take().is_some() {
+                say("wfd: the TV paused: nothing is sent until it plays again");
+                status("waiting", "");
+            }
             if let Some(p) = ff.borrow_mut().as_mut() {
                 if let Ok(Some(st)) = p.ffmpeg().try_wait() {
                     lost.set(true); // session.rs joins the TV again: a restarted ffmpeg alone left the Roku silent
@@ -92,7 +98,23 @@ impl Link for RealLink<'_> {
         let (conf, geometry, env, cast) = (self.conf, self.geometry.clone(), &self.radio.env, self.cast);
         let (router, fitter, extender) = (&mut self.router, &mut self.fitter, &mut self.extender);
         let tv = self.target.clone();
+        // ffmpeg's command (and gst's, on Wayland) and the status line, kept for a PLAY after a PAUSE: the screen and
+        // sound are set up once
+        type Stream = (Vec<String>, Option<(Vec<String>, i32)>, String);
+        let mut prepared: Option<Stream> = None;
+        let begin = |(cmd, feeder, what): &Stream| -> Result<(), String> {
+            // one stream at a time: the old one holds the port the new one sends from
+            drop(ff.borrow_mut().take());
+            let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
+            let pipeline = capture::start(cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
+            *ff.borrow_mut() = Some(pipeline);
+            status("streaming", what);
+            Ok(())
+        };
         let mut on_play = |n: &Negotiated, ip: &str, port: u16| -> Result<(), String> {
+            if let Some(stream) = &prepared {
+                return begin(stream);
+            }
             // route only now: the laptop keeps its sound until the TV actually plays
             let source = if n.audio == "AAC" { router.route()? } else { None };
             if let Some(s) = &source {
@@ -174,13 +196,8 @@ impl Link for RealLink<'_> {
             }
             say(&format!("ffmpeg: {}", cmd.join(" ")));
             *played = true;
-            // one stream at a time: the old one holds the port the new one sends from
-            drop(ff.borrow_mut().take());
-            let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
-            let pipeline = capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
-            *ff.borrow_mut() = Some(pipeline);
             let a = if audio { n.audio.as_str() } else { "no audio" };
-            status("streaming", &format!("{}x{}@{} {a}", n.width, n.height, sent.fps));
+            begin(prepared.insert((cmd, feeder, format!("{}x{}@{} {a}", n.width, n.height, sent.fps))))?;
             // it played: remember it, so it can be mirrored to again by name, off the LAN, without typing its MAC
             let known = rokast_core::known::path_beside(&conf["_file"]);
             match rokast_core::known::remember(&known, &tv) {

@@ -76,6 +76,7 @@ struct Conn {
     rx: Receiver<Msg>,
     m2_seen: bool,
     playing: bool,
+    paused: bool, // PAUSE stopped the stream; the session goes on
     teardown: bool,
     closed: bool,  // the sink closed the connection
     aborted: bool, // the poll ended it
@@ -131,7 +132,16 @@ impl<'a> Source<'a> {
                 }
             }
         });
-        let mut c = Conn { w: s, rx, m2_seen: false, playing: false, teardown: false, closed: false, aborted: false };
+        let mut c = Conn {
+            w: s,
+            rx,
+            m2_seen: false,
+            playing: false,
+            paused: false,
+            teardown: false,
+            closed: false,
+            aborted: false,
+        };
         let res = self.session(&mut c, &sink_ip, poll, on_play);
         if c.m2_seen && !c.teardown && !c.closed {
             self.goodbye(&mut c);
@@ -153,7 +163,7 @@ impl<'a> Source<'a> {
         }
         let mut keepalive = Instant::now() + KEEPALIVE;
         while !c.teardown {
-            if c.playing && Instant::now() >= keepalive {
+            if (c.playing || c.paused) && Instant::now() >= keepalive {
                 if let Err(e) =
                     self.request(c, "GET_PARAMETER", "rtsp://localhost/wfd1.0", &[], "", sink_ip, poll, on_play)
                 {
@@ -322,6 +332,10 @@ impl<'a> Source<'a> {
                     .split("client_port=")
                     .nth(1)
                     .and_then(|p| p.split(|ch: char| !ch.is_ascii_digit()).next().and_then(|d| d.parse::<u16>().ok()));
+                if port == Some(0) {
+                    (self.log)("wfd: the sink's SETUP asks for RTP port 0, which nothing can be sent to; ignoring it");
+                }
+                let port = port.filter(|p| *p != 0); // as if it had named none: the port from its capabilities
                 let rtp = match (&mut self.negotiated, port) {
                     (Some(n), Some(p)) => {
                         n.rtp_port = p;
@@ -337,11 +351,18 @@ impl<'a> Source<'a> {
                 // M7
                 self.respond(c, m, &[("Session", self.session.clone())])?;
                 if c.playing {
-                    return Ok(()); // sent again, or after a PAUSE: the stream is already running
+                    return Ok(()); // sent again: the stream is already running
                 }
                 let n = self.negotiated.clone().ok_or("PLAY before the format was negotiated")?;
-                c.playing = true;
+                (c.playing, c.paused) = (true, false);
                 on_play(&n, sink_ip, self.server_port)?;
+            }
+            "PAUSE" => {
+                // the poll sees "not playing" and stops the stream; the next PLAY starts it again
+                self.respond(c, m, &[("Session", self.session.clone())])?;
+                if c.playing {
+                    (c.playing, c.paused) = (false, true);
+                }
             }
             "TEARDOWN" => {
                 self.respond(c, m, &[("Session", self.session.clone())])?;
@@ -385,7 +406,7 @@ impl<'a> Source<'a> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .windows(2)
-            .find_map(|p| p[0].parse::<u16>().ok().filter(|_| p[1].parse::<u32>().is_ok()))
+            .find_map(|p| p[0].parse::<u16>().ok().filter(|n| *n != 0 && p[1].parse::<u32>().is_ok()))
             .unwrap_or(1028);
         let vp = format_video_param(bit, prof, level);
         let profile = if prof == 1 { "baseline" } else { "high" };

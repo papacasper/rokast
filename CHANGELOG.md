@@ -2,6 +2,18 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Finding the TV is faster**: all 254 addresses of the network are asked at once, not 64 at a time. If the system
+  will not give rokast that many threads, it searches with the ones it gets (GitHub issue #39).
+
+Three things a TV could do that rokast handled badly (GitHub issue #38; no TV is known to do any of them):
+
+- **PAUSE stops the stream** until the TV plays again. It used to be answered and ignored.
+- **Fix: a SETUP naming RTP port 0** made ffmpeg exit, and the error did not say why. The port from the TV's
+  capabilities is used instead.
+- **Fix: lines ending in LF instead of CRLF** were not understood, so the connection never got as far as playing.
+
 ## 0.10.1-alpha.2
 
 Alpha build for testers: 0.10.1-alpha.1 plus the fixes below. Not run against a real TV yet.
