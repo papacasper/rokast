@@ -509,6 +509,15 @@ fn stuck_wfd_hint(name: &str, err: &str, after: &Map<String, Value>) -> Option<S
     ))
 }
 
+/// Wi-Fi power saving on the group iface can stall the stream for seconds (GitHub issue #60). The iface is new each
+/// session, so it is turned off after each join. A driver that refuses is no reason to stop.
+fn power_save_off(r: &mut dyn Radio, iface: &str, say: &dyn Fn(&str)) {
+    match r.sh(&["sudo", "iw", "dev", iface, "set", "power_save", "off"], true, SH) {
+        Ok(_) => say(&format!("p2p: Wi-Fi power saving off on {iface}")),
+        Err(e) => say(&format!("note: could not turn off Wi-Fi power saving on {iface}: {e}")),
+    }
+}
+
 /// Join the TV's Wi-Fi Direct group with the patched supplicant; the group iface (no IP yet).
 ///
 /// Says "p2p: joined on attempt N/T" (tests/live_join_soak.sh reads it). Any failed attempt is kept as evidence in
@@ -540,6 +549,7 @@ pub fn connect(
                 }
                 let at = log.save(&format!("joined on attempt {n}"), &env, None, KEEP);
                 say(&format!("p2p: joined on attempt {n}/{tries}{}", details("failed attempts", at)));
+                power_save_off(r, &iface, say);
                 return Ok(iface);
             }
             Ok(false) => {}

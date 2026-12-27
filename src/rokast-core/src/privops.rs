@@ -69,6 +69,7 @@ enum Op {
     IwAdd { wifi: String, iface: String },
     IwType { iface: String },
     IwDel { iface: String },
+    IwPowerSaveOff { iface: String },
     IpAddr { iface: String, mac: String },
     IpUp { iface: String },
     IpFlush { iface: String },
@@ -421,6 +422,7 @@ fn shape_ok(op: &Op) -> Result<(), String> {
         }
         Op::IwType { iface }
         | Op::IwDel { iface }
+        | Op::IwPowerSaveOff { iface }
         | Op::IpUp { iface }
         | Op::IpFlush { iface }
         | Op::DhcpcdStop { iface } => group_iface(iface),
@@ -533,6 +535,9 @@ fn parse_inner(argv: &[&str]) -> Result<Op, String> {
     }
     if let ["iw", "dev", iface, "del"] = a {
         return Ok(Op::IwDel { iface: (*iface).into() });
+    }
+    if let ["iw", "dev", iface, "set", "power_save", "off"] = a {
+        return Ok(Op::IwPowerSaveOff { iface: (*iface).into() });
     }
     if let ["ip", "link", "set", iface, "address", mac] = a {
         return Ok(Op::IpAddr { iface: (*iface).into(), mac: (*mac).into() });
@@ -659,6 +664,10 @@ fn execute(op: &Op, timeout: Duration) -> Result<CmdResult, String> {
         Op::IwDel { iface } => {
             let iw = tool("iw")?;
             Ok(run_cmd(&[iw], &["dev", iface, "del"], timeout, &[]))
+        }
+        Op::IwPowerSaveOff { iface } => {
+            let iw = tool("iw")?;
+            Ok(run_cmd(&[iw], &["dev", iface, "set", "power_save", "off"], timeout, &[]))
         }
         Op::IpAddr { iface, mac } => {
             let ip = tool("ip")?;
@@ -1405,6 +1414,12 @@ mod tests {
         allows(&["sudo", "iw", "dev", "wlo1", "interface", "add", "p2p-wlo1-mir", "type", "__p2pcl"]);
         allows(&["sudo", "iw", "dev", "wlp0s20f3", "interface", "add", "p2p-wlp0s20f3x", "type", "__p2pcl"]);
         allows(&["sudo", "iw", "dev", "p2p-wlo1-mir", "set", "type", "__p2pcl"]);
+        allows(&["sudo", "iw", "dev", "p2p-wlo1-mir", "set", "power_save", "off"]);
+        // only off, and only on rokast's own interface
+        for iface in ["wlo1", "p2p-dev-wlo1"] {
+            rejects(&["sudo", "iw", "dev", iface, "set", "power_save", "off"]);
+        }
+        rejects(&["sudo", "iw", "dev", "p2p-wlo1-mir", "set", "power_save", "on"]);
         allows(&["sudo", "ip", "link", "set", "p2p-wlo1-mir", "address", "02:11:22:33:44:55"]);
         allows(&["sudo", "ip", "link", "set", "p2p-wlo1-mir", "up"]);
         allows(&["sudo", "rm", "-rf", "/run/rokast"]);
