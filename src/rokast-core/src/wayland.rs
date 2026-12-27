@@ -345,6 +345,15 @@ pub fn has_videoconvertscale() -> bool {
     crate::proc::run(&["gst-inspect-1.0", "videoconvertscale"], &[], Duration::from_secs(30)).is_none_or(|o| o.ok())
 }
 
+/// What pipewiresrc is asked for, best first. It doesn't say what shape the pixels have, and with nothing asked
+/// GStreamer settles on the lowest value it can write, 1/2147483647: the scaler below then adds no borders (the picture
+/// is stretched over the whole TV) or borders larger than the frame (it is never filled in). So square pixels come
+/// first; the request without a shape stays last, for a PipeWire that doesn't take the first.
+fn source_caps(size: &str, fps: u32) -> String {
+    let ask = |shape: &str| format!("video/x-raw{size},max-framerate={fps}/1{shape};video/x-raw{size}{shape}");
+    format!("{};{}", ask(",pixel-aspect-ratio=1/1"), ask(""))
+}
+
 /// PipeWire stream -> raw I420 frames of exactly width x height on stdout, at most `fps` of them a second: one per
 /// screen update, as it happens. ffmpeg stamps them on arrival and evens them out to `fps` (capture.rs), so nothing
 /// here retimes frames: a videorate here picked frames by arrival time in a thread that was also converting them,
@@ -400,7 +409,7 @@ pub fn gst_cmd(
     #[rustfmt::skip]
     v.extend([
         format!("path={node}"), "do-timestamp=true".into(), "keepalive-time=100".into(), "always-copy=true".into(),
-        "!".into(), format!("video/x-raw{size},max-framerate={fps}/1;video/x-raw{size}"), "!".into(),
+        "!".into(), source_caps(&size, fps), "!".into(),
     ]);
     v.extend(queue("qcap", 2, true));
     if convertscale {
@@ -431,13 +440,29 @@ mod tests {
         assert!(cmd.iter().any(|a| a == caps));
         assert_eq!(cmd[cmd.len() - 3..], ["fdsink", "fd=1", "sync=false"]);
         // the compositor limits the rate; nothing here retimes frames (ffmpeg evens them out)
-        assert!(cmd.iter().any(|a| a == "video/x-raw,max-framerate=30/1;video/x-raw"));
+        assert!(cmd.iter().any(|a| a.starts_with("video/x-raw,max-framerate=30/1")));
         assert!(!cmd.iter().any(|a| a == "videorate" || a.contains("width=1920,height=1080,max")));
         let q = cmd.iter().position(|a| a == "queue").expect("a queue after the source");
         assert!(cmd[q..q + 6].contains(&"leaky=downstream".to_string()));
         assert!(cmd[q..q + 6].contains(&"name=qcap".to_string()));
         assert!(cmd.iter().any(|a| a == "name=qout"));
         assert!(cmd.iter().any(|a| a == "max-size-buffers=1"));
+    }
+
+    #[test]
+    fn asks_for_square_pixels_first() {
+        // the older request, without a shape, stays as the last choice
+        let cmd = gst_cmd(7, 42, 1920, 1080, 30, None, true);
+        let asked = cmd.iter().find(|a| a.contains("max-framerate")).expect("source caps");
+        assert_eq!(
+            asked.split(';').collect::<Vec<_>>(),
+            [
+                "video/x-raw,max-framerate=30/1,pixel-aspect-ratio=1/1",
+                "video/x-raw,pixel-aspect-ratio=1/1",
+                "video/x-raw,max-framerate=30/1",
+                "video/x-raw",
+            ]
+        );
     }
 
     #[test]
@@ -467,9 +492,10 @@ mod tests {
         let at = cmd
             .iter()
             .position(|a| {
-                a == "video/x-raw,width=1920,height=1080,max-framerate=60/1;video/x-raw,width=1920,height=1080"
+                a.ends_with(";video/x-raw,width=1920,height=1080,max-framerate=60/1;video/x-raw,width=1920,height=1080")
             })
             .expect("size caps");
+        assert!(cmd[at].split(';').all(|c| c.starts_with("video/x-raw,width=1920,height=1080")), "never another size");
         assert_eq!(cmd[at - 1], "!");
         assert!(cmd[at - 2].starts_with("always-copy"), "right after pipewiresrc");
         assert_eq!(cmd[cmd.len() - 3..], ["fdsink", "fd=1", "sync=false"]);
