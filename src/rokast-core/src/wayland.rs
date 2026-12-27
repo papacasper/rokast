@@ -19,9 +19,13 @@ use crate::{proc, Env};
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
+use std::io::Read;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
@@ -461,6 +465,98 @@ pub fn gst_cmd(
     v
 }
 
+/// The frame size in a `pw-dump <node>` answer (`info.params.Format[0].size`).
+pub fn parse_node_size(dump: &str) -> Option<(u32, u32)> {
+    let v: serde_json::Value = serde_json::from_str(dump).ok()?;
+    let size = v.as_array()?.iter().find_map(|o| o.pointer("/info/params/Format/0/size"))?;
+    let n = |k: &str| size.get(k)?.as_u64().and_then(|x| u32::try_from(x).ok());
+    Some((n("width")?, n("height")?))
+}
+
+/// How long `pw-dump` may take, and how long it is left alone when it did not answer several times in a row.
+const DUMP_LIMIT: Duration = Duration::from_secs(2);
+const DUMP_PAUSE: Duration = Duration::from_secs(10);
+
+/// A `pw-dump` that is running. Dropped, it is ended, also when it is a script that started other programs.
+struct PwDump {
+    child: Option<Child>,
+    answer: Receiver<String>,
+}
+
+impl PwDump {
+    fn start(argv: &[String]) -> Option<Self> {
+        let mut child = Command::new(argv.first()?)
+            .args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .ok()?;
+        let mut out = child.stdout.take()?;
+        let (tx, answer) = channel();
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = out.read_to_end(&mut b);
+            let _ = tx.send(String::from_utf8_lossy(&b).into_owned());
+        });
+        Some(PwDump { child: Some(child), answer })
+    }
+}
+
+impl Drop for PwDump {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else { return };
+        // SAFETY: signalling the process group of our own child, which is not yet reaped.
+        unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
+        std::thread::spawn(move || child.wait());
+    }
+}
+
+/// A size that was read, or `Pending`; None: not known.
+pub type Reading = Poll<Option<(u32, u32)>>;
+
+/// Reads the size the portal's stream has right now; a shared window that changes size changes it.
+pub struct NodeSize {
+    argv: Vec<String>,
+    reading: Option<PwDump>, // one at a time
+    asked: Instant,
+    unanswered: u32, // in a row
+}
+
+impl NodeSize {
+    pub fn new(node: u32) -> Self {
+        let argv = vec!["pw-dump".to_string(), node.to_string()];
+        NodeSize { argv, reading: None, asked: Instant::now(), unanswered: 0 }
+    }
+
+    /// Never waits, since the session loop calls it: starts `pw-dump`, and is `Pending` until that has answered. None
+    /// when it is missing or does not answer in time.
+    pub fn poll(&mut self) -> Reading {
+        if self.reading.is_none() {
+            if self.unanswered >= 3 && self.asked.elapsed() < DUMP_PAUSE {
+                return Poll::Ready(None);
+            }
+            self.asked = Instant::now();
+            self.reading = PwDump::start(&self.argv);
+        }
+        let Some(dump) = &self.reading else { return Poll::Ready(None) };
+        let size = match dump.answer.try_recv() {
+            Ok(text) => {
+                self.unanswered = 0;
+                parse_node_size(&text)
+            }
+            Err(_) if self.asked.elapsed() < DUMP_LIMIT => return Poll::Pending,
+            Err(_) => {
+                self.unanswered += 1;
+                None
+            }
+        };
+        self.reading = None;
+        Poll::Ready(size)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,6 +565,41 @@ mod tests {
 
     fn env_of(pairs: &[(&str, &str)]) -> Env {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn node_size_from_pw_dump() {
+        let dump = r#"[{"id":108,"type":"PipeWire:Interface:Node","info":{"state":"running","params":{"EnumFormat":[],
+            "Format":[{"mediaType":"video","format":"BGRA","size":{"width":890,"height":970},
+            "maxFramerate":{"num":30,"denom":1}}]}}}]"#;
+        assert_eq!(parse_node_size(dump), Some((890, 970)));
+        assert_eq!(parse_node_size(r#"[{"id":1,"info":{"params":{"Format":[]}}}]"#), None);
+        assert_eq!(parse_node_size("not json"), None);
+    }
+
+    #[test]
+    fn a_pw_dump_that_never_answers_is_ended_and_asked_less_often() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls = dir.path().join("calls");
+        let mut n = NodeSize::new(1);
+        n.argv = vec!["sh".into(), "-c".into(), format!("echo >> {}; sleep 60; :", calls.display())];
+        let count = || std::fs::read_to_string(&calls).unwrap_or_default().len();
+        for i in 1..=3 {
+            assert_eq!(n.poll(), Poll::Pending);
+            while count() < i {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(n.poll(), Poll::Pending, "the same one is still running");
+            n.asked = Instant::now() - DUMP_LIMIT;
+            assert_eq!(n.poll(), Poll::Ready(None));
+        }
+        assert_eq!(n.poll(), Poll::Ready(None), "left alone for a while");
+        assert_eq!(count(), 3);
+        n.asked = Instant::now() - DUMP_PAUSE;
+        assert_eq!(n.poll(), Poll::Pending, "asked again");
+        n.argv = vec!["/nonexistent/pw-dump".into()];
+        (n.reading, n.unanswered) = (None, 0);
+        assert_eq!(n.poll(), Poll::Ready(None), "not installed");
     }
 
     #[test]

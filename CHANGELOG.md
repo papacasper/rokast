@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: the picture on the TV could freeze when a shared window changed size on Wayland** (GitHub issue #22). rokast now
+  reads the size of the shared window with `pw-dump` (part of PipeWire's tools) and restarts the capture when the window
+  has a new size. The connection to the TV stays.
+
 ## 0.10.1-alpha.8
 
 - **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the

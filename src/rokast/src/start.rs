@@ -230,7 +230,7 @@ impl Link for RealLink<'_> {
         let begin = |(cmd, feeder, what): &Stream| -> Result<(), String> {
             // one stream at a time: the old one holds the port the new one sends from
             drop(ff.borrow_mut().take());
-            let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone())
+            let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone(), cast.map(|c| c.node))
                 .map_err(|e| format!("ffmpeg: {e}"))?;
             *ff.borrow_mut() = Some((capture, what.clone()));
             status("streaming", what);
