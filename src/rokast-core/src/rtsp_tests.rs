@@ -292,3 +292,78 @@ fn session_ids_and_ports_are_in_range() {
     assert_eq!(src.session.len(), 8);
     assert!((20000..30000).contains(&src.server_port));
 }
+
+#[test]
+fn a_pause_stops_the_stream_and_the_next_play_starts_it_again() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (_, mut r, mut w) = handshake(port);
+        w.write_all(b"PAUSE rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 4\r\n\r\n").unwrap();
+        let pause = Msg::read(&mut r).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        w.write_all(b"PLAY rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 5\r\n\r\n").unwrap();
+        let play = Msg::read(&mut r).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        (pause.start, play.start)
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec![], &log);
+    let seen = RefCell::new(Vec::new()); // "is it playing", each time that changes
+    let t0 = Instant::now();
+    let mut poll = |playing: bool| {
+        if seen.borrow().last() != Some(&playing) {
+            seen.borrow_mut().push(playing);
+        }
+        if t0.elapsed() > Duration::from_secs(10) {
+            Err(Fail::Err("timeout".into()))
+        } else {
+            Ok(())
+        }
+    };
+    let mut plays = 0;
+    let mut on_play = |_: &Negotiated, _: &str, _: u16| {
+        plays += 1;
+        Ok(())
+    };
+    assert_eq!(src.serve(&l, &mut poll, &mut on_play), Ok(()));
+    let (pause, play) = sink.join().unwrap();
+    assert!(pause.starts_with("RTSP/1.0 200") && play.starts_with("RTSP/1.0 200"));
+    assert_eq!(plays, 2);
+    assert_eq!(seen.into_inner(), vec![false, true, false, true]);
+}
+
+#[test]
+fn a_setup_for_port_0_keeps_the_port_from_the_capabilities() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (_, mut r, mut w) = handshake(port);
+        let setup = b"SETUP rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 4\r\n\
+                      Transport: RTP/AVP/UDP;unicast;client_port=0\r\n\r\n";
+        w.write_all(setup).unwrap();
+        Msg::read(&mut r).unwrap()
+    });
+    let logs = RefCell::new(vec![]);
+    let log = |m: &str| logs.borrow_mut().push(m.to_string());
+    let mut src = Source::new(vec![], &log);
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    assert_eq!(src.serve(&l, &mut poll, &mut |_, _, _| Ok(())), Ok(()));
+    let answer = sink.join().unwrap();
+    assert!(answer.headers["transport"].contains("client_port=19000;"), "{answer:?}");
+    assert_eq!(src.negotiated.as_ref().unwrap().rtp_port, 19000);
+    assert!(logs.borrow().iter().any(|l| l.contains("RTP port 0")));
+}
+
+#[test]
+fn lines_may_end_in_a_bare_lf() {
+    let text = "\r\nRTSP/1.0 200 OK\nCSeq: 1\nContent-Length: 4\n\nbodyOPTIONS * RTSP/1.0\nCSeq: 2\n\n";
+    let mut r = BufReader::new(text.as_bytes());
+    let answer = Msg::read(&mut r).unwrap();
+    assert_eq!((answer.start.as_str(), answer.cseq(), answer.body.as_str()), ("RTSP/1.0 200 OK", 1, "body"));
+    let next = Msg::read(&mut r).unwrap();
+    assert_eq!((next.method(), next.cseq()), ("OPTIONS", 2));
+    assert!(Msg::read(&mut r).is_err());
+}

@@ -9,6 +9,7 @@ cargo test -q --workspace --locked
 bash tests/parity/run.sh
 bash tests/parity/cli.sh
 bash tests/test_start_order.sh
+bash tests/test_promote.sh
 (cd ui && cargo test -q --locked)
 for f in scripts/* packaging/stage packaging/supplicant packaging/deb/build-deb packaging/deb/postinst packaging/rpm/build-rpm packaging/aur/update; do
     bash -n "$f"

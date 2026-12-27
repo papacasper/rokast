@@ -63,6 +63,12 @@ exec dbus-run-session -- bash -c '
     fi
     for f in selftest click compositor portal-backend; do echo "== $f"; tail -60 "$log/$f.log"; done
     for f in /tmp/wayland-test/*.log; do grep -il "error\|fail" "$f" >/dev/null && { echo "== $f (errors)"; grep -i "error\|fail" "$f" | tail -15; }; done
+    # KWin screencasts only with OpenGL compositing, which needs a GPU. Without one the portal refuses with exactly this:
+    # report a skip, so any other KDE failure shows as one.
+    if [ "'"$desk"'" = kde ] && [ "$rc" != 0 ] && grep -q "Unsupported compositing type" "$log/portal-backend.log"; then
+        echo "::notice::wayland_desktop: SKIPPED kde '"$screen"': KWin cannot screencast without a GPU"
+        rc=0
+    fi
     echo "wayland_desktop: selftest exit $rc on '"$desk $screen"'"
     exit "$rc"
 ' "$repo" "${compositor[@]}"
