@@ -262,7 +262,11 @@ impl Extender {
             Ok(m) => Ok(Some((m, "full".into()))),
             Err(why) => {
                 self.restore();
-                let m = self.basic(w, h).inspect_err(|_| self.restore())?;
+                // both reasons: the full one is the only clue to why the port did not come up (issue #27)
+                let m = self.basic(w, h).map_err(|basic| {
+                    self.restore();
+                    format!("{basic}; before that, a full second screen failed: {why}")
+                })?;
                 Ok(Some((m, format!("basic: {why}"))))
             }
         }
@@ -424,6 +428,18 @@ mod tests {
         assert_eq!(parse_side(""), Ok("right"));
         assert_eq!(parse_side("above"), Ok("above"));
         assert!(parse_side("up").is_err());
+    }
+
+    #[test]
+    fn says_why_both_ways_failed() {
+        // no such X display (or no xrandr at all): neither way can work, and nothing is changed
+        let t = tempfile::tempdir().unwrap();
+        let env: Env = [("XDG_RUNTIME_DIR".to_string(), t.path().to_string_lossy().into_owned())].into();
+        let mut x = Extender::new("extend", "right", ":987", &env).unwrap();
+        let anchor = Monitor { name: "eDP-1".into(), width: 1920, height: 1200, x: 0, y: 0, primary: true };
+        let e = x.apply(&anchor, 1920, 1080).unwrap_err();
+        let (basic, full) = e.split_once("; before that, a full second screen failed: ").expect(&e);
+        assert!(basic.contains("xrandr") && full.contains("xrandr"), "{e}");
     }
 
     #[test]
