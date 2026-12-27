@@ -197,3 +197,15 @@ It doesn't replace or touch the system `wpa_supplicant`.
 - UIBC (remote input from the TV) is not implemented.
 - If a future Roku OS rejects these IEs, re-capture a working phone and update `assoc_ies()`.
   The test pins the layout.
+
+## Safety
+
+- **Only your own TV can be selected.** A Wi-Fi Direct peer is only connectable if a Roku on your
+  own LAN (answering Roku ECP on port 8060) reports the same name *and* a Wi-Fi MAC matching the
+  peer's P2P address. Neighbours' TVs that are merely in radio range are never used.
+  With `TV_MAC` (or `--mac`) you vouch for the TV yourself: rokast uses only the TV with that address, without the
+  network check. Copy it from the TV's own screen. A TV is remembered (`known-tvs.json`) only after it has played
+  rokast's stream, so a neighbour's TV never gets in by accident.
+- The RTSP listener is bound to the Wi-Fi Direct interface only (`SO_BINDTODEVICE`), never the LAN.
+- DHCP on the TV link installs no default route and no DNS servers.
+- Everything is removed on exit: the patched supplicant, the P2P interface and the DHCP client.

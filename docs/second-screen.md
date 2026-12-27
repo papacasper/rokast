@@ -2,6 +2,8 @@
 
 [Back to the README](../README.md)
 
+![A Linux Mint desktop extended onto the TV: laptop screen on the left, TV on the right](../assets/screenshot-extend.jpg)
+
 With `SCREEN=extend` (the app's **TV as a second screen** switch) the TV becomes an extra screen beside the laptop
 instead of a copy of it: drag a window (or a video) to the right edge and it shows on the TV only, while the laptop
 keeps its own desktop. `EXTEND_SIDE` puts it `left`, `above` or `below` instead. When mirroring stops the screen goes
