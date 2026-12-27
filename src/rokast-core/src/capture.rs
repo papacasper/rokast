@@ -663,7 +663,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     }
     let (w, h, fps) = (n.width, n.height, n.fps.to_string());
     if o.source == "raw" {
-        // frames come as the screen updates (wayland.rs): stamp each on arrival; the output side makes that CFR
+        // frames come as the screen updates (wayland.rs): stamp each on arrival
         add(&["-use_wallclock_as_timestamps", "1"]);
         add(&["-f", "rawvideo", "-pix_fmt", "yuv420p", "-video_size", &format!("{w}x{h}")]);
         add(&["-framerate", &fps, "-i", "pipe:0"]);
@@ -704,11 +704,9 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     if let Some(vf) = vf.as_deref() {
         add(&["-vf", vf]);
     }
-    if o.source == "raw" {
-        // constant frame rate from arrival times: ffmpeg repeats or drops a frame only once the stream is more than
-        // a frame off, so a steady 60 fps source passes through one to one and a static screen is filled in
-        add(&[if o.old_ffmpeg { "-vsync" } else { "-fps_mode:v" }, "cfr", "-r:v", &fps]);
-    }
+    // No constant frame rate (ffmpeg's default for RTP too): while the link takes no packets ffmpeg stands still, and it
+    // filled that time with copies, sent before the newer pictures, so the TV fell further and further behind.
+    add(&[if o.old_ffmpeg { "-vsync" } else { "-fps_mode:v" }, "vfr"]);
     let b = o.bitrate.as_str();
     match o.encoder.as_str() {
         "h264_nvenc" => add(&[

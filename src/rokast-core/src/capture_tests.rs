@@ -226,7 +226,7 @@ fn test_raw_stdin_input_for_wayland() {
     let i = idx(&cmd, "rawvideo");
     let want = ["rawvideo", "-pix_fmt", "yuv420p", "-video_size", "1280x720", "-framerate", "60", "-i", "pipe:0"];
     assert_eq!(&cmd[i..i + 9], want);
-    // frames arrive as the screen updates: stamped on arrival, made constant-rate on the way out
+    // frames arrive as the screen updates: stamped on arrival
     assert_eq!(cmd[i - 3..i], ["-use_wallclock_as_timestamps", "1", "-f"]);
     // already exactly 1280x720 from GStreamer: no second scale
     assert!(!cmd.iter().any(|a| a == "-vf"));
@@ -234,10 +234,19 @@ fn test_raw_stdin_input_for_wayland() {
     let cmd = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &timed);
     assert_eq!(at(&cmd, "-loglevel"), "info");
     assert!(cmd.iter().any(|a| a == "-debug_ts"));
-    assert_eq!(at(&cmd, "-fps_mode:v"), "cfr");
-    assert_eq!(at(&cmd, "-r:v"), "60");
     let x11 = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &Opts::default());
-    assert!(!x11.iter().any(|a| a == "-fps_mode:v" || a == "-use_wallclock_as_timestamps"));
+    assert!(!x11.iter().any(|a| a == "-use_wallclock_as_timestamps"));
+}
+
+#[test]
+fn ffmpeg_makes_no_copies_of_the_screen() {
+    // at a constant rate it fills the time in which the link took nothing, and the TV falls behind
+    for source in ["raw", "x11"] {
+        let o = Opts { source: source.into(), ..Opts::default() };
+        let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &o);
+        assert_eq!(at(&cmd, "-fps_mode:v"), "vfr", "{source}");
+        assert!(!cmd.iter().any(|a| a == "-r:v"), "ffmpeg refuses a rate together with vfr");
+    }
 }
 
 #[test]
@@ -245,8 +254,7 @@ fn test_old_ffmpeg_uses_vsync_not_fps_mode() {
     let o = Opts { source: "raw".into(), old_ffmpeg: true, ..Opts::default() };
     let cmd = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &o);
     assert!(!cmd.iter().any(|a| a.starts_with("-fps_mode")), "ffmpeg before 5.1 rejects -fps_mode");
-    assert_eq!(at(&cmd, "-vsync"), "cfr");
-    assert_eq!(at(&cmd, "-r:v"), "60");
+    assert_eq!(at(&cmd, "-vsync"), "vfr");
 }
 
 #[test]

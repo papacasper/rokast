@@ -190,7 +190,7 @@ pub fn run(
         monitor: monitor.clone(),
         audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"])?,
         source: if cast.is_some() { "raw" } else { "x11" }.into(),
-        old_ffmpeg: cast.is_some() && !capture::has_fps_mode(),
+        old_ffmpeg: !capture::has_fps_mode(),
         input_queue: capture::input_queue_ok(),
         out: Some(out.clone()),
         seconds: Some(seconds),

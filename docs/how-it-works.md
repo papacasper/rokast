@@ -119,8 +119,11 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    which writes raw I420 frames of exactly the negotiated size into ffmpeg's stdin, one per screen update (the
    compositor is asked for at most the negotiated rate). The capture queue holds 2 buffers and drops the oldest when
    conversion falls behind, so PipeWire is not blocked (a blocked consumer makes the compositor keep extra buffers).
-   The queue in front of the pipe holds 1. ffmpeg stamps frames on arrival and makes the rate constant
-   (`-fps_mode cfr`); the video input queue is 2 packets, not the default 8. Wayland frames are already the negotiated
+   The queue in front of the pipe holds 1. ffmpeg stamps frames on arrival and makes no copies of its own
+   (`-fps_mode vfr`, on X11 too): at a constant rate it filled the time in which a slow link took nothing with copies,
+   and the TV fell further and further behind. When the desktop sends nothing new,
+   only `keepalive-time` repeats the picture of a still Wayland screen, about 10 frames a second.
+   The video input queue is 2 packets, not the default 8. Wayland frames are already the negotiated
    size, so ffmpeg does not scale them a second time. The encode and RTP side is the same low-delay setup on X11:
    no B-frames, no lookahead, a 1 second GOP (shorter does not cut steady-state delay when there are no B-frames, and
    it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
@@ -131,7 +134,7 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`). `keepalive-time`
    makes PipeWire repeat the last frame on a static screen, so the TV keeps getting a steady stream. Older tools get
    the same chain with other spellings, asked of the tools themselves at start (`capture::has_fps_mode`,
-   `wayland::has_videoconvertscale`): ffmpeg before 5.1 has `-vsync cfr` for `-fps_mode cfr`, and GStreamer before
+   `wayland::has_videoconvertscale`): ffmpeg before 5.1 has `-vsync vfr` for `-fps_mode vfr`, and GStreamer before
    1.22 has `videoconvert ! videoscale` for `videoconvertscale` (Ubuntu 22.04: ffmpeg 4.4, GStreamer 1.20). `rokast
    doctor` says when it falls back, and it warns when this computer's Wi-Fi channel and the TV's Wi-Fi Direct group
    channel differ.

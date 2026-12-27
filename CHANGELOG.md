@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: on a link slower than the stream, the picture fell further and further behind.** ffmpeg filled the time in which
+  the link took nothing with copies of the last picture. rokast now sends only the pictures it has. A still Wayland
+  screen can go out at about 10 pictures a second instead of the full rate, when the desktop sends nothing new.
+
 ## 0.10.1-alpha.5
 
 - **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now
