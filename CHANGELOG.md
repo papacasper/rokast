@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Fix: `rokast update` could fail on a .deb install and leave it half installed** when `/etc/sudoers.d/rokast` had
+  been changed (GitHub issue #27): apt asked what to do with it and got no answer. Your file is now kept. This
+  applies to updates made from a version that has this fix.
+
 - **Fix: on Debian, `rokast doctor` said `wpa_cli`, `dhcpcd` and `iw` were not installed when they were.** Debian keeps
   them in `/usr/sbin`, which is not on a normal user's PATH. rokast now looks there too, also when it runs `iw` itself.
 
