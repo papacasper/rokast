@@ -7,9 +7,13 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const ECP_TIMEOUT: Duration = Duration::from_millis(1500);
+/// The longest we read one answer and the most we take of it: any device on the network can be the one that answers,
+/// and the scan waits for all of them. A TV's device-info is a few KB, at once.
+const ECP_TOTAL: Duration = Duration::from_millis(4500);
+const ECP_MAX: usize = 256 << 10;
 
 /// Run a command (at most 30 s); stdout trimmed. A `sudo …` is not run as its own sudo: it goes to the
 /// one privileged helper for this process (privops), so the password is asked at most once.
@@ -74,6 +78,11 @@ pub fn tag(xml: &str, k: &str) -> String {
     rest.find(&format!("</{k}>")).map(|j| rest[..j].to_string()).unwrap_or_default()
 }
 
+/// A name another device gave us, fit for the terminal and the log: no control characters, at most 100 characters.
+fn clean(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(100).collect()
+}
+
 /// A device-info answer -> the Roku, if it reports a wifi MAC.
 pub fn parse_device_info(ip: &str, xml: &str) -> Option<Roku> {
     let mac = tag(xml, "wifi-mac").to_lowercase();
@@ -82,7 +91,8 @@ pub fn parse_device_info(ip: &str, xml: &str) -> Option<Roku> {
         n if n.is_empty() => tag(xml, "friendly-device-name"),
         n => n,
     };
-    Some(Roku { ip: ip.into(), name, model: tag(xml, "model-name"), wifi_mac: mac, p2p_mac })
+    let model = clean(&tag(xml, "model-name"));
+    Some(Roku { ip: ip.into(), name: clean(&name), model, wifi_mac: mac, p2p_mac })
 }
 
 /// GET http://ip:8060/query/<what>; the body, or None on any failure.
@@ -92,12 +102,22 @@ pub fn ecp_get(ip: &str, what: &str) -> Option<String> {
 
 fn http_get(addr: SocketAddr, path: &str) -> Option<String> {
     let mut s = TcpStream::connect_timeout(&addr, ECP_TIMEOUT).ok()?;
-    s.set_read_timeout(Some(ECP_TIMEOUT)).ok()?;
     s.set_write_timeout(Some(ECP_TIMEOUT)).ok()?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
     s.write_all(req.as_bytes()).ok()?; // one write: some embedded HTTP servers read only the first segment
-    let mut buf = Vec::new();
-    let _ = s.read_to_end(&mut buf); // a read timeout after the body still leaves the body in buf
+    let end = Instant::now() + ECP_TOTAL;
+    let (mut buf, mut part) = (Vec::new(), [0; 8192]);
+    while buf.len() < ECP_MAX {
+        let left = end.saturating_duration_since(Instant::now()).min(ECP_TIMEOUT);
+        if left.is_zero() || s.set_read_timeout(Some(left)).is_err() {
+            break;
+        }
+        match s.read(&mut part) {
+            Ok(n @ 1..) => buf.extend_from_slice(&part[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => break, // the end, or a read timeout: what came before it is in buf
+        }
+    }
     let text = String::from_utf8_lossy(&buf);
     let (head, body) = text.split_once("\r\n\r\n")?;
     head.split_whitespace().nth(1).filter(|c| *c == "200")?;
@@ -321,6 +341,47 @@ mod tests {
         let missing = serve("HTTP/1.1 404 Not Found\r\n\r\nnope");
         assert_eq!(http_get(missing, "/query/device-info"), None);
         assert_eq!(ecp_get("not an ip", "device-info"), None);
+    }
+
+    /// A server that answers with `part` again and again, `pause` between them, for at most 10 s or 64 MB.
+    fn serve_on(part: &'static [u8], pause: Duration) -> SocketAddr {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let _ = c.read(&mut [0; 512]);
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+            let (t0, mut sent) = (Instant::now(), 0);
+            while t0.elapsed() < Duration::from_secs(10) && sent < 64 << 20 && c.write_all(part).is_ok() {
+                sent += part.len();
+                std::thread::sleep(pause);
+            }
+        });
+        addr
+    }
+
+    #[test]
+    fn an_answer_has_a_largest_size() {
+        let body = http_get(serve_on(&[b'x'; 65536], Duration::ZERO), "/query/device-info").unwrap();
+        assert!(body.len() < ECP_MAX + 8192, "{} bytes", body.len());
+    }
+
+    #[test]
+    fn an_answer_has_a_longest_time() {
+        let t0 = Instant::now();
+        // what came until then still counts
+        assert!(http_get(serve_on(b"x", Duration::from_millis(200)), "/query/device-info").unwrap().len() > 5);
+        assert!(t0.elapsed() < Duration::from_secs(7), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn names_without_control_characters() {
+        let xml =
+            INFO.replace("Living Room", "\x1b]0;x\x07T\u{e9}l\u{e9} \u{9b}2J\n1").replace("Roku TV", "\x1b[31mRoku");
+        let r = parse_device_info("x", &xml).unwrap();
+        assert_eq!((r.name.as_str(), r.model.as_str()), ("]0;xT\u{e9}l\u{e9} 2J1", "[31mRoku"));
+        let long = parse_device_info("x", &INFO.replace("Living Room", &"\u{e9}".repeat(9000))).unwrap();
+        assert_eq!(long.name.chars().count(), 100);
     }
 
     #[test]

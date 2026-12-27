@@ -26,6 +26,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **ffmpeg is stopped whenever its stream is dropped or replaced**, so it cannot be left capturing and sending the
   screen.
 
+- **The search for TVs takes only so much from one device.** An answer on the home network now has a largest size
+  (256 KB) and a longest time (4.5 seconds), and control characters are taken out of the TV's name and model, which are
+  cut at 100 characters.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a
