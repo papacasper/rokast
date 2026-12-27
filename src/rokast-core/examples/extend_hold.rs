@@ -12,7 +12,7 @@ fn main() {
     let env = rokast_core::env();
     let display = env.get("DISPLAY").cloned().unwrap_or_else(|| ":0".into());
     stop::install();
-    if extend::recover(&env) {
+    if extend::recover(&env) == Ok(true) {
         println!("recovered");
     }
     let mon =

@@ -1,7 +1,7 @@
 //! `rokast start [name]`: find the TV, join its Wi-Fi Direct group, stream until stopped.
 use crate::{die, Ctx};
 use rokast_core::audio::{self, Router};
-use rokast_core::capture::{self, Monitor, Opts, Pipeline};
+use rokast_core::capture::{self, Capture, Monitor, Opts};
 use rokast_core::conf::{self, Conf};
 use rokast_core::extend::{self, Extender};
 use rokast_core::fit::{self, Fitter};
@@ -13,18 +13,21 @@ use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
 use rokast_core::{ctrl, lan, p2p::Roku, update};
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::process::exit;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// Machine-readable progress line (the UI keys off these):
-/// scanning, sharing (Wayland screen picker), joining, retrying, waiting, streaming, stopped, error.
+/// scanning, sharing (Wayland screen picker), joining, retrying, waiting, streaming, restarting (the capture only,
+/// then streaming again), reconnecting, stopped, error.
 fn status(state: &str, detail: &str) {
-    println!("status: {state}{}", if detail.is_empty() { String::new() } else { format!(" {detail}") });
+    say(&format!("status: {state}{}", if detail.is_empty() { String::new() } else { format!(" {detail}") }));
 }
 
+/// A closed terminal or pipe must not end the session early: println! would panic there, before the teardown.
 fn say(m: &str) {
-    println!("{m}");
+    let _ = writeln!(std::io::stdout(), "{m}");
 }
 
 struct RealLink<'a> {
@@ -60,8 +63,8 @@ impl Link for RealLink<'_> {
         });
         let mut lease: Option<Receiver<_>> = Some(rx);
         let mut deadline: Option<Instant> = None;
-        // ffmpeg once the TV plays, shared with `poll`, which notices when it exits (it used to freeze the picture)
-        let ff: RefCell<Option<Pipeline>> = RefCell::new(None);
+        // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
+        let ff: RefCell<Option<(Capture, String)>> = RefCell::new(None);
         let lost = Cell::new(false);
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
@@ -71,10 +74,17 @@ impl Link for RealLink<'_> {
                 say("wfd: the TV paused: nothing is sent until it plays again");
                 status("waiting", "");
             }
-            if let Some(p) = ff.borrow_mut().as_mut() {
-                if let Ok(Some(st)) = p.ffmpeg().try_wait() {
-                    lost.set(true); // session.rs joins the TV again: a restarted ffmpeg alone left the Roku silent
-                    return Err(capture::ffmpeg_lost(&st.to_string()).into());
+            if let Some((capture, streaming)) = ff.borrow_mut().as_mut() {
+                match capture.check() {
+                    Ok(None) => {}
+                    Ok(Some(why)) => {
+                        status("restarting", &format!("the screen capture: {why}"));
+                        status("streaming", streaming);
+                    }
+                    Err(e) => {
+                        lost.set(true); // session.rs joins the TV again
+                        return Err(e.into());
+                    }
                 }
             }
             if let Some(rx) = &lease {
@@ -105,9 +115,9 @@ impl Link for RealLink<'_> {
         let begin = |(cmd, feeder, what): &Stream| -> Result<(), String> {
             // one stream at a time: the old one holds the port the new one sends from
             drop(ff.borrow_mut().take());
-            let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
-            let pipeline = capture::start(cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
-            *ff.borrow_mut() = Some(pipeline);
+            let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone())
+                .map_err(|e| format!("ffmpeg: {e}"))?;
+            *ff.borrow_mut() = Some((capture, what.clone()));
             status("streaming", what);
             Ok(())
         };
@@ -217,9 +227,7 @@ impl Link for RealLink<'_> {
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
         let res = src.serve(&l, &mut poll, &mut on_play);
-        if let Some(mut p) = ff.into_inner() {
-            p.terminate(Duration::from_secs(5));
-        }
+        drop(ff); // stops the capture
         self.lost = lost.get();
         self.router.restore(); // before a retry joins again, and so the laptop has its sound back at once
         self.fitter.restore();
@@ -279,12 +287,16 @@ fn steps(
     say(&format!("encoder: {}", enc.describe()));
     stop::check()?;
     let router = Router::new(&conf["AUDIO"], &ctx.env)?; // a bad AUDIO= fails here, before joining
-    if audio::recover(&ctx.env) {
-        say("audio: put back the sound routing a previous session left behind");
+    match audio::recover(&ctx.env) {
+        Ok(true) => say("audio: put back the sound routing a previous session left behind"),
+        Ok(false) => {}
+        Err(e) => say(&format!("audio: the sound routing a previous session left behind was not put back: {e}")),
     }
     let fitter = Fitter::new(&conf["FIT"], &conf["DISPLAY"], &ctx.env)?; // so does a bad FIT=
-    if fit::recover(&ctx.env) {
-        say("fit: put back the screen mode a previous session left behind");
+    match fit::recover(&ctx.env) {
+        Ok(true) => say("fit: put back the screen mode a previous session left behind"),
+        Ok(false) => {}
+        Err(e) => say(&format!("fit: the screen mode a previous session left behind was not put back: {e}")),
     }
     if fitter.mode == "match" && mode == "wayland" {
         say("fit: FIT=match works on X11 only; on Wayland the picture keeps black bars");
@@ -293,8 +305,10 @@ fn steps(
     conf::check_bitrate(&conf["BITRATE"])?;
     conf::audio_delay(&conf["AUDIO_DELAY"])?;
     let extender = Extender::new(&conf["SCREEN"], &conf["EXTEND_SIDE"], &conf["DISPLAY"], &ctx.env)?;
-    if extend::recover(&ctx.env) {
-        say("extend: removed the TV screen a previous session left behind");
+    match extend::recover(&ctx.env) {
+        Ok(true) => say("extend: removed the TV screen a previous session left behind"),
+        Ok(false) => {}
+        Err(e) => say(&format!("extend: the TV screen a previous session left behind was not removed: {e}")),
     }
     // measured only after the recovers above: a screen mode or TV screen a crashed session left behind would
     // otherwise give the wrong size (a cropped picture). Unknown MONITOR fails here, before joining; on Wayland the
@@ -361,6 +375,16 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let mode = ctx.capture_mode(&conf);
     stop::install();
     let session = update::hold_session(&ctx.env); // `rokast update` refuses while this is held
+    match &session {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            // before anything else: steps() would undo the running session's sound and screen as a crashed one's
+            let e = "another rokast session is running (or still stopping); stop it first";
+            status("error", e);
+            die(&format!("error: {e}"));
+        }
+        Err(e) => say(&format!("could not lock {}, going on without: {e}", update::lock_file(&ctx.env).display())),
+        Ok(_) => {}
+    }
     let mut dev = None;
     let res = steps(ctx, &mut conf, mode, (&name, &mac, mac_first), &mut dev);
     let failed = match res {

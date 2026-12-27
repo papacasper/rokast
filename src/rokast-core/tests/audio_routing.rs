@@ -134,9 +134,44 @@ fn test_crash_then_recover() {
     r.route().unwrap();
     std::mem::forget(r); // a crash: neither restore() nor Drop runs
     assert_eq!(w.read()["default"], "rokast");
-    assert!(audio::recover(&w.env));
+    assert_eq!(audio::recover(&w.env), Ok(true));
     w.assert_restored();
-    assert!(!audio::recover(&w.env));
+    assert_eq!(audio::recover(&w.env), Ok(false));
+}
+
+#[test]
+fn test_failed_recover_keeps_the_state() {
+    for what in ["list", "unload-module", "set-default-sink"] {
+        let w = World::new();
+        let mut r = Router::new("tv", &w.env).unwrap();
+        r.route().unwrap();
+        std::mem::forget(r);
+        let saved = w.saved();
+        let mut env = w.env.clone();
+        env.insert("FAKE_PACTL_FAIL".into(), what.into());
+        assert!(audio::recover(&env).expect_err(what).contains("told to fail"), "{what}");
+        assert_eq!(w.saved(), saved, "{what}");
+        assert_eq!(audio::recover(&w.env), Ok(true), "{what}");
+        w.assert_restored();
+    }
+}
+
+#[test]
+fn test_a_new_route_carries_on_a_leftover_state() {
+    // the output before was not the first one, and undoing it failed: a new session must not forget it
+    let w = World::new();
+    let mut s = w.read();
+    s["default"] = json!(HDMI);
+    w.write(&s);
+    let mut r = Router::new("tv", &w.env).unwrap();
+    r.route().unwrap();
+    std::mem::forget(r);
+    let mut r = Router::new("tv", &w.env).unwrap();
+    r.route().unwrap();
+    assert_eq!(w.saved()["default"], HDMI);
+    r.restore();
+    assert_eq!(w.read()["default"], HDMI);
+    assert_eq!(w.read()["modules"], json!({}));
 }
 
 #[test]
@@ -148,7 +183,7 @@ fn test_drop_restores() {
         assert_eq!(w.read()["default"], "rokast");
     } // an early return or a panic in start drops it
     w.assert_restored();
-    assert!(!audio::recover(&w.env));
+    assert_eq!(audio::recover(&w.env), Ok(false));
 }
 
 #[test]

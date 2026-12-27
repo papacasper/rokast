@@ -89,3 +89,88 @@ fn programs_are_looked_up_in_sbin_too() {
     rokast(t.path(), "", &["monitors"], &[("PATH", &path), ("CAPTURE", "x11")]);
     assert_eq!(std::fs::read_to_string(t.path().join("path")).unwrap().trim(), path);
 }
+
+/// `rokast start` with the reader of its output gone, as when its terminal is closed, then a SIGHUP; its exit code.
+fn hang_up(ignored: bool) -> Option<i32> {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    // the search for the TV waits in this `iw` until the signal has been sent
+    let iw = t.path().join("iw");
+    std::fs::write(&iw, "#!/bin/sh\n: > \"$HOME/asked\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.05; done\n").unwrap();
+    std::fs::set_permissions(&iw, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let trap = if ignored { "trap '' HUP; " } else { "" }; // what nohup does
+    let mut p = Command::new("/bin/sh")
+        .args(["-c", &format!("{trap}exec \"$0\" \"$@\""), env!("CARGO_BIN_EXE_rokast")])
+        .args(["start", "--mac", "02:00:00:00:00:01"])
+        .env_clear()
+        .env("PATH", format!("{}:{}", t.path().display(), std::env::var("PATH").unwrap_or_default()))
+        .env("HOME", t.path())
+        .env("XDG_RUNTIME_DIR", t.path())
+        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .env("ROKAST_HELPER", "none") // no password prompt, no root
+        .env("ENCODER", "none") // a start that goes on ends here, before it changes anything
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while !t.path().join("asked").exists() {
+        assert!(p.try_wait().unwrap().is_none(), "ended before the search");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(p.stdout.take());
+    assert!(Command::new("kill").args(["-HUP", &p.id().to_string()]).status().unwrap().success());
+    std::fs::write(t.path().join("go"), "").unwrap();
+    p.wait().unwrap().code()
+}
+
+#[test]
+fn a_closed_terminal_stops_the_session_like_ctrl_c() {
+    assert_eq!(hang_up(false), Some(0)); // None: killed by the signal; 101: a panic on the closed output
+}
+
+#[test]
+fn nohup_still_keeps_the_session_running() {
+    assert_eq!(hang_up(true), Some(1)); // it went on, to the ENCODER error
+}
+
+/// `rokast start` in an empty home, with nothing in PATH.
+fn start(home: &Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_rokast"))
+        .args(["start", "--mac", "02:00:00:00:00:01"])
+        .env_clear()
+        .env("PATH", home)
+        .env("HOME", home)
+        .env("XDG_RUNTIME_DIR", home)
+        .env("ROKAST_CONFIG", home.join("rokast.conf"))
+        .env("ROKAST_HELPER", "none") // no password prompt, no root
+        .env("ENCODER", "libx264")
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_second_start_leaves_the_running_session_alone() {
+    let t = tempfile::tempdir().unwrap();
+    // the running session: its lock, and what it saved to put the sound back later
+    let env = [("XDG_RUNTIME_DIR".to_string(), t.path().display().to_string())].into();
+    let _running = rokast_core::update::hold_session(&env).unwrap();
+    let saved = rokast_core::audio::state_file(&env);
+    std::fs::write(&saved, r#"{"default": null, "module": null, "moved": {}}"#).unwrap();
+    let out = start(t.path());
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(said.starts_with("status: error another rokast session is running"), "{said}");
+    assert!(saved.exists());
+}
+
+#[test]
+fn a_start_that_cannot_lock_says_so_and_goes_on() {
+    let t = tempfile::tempdir().unwrap();
+    std::fs::write(t.path().join("rokast"), "").unwrap(); // a file where the lock's folder should be
+    let out = start(t.path());
+    let said = String::from_utf8_lossy(&out.stdout);
+    let lock = t.path().join("rokast/session.lock");
+    assert!(said.starts_with(&format!("could not lock {}, going on without: ", lock.display())), "{said}");
+    assert!(said.contains("\nstatus: scanning"), "{said}"); // it ends later, at the TV or ffmpeg it can't find
+    assert!(!said.contains("another rokast session"), "{said}");
+}

@@ -3,8 +3,12 @@
 use crate::pyfmt::repr;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::io::{BufRead, Read};
 
 pub const CRLF: &str = "\r\n";
+/// The most we take in one message, its lines and its body; a TV sends a few hundred bytes.
+const MAX_HEAD: u64 = 16 << 10;
+const MAX_BODY: usize = 64 << 10;
 pub const PUBLIC: &str = "org.wfa.wfd1.0, GET_PARAMETER, SET_PARAMETER, SETUP, PLAY, PAUSE, TEARDOWN";
 pub const DEFAULT_PREF: [&str; 4] = ["1080p30", "720p60", "720p30", "480p60"];
 
@@ -185,13 +189,15 @@ impl Msg {
         (Msg { start, headers, body: String::new() }, n)
     }
 
-    /// Read one message from a stream (blocking).
-    pub fn read(r: &mut impl std::io::BufRead) -> std::io::Result<Msg> {
+    /// Read one message from a stream (blocking). InvalidData: it is too large.
+    pub fn read(r: &mut impl BufRead) -> std::io::Result<Msg> {
+        use std::io::ErrorKind::{InvalidData, UnexpectedEof};
         let mut head = Vec::new();
+        let mut lines = r.by_ref().take(MAX_HEAD);
         loop {
             let mut line = Vec::new();
-            if r.read_until(b'\n', &mut line)? == 0 {
-                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            if lines.read_until(b'\n', &mut line)? == 0 {
+                return Err(if lines.limit() == 0 { InvalidData } else { UnexpectedEof }.into());
             }
             // a blank line ends the head; a bare LF counts as a line end too (RFC 2326 section 4)
             let blank = line == b"\r\n" || line == b"\n";
@@ -204,6 +210,9 @@ impl Msg {
             }
         }
         let (mut m, n) = Msg::parse_head(&head);
+        if n > MAX_BODY {
+            return Err(InvalidData.into());
+        }
         if n > 0 {
             let mut body = vec![0; n];
             r.read_exact(&mut body)?;
@@ -268,5 +277,20 @@ mod tests {
         let r = Msg::read(&mut &b"RTSP/1.0 200 OK\r\ncseq: 9\r\n\r\n"[..]).unwrap();
         assert!(!r.is_request());
         assert_eq!(r.cseq(), 9);
+    }
+
+    #[test]
+    fn a_message_has_a_largest_size() {
+        use std::io::{repeat, BufReader, ErrorKind::InvalidData};
+        let read = |head: String, then: u8| {
+            let mut r = BufReader::new(head.as_bytes().chain(repeat(then).take(1 << 20)));
+            Msg::read(&mut r).map(|m| m.body.len()).map_err(|e| e.kind())
+        };
+        let lines = |n: usize| "RTSP/1.0 200 OK\r\n".to_string() + &"X-Long: yyyyyyyy\r\n".repeat(n);
+        assert_eq!(read(lines(900) + "Content-Length: 65536\r\n\r\n", b'z'), Ok(65536));
+        assert_eq!(read(lines(1000) + "\r\n", b'z'), Err(InvalidData));
+        assert_eq!(read(lines(1), b'z'), Err(InvalidData)); // a line without an end
+        assert_eq!(read(lines(1) + "Content-Length: 65537\r\n\r\n", b'z'), Err(InvalidData));
+        assert_eq!(read(lines(1) + "Content-Length: 18446744073709551615\r\n\r\n", b'z'), Err(InvalidData));
     }
 }

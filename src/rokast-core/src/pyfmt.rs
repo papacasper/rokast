@@ -16,7 +16,7 @@ pub fn repr(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\x{:02x}", c as u32)),
+            c if c.is_control() => out.push_str(&format!("\\x{:02x}", c as u32)),
             c => out.push(c),
         }
     }
@@ -103,6 +103,7 @@ mod tests {
         assert_eq!(repr("Casper's"), "\"Casper's\"");
         assert_eq!(repr("a'b\"c"), "'a\\'b\"c'");
         assert_eq!(repr("x\ny\\"), "'x\\ny\\\\'");
+        assert_eq!(repr("\x1b[2J \u{9b}2J \x7f é"), "'\\x1b[2J \\x9b2J \\x7f é'");
         assert_eq!(repr_list(&["A", "B"]), "['A', 'B']");
         assert_eq!(repr_list::<&str>(&[]), "[]");
     }

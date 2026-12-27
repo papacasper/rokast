@@ -15,7 +15,7 @@
 //! portal rokast asks Muffin directly for the primary monitor: no picker, no fd (pipewiresrc connects to the
 //! user's PipeWire itself), and SCREEN=extend mirrors.
 use crate::stop::{self, Fail};
-use crate::Env;
+use crate::{proc, Env};
 use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
@@ -38,6 +38,7 @@ const PERSIST_UNTIL_REVOKED: u32 = 2;
 const MUFFIN: &str = "org.cinnamon.Muffin.ScreenCast"; // bus name and interface prefix
 const MUFFIN_OBJ: &str = "/org/cinnamon/Muffin/ScreenCast";
 const MUFFIN_CURSOR_EMBEDDED: u32 = 1; // Mutter's cursor-mode numbering, not the portal's
+const HYPRLAND_DIALOG: &str = "hyprland-share-picker";
 
 /// Where the portal's restore token is kept: $XDG_CONFIG_HOME/rokast/portal-token, or portal-token-virtual for a
 /// virtual screen (a monitor's token must not restore a virtual session, nor the reverse).
@@ -155,8 +156,12 @@ impl ScreenCast {
             .and_then(|b| b.path(path.as_str()))
             .map_err(err)?
             .build();
+        // Hyprland's portal takes one request after the other and shows one dialog at a time. So the dialog is ours if
+        // none was open before this call, and nobody else had a request at the portal when it had taken ours.
+        let first = method == "SelectSources" && proc::pids_named(HYPRLAND_DIALOG).is_empty();
         let signals = MessageIterator::for_match_rule(rule, &self.bus, Some(4)).map_err(err)?; // before the call
         self.bus.call_method(Some(BUS), OBJ, Some(IFACE), method, &body(tok)).map_err(err)?;
+        let ours = first && self.only_we_ask();
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             if let Some(m) = signals.into_iter().next() {
@@ -165,7 +170,12 @@ impl ScreenCast {
         });
         let end = Instant::now() + Duration::from_secs(timeout);
         let (code, results) = loop {
-            stop::check()?;
+            if stop::stopped() {
+                if ours && rx.try_recv().is_err() {
+                    close_dialog(HYPRLAND_DIALOG);
+                }
+                return Err(Fail::Stop);
+            }
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(r) => break r.map_err(err)?,
                 Err(RecvTimeoutError::Timeout) if Instant::now() < end => {}
@@ -177,6 +187,16 @@ impl ScreenCast {
             1 => Err("screen sharing was cancelled".into()),
             c => Err(format!("screen-sharing portal refused {method} (code {c})").into()),
         }
+    }
+
+    /// Is ours the only program with a request open at the portal? No when that can't be told.
+    fn only_we_ask(&self) -> bool {
+        let path = format!("{OBJ}/request");
+        self.bus
+            .call_method(Some(BUS), path.as_str(), Some("org.freedesktop.DBus.Introspectable"), "Introspect", &())
+            .ok()
+            .and_then(|r| r.body().deserialize::<String>().ok())
+            .is_some_and(|xml| only_child(&xml, &self.sender))
     }
 
     /// Ask for a screen (the portal may show its picker) and open the PipeWire stream: `fd` and `node` are set.
@@ -322,6 +342,24 @@ impl ScreenCast {
     }
 }
 
+/// Does a D-Bus introspection answer name `me` as the one child? The portal keeps open requests at request/SENDER/TOKEN.
+fn only_child(xml: &str, me: &str) -> bool {
+    let mut names = xml.split("<node name=\"").skip(1).filter_map(|n| n.split('"').next());
+    names.next() == Some(me) && names.next().is_none()
+}
+
+/// End Hyprland's share dialog after a stop. Its portal waits for the dialog, and hears no request to close until then:
+/// the dialog stayed open, and the next start got none. With more than one open it isn't clear which: none is ended.
+fn close_dialog(name: &str) {
+    let [pid] = proc::pids_named(name)[..] else { return };
+    // SAFETY: a signal to a process of this user, found by its name a moment ago.
+    unsafe { libc::kill(pid, libc::SIGTERM) };
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end && proc::pids_named(name).contains(&pid) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The error when there is no way to capture: no ScreenCast portal and no Muffin.
 fn no_portal(e: &str) -> String {
     format!("no screen-sharing portal (install xdg-desktop-portal + a backend for your desktop): {e}")
@@ -426,6 +464,8 @@ pub fn gst_cmd(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
 
     fn env_of(pairs: &[(&str, &str)]) -> Env {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
@@ -514,6 +554,35 @@ mod tests {
         assert_eq!(token_file(&e, true), PathBuf::from("/c/rokast/portal-token-virtual"));
         assert_eq!(token_file(&env_of(&[("HOME", "/h")]), false), PathBuf::from("/h/.config/rokast/portal-token"));
         assert!(token().starts_with("rokast") && token().len() == 14);
+    }
+
+    #[test]
+    fn a_stop_ends_the_share_dialog_when_it_is_the_only_one() {
+        // programs under a name nobody else uses, in place of the dialog
+        let name = format!("rokast-dialog-{}", std::process::id());
+        let open = || {
+            let mut sh = Command::new("sh");
+            sh.arg0(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap()
+        };
+        let mut two = [open(), open()];
+        close_dialog(&name);
+        assert!(two.iter_mut().all(|d| d.try_wait().unwrap().is_none()));
+        two[0].kill().unwrap();
+        two[0].wait().unwrap();
+        let t0 = Instant::now();
+        close_dialog(&name);
+        assert!(two[1].try_wait().unwrap().is_some() && t0.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn whose_requests_the_portal_has() {
+        let xml = |names: &[&str]| {
+            let n: String = names.iter().map(|n| format!("  <node name=\"{n}\"/>\n")).collect();
+            format!("<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\">\n<node>\n{n}</node>\n")
+        };
+        assert!(only_child(&xml(&["1_42"]), "1_42"));
+        assert!(!only_child(&xml(&["1_42", "1_7"]), "1_42") && !only_child(&xml(&["1_7", "1_42"]), "1_42"));
+        assert!(!only_child(&xml(&["1_4"]), "1_42") && !only_child(&xml(&[]), "1_42") && !only_child("", "1_42"));
     }
 
     #[test]

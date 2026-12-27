@@ -4,6 +4,7 @@
 //! Behaves like PipeWire/PulseAudio >= 15: streams follow the default output unless pinned; a move to a named output
 //! pins the stream, a move to @DEFAULT_SINK@ unpins it; unloading a sink sends its streams to the default.
 //! FAKE_PACTL_OLD=1 acts like pactl < 15: no -f json, no get-default-sink. Every call is appended to $FAKE_PACTL_LOG.
+//! A call whose first word is $FAKE_PACTL_FAIL fails.
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -65,6 +66,9 @@ fn main() {
     if let Ok(log) = std::env::var("FAKE_PACTL_LOG") {
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(log).expect("open log");
         writeln!(f, "{}", a.join(" ")).expect("write log");
+    }
+    if std::env::var("FAKE_PACTL_FAIL").is_ok_and(|f| a.first() == Some(&f.as_str())) {
+        fail("pactl: told to fail");
     }
     let mut s = load(&p);
     let sinks = s["sinks"].as_object().cloned().unwrap_or_default();

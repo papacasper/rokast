@@ -4,10 +4,24 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
-- **The app and `rokast start` share `rokast.conf`** (GitHub issue #19): the app shows what the file sets, and writes
-  what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
-  over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
-  default (as in a copy of `config/rokast.conf.example`).
+- **The app and `rokast start` share `rokast.conf`** (GitHub issue #19). The app shows what the file sets and writes
+  your changes back on Start, keeping your other lines and comments. A setting in the file now wins over the one the app
+  remembered; on the first run, a remembered choice replaces a line that still holds the default.
+- **On Wayland, a screen capture that stops by itself no longer drops the cast** (part of GitHub issue #22). rokast
+  restarts only the capture and keeps the connection to the TV (`status: restarting`). After more than 8 restarts in a
+  minute it joins the TV again. X11 is unchanged.
+- **The connection with the TV now has limits** on message size (16 KB of lines, 64 KB of body), on waiting messages,
+  and on a TV that stops reading (5 seconds). A connection that is silent or hangs up no longer keeps the TV out.
+- **Fix: closing the terminal of `rokast start`** left the computer's sound on rokast's silent output and the Wi-Fi link
+  up. It now stops as with Ctrl+C. Under `nohup` it still runs on.
+- **Fix: a second `rokast start`** undid the running session's sound and screen setup. It now says another session is
+  running and changes nothing.
+- **Fix: rokast forgot what it had to put back** when putting it back failed. `rokast doctor --fix` and the next start
+  now report the failure and try again later.
+- **Fix: a TV missed by the first Wi-Fi Direct scan** was only found 30 seconds later. rokast now repeats the scan, up
+  to 3 times.
+- **Fix: on Hyprland, the share dialog stayed open** when rokast was stopped before you picked a screen (GitHub issue
+  #37). rokast now closes it when it can tell the dialog is its own.
 
 ## 0.10.1-alpha.3
 

@@ -8,7 +8,7 @@ fn main() {
     let value = std::env::args().nth(1).unwrap_or_else(|| "tv".into());
     let env = rokast_core::env();
     stop::install();
-    if audio::recover(&env) {
+    if audio::recover(&env) == Ok(true) {
         println!("recovered");
     }
     let mut r = Router::new(&value, &env).unwrap_or_else(|e| {

@@ -201,16 +201,25 @@ fn flock(f: &File, op: libc::c_int) -> bool {
     unsafe { libc::flock(f.as_raw_fd(), op | libc::LOCK_NB) == 0 }
 }
 
-/// Take the session lock; keep the returned file open for as long as the session runs.
+/// Take the session lock; keep the returned file open for as long as the session runs. ErrorKind::WouldBlock when
+/// another session has it; any other error means that there is no lock to be had here.
 pub fn hold_session(env: &Env) -> std::io::Result<File> {
     let path = lock_file(env);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
     let f = OpenOptions::new().append(true).create(true).open(&path)?;
-    // another session runs: it fails on its own (one P2P link) and the lock stays held either way
-    let _ = flock(&f, libc::LOCK_EX);
-    Ok(f)
+    for _ in 0..10 {
+        if flock(&f, libc::LOCK_EX) {
+            return Ok(f);
+        }
+        let e = std::io::Error::last_os_error();
+        if e.kind() != std::io::ErrorKind::WouldBlock {
+            return Err(e);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100)); // mirroring() has it for a moment, too
+    }
+    Err(std::io::ErrorKind::WouldBlock.into())
 }
 
 /// True while some `rokast start` holds the session lock.
@@ -358,6 +367,7 @@ mod tests {
                                    // flock locks belong to the open file description, so a second open in this process sees the hold
         let held = hold_session(&env).unwrap();
         assert!(mirroring(&env));
+        assert_eq!(hold_session(&env).unwrap_err().kind(), std::io::ErrorKind::WouldBlock); // a second session
         drop(held);
         assert!(!mirroring(&env)); // the lock dies with the file
     }

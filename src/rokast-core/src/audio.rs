@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::BufRead;
+use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -202,14 +202,17 @@ pub struct State {
     pub moved: Map<String, Value>,
 }
 
-/// Put back what a Router changed: default output, streams we moved, our sink unloaded.
-pub fn restore_state(p: &Pactl, state: &State) {
+/// Put back what a Router changed: default output, streams we moved, our sink unloaded. Every step runs even if one
+/// fails. A stream that cannot be moved does not count: unloading our sink sends it to the default.
+pub fn restore_state(p: &Pactl, state: &State) -> Result<(), String> {
+    p.run(&["list", "short", "sinks"])?; // no sound server: the lists below would just be empty
+    let mut errs = Vec::new();
     let sinks = p.sinks();
     let names: BTreeSet<String> = sinks.iter().map(|(_, n)| n.clone()).collect();
     let ours = sinks.iter().find(|(_, n)| n == SINK).map(|(i, _)| *i);
     let default = state.default.clone().unwrap_or_default();
     if names.contains(&default) && default != SINK {
-        let _ = p.run(&["set-default-sink", &default]);
+        errs.extend(p.run(&["set-default-sink", &default]).err());
     }
     if let Some(ours) = ours {
         for inp in p.list("sink-inputs") {
@@ -219,21 +222,33 @@ pub fn restore_state(p: &Pactl, state: &State) {
                 let _ = p.run(&["move-sink-input", &idx, &restore_target(from, &default, &names)]);
             }
         }
+        // only while our sink is there: after a restart of the sound server the module is gone already
+        if let Some(m) = state.module.as_deref().filter(|m| !m.is_empty()) {
+            errs.extend(p.run(&["unload-module", m]).err());
+        }
     }
-    if let Some(m) = state.module.as_deref().filter(|m| !m.is_empty()) {
-        let _ = p.run(&["unload-module", m]);
+    if errs.is_empty() {
+        Ok(())
+    } else {
+        Err(errs.join("; "))
     }
 }
 
-/// A previous session died without restoring: do it now. Returns true if there was something to undo.
-pub fn recover(env: &Env) -> bool {
+fn load(env: &Env) -> Option<State> {
+    fs::read(state_file(env)).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok())
+}
+
+/// A previous session died without restoring: do it now. Ok(true) if something was undone, Ok(false) if there was
+/// nothing to undo, Err if the undo failed (the saved state is kept).
+pub fn recover(env: &Env) -> Result<bool, String> {
     let path = state_file(env);
-    let Some(state) = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()) else {
-        return false;
+    let Some(state) = load(env) else {
+        return Ok(false);
     };
-    restore_state(&Pactl { env: env.clone() }, &state);
+    restore_state(&Pactl { env: env.clone() }, &state)
+        .map_err(|e| format!("{e} (saved state kept: {})", path.display()))?;
     let _ = fs::remove_file(path);
-    true
+    Ok(true)
 }
 
 /// route() once the TV is ready to play (returns the source for ffmpeg, or None), restore() in every exit path.
@@ -278,11 +293,15 @@ impl Router {
     fn take_over(&mut self) -> Result<(), String> {
         let p = self.pactl.clone();
         let mut old = p.default_sink();
+        // left over and not recovered: what that session saved is what was there before, so carry it on
+        let left = load(&self.env).unwrap_or_default();
         if old == SINK {
-            // left over and not recovered: fall back to any real output
-            old = p.sinks().into_iter().map(|(_, n)| n).find(|n| n != SINK).unwrap_or_default();
+            // else any real output
+            let real: Vec<String> = p.sinks().into_iter().map(|(_, n)| n).filter(|n| n != SINK).collect();
+            old = left.default.filter(|d| real.contains(d)).or_else(|| real.first().cloned()).unwrap_or_default();
         }
-        let st = State { default: Some(old), module: None, moved: Map::new() };
+        let module = left.module.filter(|_| p.ours().is_some());
+        let st = State { default: Some(old), module, moved: left.moved };
         save(&self.env, &st); // before changing anything: restore() must be able to undo a half-done route
         *self.state.lock().unwrap() = Some(st);
         if p.ours().is_none() {
@@ -346,8 +365,18 @@ impl Router {
         }
         let mut g = self.state.lock().unwrap();
         if let Some(st) = g.take() {
-            restore_state(&self.pactl, &st);
-            let _ = fs::remove_file(state_file(&self.env));
+            match restore_state(&self.pactl, &st) {
+                Ok(()) => {
+                    let _ = fs::remove_file(state_file(&self.env));
+                }
+                // kept for the next try. Not eprintln!, which panics on a closed terminal: Drop runs this
+                Err(e) => {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "audio: the sound routing was not put back: {e} (run rokast doctor --fix)"
+                    );
+                }
+            }
         }
         self.source = None;
     }

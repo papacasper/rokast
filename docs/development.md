@@ -25,8 +25,9 @@ Layout: `src/rokast-core/` (the library: p2p, link, wfd, rtsp, capture, wayland,
 `src/rokast/` (the `rokast` command), `ui/` (Rust GTK 4 desktop app),
 `patches/` (wpa_supplicant patch + build config), `scripts/` (entry points), `playbooks/` (operational runbook).
 
-`rokast start` prints machine-readable progress lines, `status: scanning|sharing|joining|waiting|streaming|stopped|error [detail]`,
-which the desktop app follows; other front ends can use them too.
+`rokast start` prints machine-readable progress lines, `status: scanning|sharing|joining|waiting|streaming|restarting|stopped|error [detail]`
+(`restarting`: only the screen capture, with the reason; `streaming` follows), which the desktop app follows; other front
+ends can use them too.
 
 # How it works (short)
 

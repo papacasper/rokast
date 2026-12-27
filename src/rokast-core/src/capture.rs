@@ -4,9 +4,9 @@ use crate::proc;
 use crate::pyfmt::repr;
 use crate::wfd::Negotiated;
 use crate::Env;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Auto-detect order: NVIDIA, Intel/AMD (VAAPI), software; libopenh264 is the software encoder Fedora's
 /// ffmpeg-free has.
@@ -344,8 +344,7 @@ fn secs(ms: i32) -> String {
     format!("{:.3}", f64::from(ms) / 1000.0)
 }
 
-/// The error when ffmpeg exits while the TV is playing. The session joins the TV again (session.rs): restarting
-/// ffmpeg alone brought the picture back on a Roku but not the sound.
+/// The error when ffmpeg exits while the TV is playing (X11). The session joins the TV again (session.rs).
 pub fn ffmpeg_lost(status: &str) -> String {
     format!("ffmpeg stopped ({status}): nothing was being sent to the TV")
 }
@@ -361,6 +360,35 @@ impl Pipeline {
         self.procs.last_mut().expect("a pipeline has ffmpeg")
     }
 
+    /// Which process ended by itself, and how; None while all of them run. One takes the other with it through the
+    /// pipe (gst's end is ffmpeg's end of input, ffmpeg's end is gst's SIGPIPE) and either can be seen first: the
+    /// other one gets a moment, so that the cause is named.
+    pub fn ended(&mut self) -> Option<String> {
+        const MOMENT: Duration = Duration::from_secs(1);
+        let mut ffmpeg = self.ffmpeg().try_wait().ok().flatten();
+        if self.procs.len() > 1 {
+            let mut gst = self.procs[0].try_wait().ok().flatten();
+            if gst.is_none() && ffmpeg.is_some() {
+                gst = proc::wait_for(&mut self.procs[0], MOMENT);
+            }
+            if let Some(st) = gst {
+                let hint = match st.signal() {
+                    Some(libc::SIGPIPE) => {
+                        ffmpeg = ffmpeg.or_else(|| proc::wait_for(self.ffmpeg(), MOMENT));
+                        ""
+                    }
+                    // the abort G_DEBUG=fatal-criticals asks for
+                    Some(libc::SIGTRAP | libc::SIGABRT) => "; did the shared window change size?",
+                    _ => "",
+                };
+                if st.signal() != Some(libc::SIGPIPE) || ffmpeg.is_none() {
+                    return Some(format!("GStreamer stopped ({st}){hint}"));
+                }
+            }
+        }
+        ffmpeg.map(|f| format!("ffmpeg stopped ({f})"))
+    }
+
     /// SIGTERM each, ffmpeg first, then SIGKILL what is left after `grace`.
     pub fn terminate(&mut self, grace: Duration) {
         for p in self.procs.iter_mut().rev() {
@@ -374,6 +402,70 @@ impl Pipeline {
 impl Drop for Pipeline {
     fn drop(&mut self) {
         self.terminate(Duration::from_secs(5));
+    }
+}
+
+/// Times a Wayland capture that ends by itself is started again within RESTART_WINDOW. A source that dies at once must
+/// not loop, so after these the session joins the TV again.
+pub const MAX_RESTARTS: usize = 8;
+pub const RESTART_WINDOW: Duration = Duration::from_secs(60);
+
+/// The times of the last restarts, to count them against MAX_RESTARTS.
+#[derive(Default)]
+struct Restarts(Vec<Instant>);
+
+impl Restarts {
+    /// Counts one restart at `now`; false when that is one too many.
+    fn allow(&mut self, now: Instant) -> bool {
+        self.0.retain(|t| now.duration_since(*t) < RESTART_WINDOW);
+        let ok = self.0.len() < MAX_RESTARTS;
+        if ok {
+            self.0.push(now);
+        }
+        ok
+    }
+}
+
+/// The capture of a live session: the running pipeline and what it takes to start it again.
+pub struct Capture {
+    pipeline: Pipeline,
+    cmd: Vec<String>,
+    display: String,
+    env: Env,
+    feeder: Option<(Vec<String>, i32)>, // Wayland: gst argv and the PipeWire fd it reads
+    restarts: Restarts,
+}
+
+impl Capture {
+    pub fn start(
+        cmd: Vec<String>,
+        display: &str,
+        env: &Env,
+        feeder: Option<(Vec<String>, i32)>,
+    ) -> std::io::Result<Self> {
+        let pipeline = start(&cmd, display, env, feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd)))?;
+        Ok(Capture { pipeline, cmd, display: display.into(), env: env.clone(), feeder, restarts: Restarts::default() })
+    }
+
+    /// Call often while the TV plays. When a Wayland capture ended by itself, gst and ffmpeg are started again (the
+    /// RTSP session and the Wi-Fi Direct link stay up) and the reason is returned. An Err means the stream is lost
+    /// and the session has to join the TV again: ffmpeg ended on X11, the capture keeps ending, or it won't start.
+    pub fn check(&mut self) -> Result<Option<String>, String> {
+        let Some((argv, fd)) = &self.feeder else {
+            return match self.pipeline.ffmpeg().try_wait() {
+                Ok(Some(st)) => Err(ffmpeg_lost(&st.to_string())),
+                _ => Ok(None),
+            };
+        };
+        let Some(why) = self.pipeline.ended() else { return Ok(None) };
+        if !self.restarts.allow(Instant::now()) {
+            let secs = RESTART_WINDOW.as_secs();
+            return Err(format!("the screen capture keeps ending ({MAX_RESTARTS} restarts in {secs} s): {why}"));
+        }
+        self.pipeline.terminate(Duration::from_millis(500)); // the other one; frees the RTP port
+        self.pipeline = start(&self.cmd, &self.display, &self.env, Some((argv.as_slice(), *fd)))
+            .map_err(|e| format!("could not start the screen capture again: {e} ({why})"))?;
+        Ok(Some(why))
     }
 }
 
@@ -399,19 +491,26 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
         return Ok(Pipeline { procs: vec![child] });
     };
     let mut gst = Command::new(&gst_argv[0]);
-    gst.args(&gst_argv[1..]).stdout(Stdio::piped());
+    // pipewiresrc can keep the old frame size when the shared window shrinks, and log "gst_video_frame_map_id: assertion
+    // 'info->width <= meta->width' failed" for every frame from then on (GitHub issue #22). Fatal criticals end gst at
+    // the first one, and Capture::check starts a new one, which takes the new size.
+    gst.args(&gst_argv[1..]).stdout(Stdio::piped()).env("G_DEBUG", "fatal-criticals");
     if timing {
         gst.stderr(Stdio::piped());
         for (k, v) in crate::timing::gst_env() {
             gst.env(k, v);
         }
     }
-    // SAFETY: only fcntl between fork and exec (async-signal-safe): keep the portal's fd open in gst (pass_fds); -1: no fd (Muffin).
+    // SAFETY: only fcntl and setrlimit between fork and exec (async-signal-safe): keep the portal's fd open in gst
+    // (pass_fds); -1: no fd (Muffin).
     unsafe {
         gst.pre_exec(move || {
             if fd >= 0 && libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
+            // no core file for the abort asked for above (never fatal)
+            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            libc::setrlimit(libc::RLIMIT_CORE, &none);
             Ok(())
         });
     }

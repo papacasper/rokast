@@ -13,6 +13,7 @@ use crate::stop::{self, Fail};
 use crate::{ctrl, lan, paths, Env};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -24,6 +25,11 @@ const PEER_TIMEOUT: u64 = 30;
 const PEER_WALK: usize = 64;
 /// While the target's details are refused, `p2p_find` is restarted at most this often.
 const REFIND: Duration = Duration::from_secs(5);
+/// While the target is not listed, `p2p_find` is repeated this long after the last one, at most RESCAN_MAX times.
+/// One `p2p_find` scans every channel once (about 3 s) and then only the social channels (1, 6, 11), so a TV whose
+/// group is on another channel (5180 MHz, for example) and is missed by that one scan is never seen by it again.
+const RESCAN: Duration = Duration::from_secs(8);
+const RESCAN_MAX: u32 = 3;
 /// Extra time for a join caught mid-way (2026-10-14: Living Room's WPS was ready only on the 2nd scan, ~15 s after
 /// the push, and the 4-way handshake finished 0.2 s after the old deadline, on every attempt).
 const JOIN_GRACE: Duration = Duration::from_secs(10);
@@ -221,6 +227,11 @@ pub trait Radio {
         Duration::from_secs(PEER_TIMEOUT)
     }
 
+    /// How long one `p2p_find` gets to list the target before the next one (tests shorten it).
+    fn rescan_after(&self) -> Duration {
+        RESCAN
+    }
+
     /// The supplicant's `p2p_peer` details for `mac`. wpa_cli prints the supplicant's answer and exits 0 even when
     /// it is FAIL (wpa_cli.c `_wpa_ctrl_command`), so a refusal is caught from the text, not the exit code
     /// (GitHub issue #2 follow-up: FAIL read as "no details" and the join timed out as "not visible").
@@ -249,10 +260,12 @@ pub trait Radio {
     /// Wait until the allowlisted target is visible as a P2P peer with a group address; its peer info.
     /// On timeout the error says which step never got there: not listed, listed but its details refused, or found
     /// without a group.
+    /// While the target is not listed the full scan is repeated (see RESCAN), within the same timeout.
     fn find_peer(&mut self, dev: &str, target: &Roku) -> Result<Peer, Fail> {
         let mac = target.p2p_mac.trim().to_lowercase(); // p2p_peers prints lowercase
         self.wpa(dev, &["p2p_find"], true)?;
         let (t0, limit) = (Instant::now(), self.peer_timeout());
+        let (rescan, mut rescans) = (self.rescan_after(), 0);
         let (mut refusal, mut unready, mut seen) = (None::<String>, None::<Peer>, Vec::<String>::new());
         let mut refind = t0;
         // Ok(None): timed out, explained below from what was seen
@@ -275,6 +288,18 @@ pub trait Radio {
                 }
                 if t0.elapsed() >= limit {
                     return Ok(None);
+                }
+                if !seen.contains(&mac) && rescans < RESCAN_MAX && refind.elapsed() >= rescan {
+                    rescans += 1;
+                    // not eprintln!, which panics on a closed terminal: that would skip the teardown
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "p2p: {} not listed after {}s, full scan again ({rescans}/{RESCAN_MAX})",
+                        target.name,
+                        t0.elapsed().as_secs()
+                    );
+                    let _ = self.wpa(dev, &["p2p_find"], false);
+                    refind = Instant::now();
                 }
                 stop::sleep(Duration::from_secs(1))?;
             }

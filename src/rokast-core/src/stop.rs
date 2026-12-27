@@ -1,4 +1,4 @@
-//! Stopping `rokast start`: SIGTERM/SIGINT set a flag that every wait polls (Python turns SIGTERM into
+//! Stopping `rokast start`: SIGTERM/SIGINT/SIGHUP set a flag that every wait polls (Python turns SIGTERM into
 //! KeyboardInterrupt). The teardown that follows runs whatever the flag says.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -28,13 +28,17 @@ extern "C" fn on_signal(_: libc::c_int) {
     STOP.store(true, Ordering::SeqCst);
 }
 
-/// SIGTERM and SIGINT set the flag instead of killing the process.
+/// SIGTERM, SIGINT and SIGHUP (the terminal was closed) set the flag instead of killing the process. Under `nohup`
+/// SIGHUP stays ignored.
 pub fn install() {
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
     unsafe {
         libc::signal(libc::SIGTERM, handler);
         libc::signal(libc::SIGINT, handler);
+        if libc::signal(libc::SIGHUP, handler) == libc::SIG_IGN {
+            libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
     }
 }
 
