@@ -2,6 +2,19 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## 0.10.1-alpha.1
+
+Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a
+real TV yet.
+
+- **Cards with no `p2p-dev-*` interface can be used** (GitHub issue #27, e.g. Realtek RTL8852BE), and the network
+  search for TVs works on them. Joining a TV this way has not been run against a real TV yet.
+- **The TV is asked to end the session before rokast disconnects**, so it takes the next one without a restart
+  (GitHub issue #18).
+- **Clearer errors when NetworkManager's wpa_supplicant can't be reached**, and no false "sudoers fallback" failure
+  in `rokast doctor` on Fedora (GitHub issue #26).
+- Also the fixes listed under 0.9.2-alpha.2 below (GitHub issues #14, #16, #17, #20, #23 and Cinnamon on Wayland).
+
 ## 0.9.2-alpha.3
 
 - **Cards with no `p2p-dev-*` interface can now be used** (GitHub issue #27, e.g. Realtek RTL8852BE): rokast finds the
