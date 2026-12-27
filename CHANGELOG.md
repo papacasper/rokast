@@ -8,6 +8,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
   over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
   default (as in a copy of `config/rokast.conf.example`).
+- **Fix: closing the terminal of `rokast start`** ended it on the spot: the computer's sound stayed on rokast's silent
+  output and the Wi-Fi link to the TV was not taken down. It now stops as with Ctrl+C. Under `nohup` it still runs on.
 
 ## 0.10.1-alpha.3
 
