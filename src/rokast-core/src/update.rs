@@ -4,6 +4,7 @@
 //! (the attempt time is stored even when offline, so a dead network is not retried on every start).
 //! kind() says how this copy was installed; mirroring() whether a `rokast start` is running (its session lock);
 //! verify_signature() checks a release file against config/release-signers.
+use crate::channel::Channel;
 use crate::Env;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -85,6 +86,7 @@ pub struct Check {
 pub fn check(
     current: &str,
     enabled: bool,
+    channel: Channel,
     env: &Env,
     now: f64,
     fetcher: impl Fn(&str) -> Option<(String, String)>,
@@ -99,15 +101,19 @@ pub fn check(
     if !c.is_object() {
         c = json!({});
     }
+    // an answer for another channel is neither fresh nor a fallback
+    if c.get("channel").and_then(Value::as_str).unwrap_or("stable") != channel.name() {
+        c = json!({});
+    }
     let fresh = c.get("at").and_then(Value::as_f64).is_some_and(|at| (0.0..DAY).contains(&(now - at)));
     if !fresh {
-        let url = env.get("ROKAST_UPDATE_URL").filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(URL);
+        let url = env.get("ROKAST_UPDATE_URL").filter(|v| !v.is_empty()).map(String::as_str).unwrap_or(channel.url());
         let got = fetcher(url);
         let (latest, page) = match got {
             Some((t, u)) => (json!(t), json!(u)),
             None => (c.get("latest").cloned().unwrap_or(Value::Null), c.get("url").cloned().unwrap_or(Value::Null)),
         };
-        c = json!({"at": now, "latest": latest, "url": page});
+        c = json!({"at": now, "channel": channel.name(), "latest": latest, "url": page});
         out.checked = true;
         if let Some(dir) = path.parent() {
             let _ = fs::create_dir_all(dir).and_then(|_| fs::write(&path, c.to_string()));
@@ -123,7 +129,7 @@ pub fn check(
 
 /// (tag, page url) of the latest release, or None on any failure (offline, rate-limited, bad JSON: no notice, try
 /// again tomorrow).
-pub fn fetch(url: &str) -> Option<(String, String)> {
+pub fn fetch(channel: Channel, url: &str) -> Option<(String, String)> {
     let d: Value = ureq::get(url)
         .set("Accept", "application/vnd.github+json")
         .set("User-Agent", "rokast")
@@ -132,6 +138,7 @@ pub fn fetch(url: &str) -> Option<(String, String)> {
         .ok()?
         .into_json()
         .ok()?;
+    let d = channel.select(d).ok()?;
     let tag = d.get("tag_name")?.as_str()?.to_string();
     let page = d.get("html_url").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(RELEASES);
     Some((tag, page.into()))
@@ -268,11 +275,11 @@ mod tests {
             *hits.borrow_mut() += 1;
             Some((tag.borrow().to_string(), "https://example.invalid/rel".into()))
         };
-        assert!(check("0.2.0", true, &env, 1000.0, fetch).newer);
-        check("0.2.0", true, &env, 1000.0 + DAY - 1.0, fetch);
+        assert!(check("0.2.0", true, Channel::Stable, &env, 1000.0, fetch).newer);
+        check("0.2.0", true, Channel::Stable, &env, 1000.0 + DAY - 1.0, fetch);
         assert_eq!(*hits.borrow(), 1);
         *tag.borrow_mut() = "v0.2.0";
-        let res = check("0.2.0", true, &env, 1000.0 + DAY, fetch);
+        let res = check("0.2.0", true, Channel::Stable, &env, 1000.0 + DAY, fetch);
         assert_eq!(*hits.borrow(), 2);
         assert!(!res.newer);
     }
@@ -281,7 +288,7 @@ mod tests {
     fn test_check_updates_0_makes_no_request() {
         let t = tempfile::tempdir().unwrap();
         let env = env_in(&t);
-        let res = check("0.2.0", false, &env, 1.0, |_| panic!("no request when off"));
+        let res = check("0.2.0", false, Channel::Stable, &env, 1.0, |_| panic!("no request when off"));
         assert!(!res.enabled && !res.checked);
         assert!(!cache_file(&env).exists());
     }
@@ -290,9 +297,21 @@ mod tests {
     fn test_offline_is_quiet_and_not_retried_today() {
         let t = tempfile::tempdir().unwrap();
         let env = env_in(&t);
-        let res = check("0.2.0", true, &env, 5000.0, |_| None);
+        let res = check("0.2.0", true, Channel::Stable, &env, 5000.0, |_| None);
         assert_eq!((res.newer, res.checked), (false, true));
-        assert!(!check("0.2.0", true, &env, 5001.0, |_| None).checked);
+        assert!(!check("0.2.0", true, Channel::Stable, &env, 5001.0, |_| None).checked);
+    }
+
+    #[test]
+    fn changing_the_channel_asks_again() {
+        let t = tempfile::tempdir().unwrap();
+        let env = env_in(&t);
+        let answer = |tag: &'static str| move |_: &str| Some((tag.to_string(), "u".to_string()));
+        check("0.9.1", true, Channel::Stable, &env, 1000.0, answer("v0.9.1"));
+        let res = check("0.9.1", true, Channel::Alpha, &env, 1001.0, answer("v0.9.2-alpha.3"));
+        assert!(res.checked && res.newer);
+        let res = check("0.9.1", true, Channel::Stable, &env, 1002.0, |_| None);
+        assert_eq!((res.checked, res.latest), (true, None));
     }
 
     #[test]

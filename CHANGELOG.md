@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## 0.10.0
+
+- **Update channels:** `rokast update --channel beta` or `--channel alpha` also updates from pre-releases; the choice
+  is saved as `UPDATE_CHANNEL`. The default, `stable`, behaves as before.
+
 ## 0.9.1
 
 - **Fix: no picture with ffmpeg 9.1** (GitHub issue #8; Arch has 9.1 now). ffmpeg 9.1 refuses `-thread_queue_size`

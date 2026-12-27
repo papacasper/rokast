@@ -54,6 +54,8 @@ work.
    "not run against a TV". Changes to joining, capture or streaming are only promoted past alpha after they have
    worked on a real TV.
 
+Keep source files under 1000 lines.
+
 Keep a pull request to one change. Commit messages: a short subject saying what changed, with the issue number
 in parentheses when there is one, e.g. `ffmpeg 9.1: pass -thread_queue_size only when ffmpeg takes it on an input (#8)`.
 

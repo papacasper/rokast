@@ -2,6 +2,7 @@
 //! version (docs/plan-rust.md); tests/parity holds its answers.
 pub mod audio;
 pub mod capture;
+pub mod channel;
 pub mod conf;
 pub mod edid;
 pub mod extend;
