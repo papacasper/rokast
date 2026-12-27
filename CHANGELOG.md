@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: `rokast update` could fail on a .deb install and leave it half installed** when `/etc/sudoers.d/rokast` had
+  been changed (GitHub issue #27): apt asked what to do with it and got no answer. Your file is now kept. This
+  applies to updates made from a version that has this fix.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a
