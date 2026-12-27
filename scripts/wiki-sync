@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Copy the user docs from main to the GitHub wiki. docs/ is the original; the wiki pages made here are overwritten
+# on every run, other wiki pages (Home, FAQ, ...) are left alone.
+# Usage: scripts/wiki-sync [git-ref]    (default origin/main; fetch first)
+# ROKAST_WIKI_URL overrides the wiki repository; ROKAST_WIKI_NO_PUSH=1 shows the changes without pushing.
+set -euo pipefail
+
+ref=${1:-origin/main}
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+url=${ROKAST_WIKI_URL:-https://github.com/papacasper/rokast.wiki.git}
+web=https://github.com/papacasper/rokast
+# docs file name : wiki page name
+pages=(install:Install commands:Commands usage:Usage desktop-app:Desktop-app second-screen:Second-screen
+       compatibility:Compatibility troubleshooting:Troubleshooting)
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git clone -q "$url" "$tmp/wiki"
+
+links=()
+for p in "${pages[@]}"; do
+    links+=(-e "s|](${p%:*}\.md\([)#]\)|](${p#*:}\1|g")
+done
+
+for p in "${pages[@]}"; do
+    doc=docs/${p%:*}.md
+    {
+        # shellcheck disable=SC2016 # backticks are Markdown
+        printf '> Copied from [`%s`](%s/blob/main/%s). Changes go there, by pull request: edits made here are overwritten.\n\n' \
+            "$doc" "$web" "$doc"
+        git -C "$root" show "$ref:$doc" | sed \
+            -e '/^\[Back to the README\](\.\.\/README\.md)$/d' \
+            -e 's|^\[Back to the README\](\.\./README\.md) · ||' \
+            "${links[@]}" \
+            -e "s|](\.\./assets/|]($web/raw/main/assets/|g" \
+            -e "s|](\.\./|]($web/blob/main/|g" \
+            -e "s|](\([A-Za-z0-9_-]*\.md\)|]($web/blob/main/docs/\1|g"
+    } > "$tmp/wiki/${p#*:}.md"
+done
+
+{
+    printf '**[Home](Home)**\n\n**Using rokast**\n\n'
+    for p in "${pages[@]}"; do
+        name=${p#*:}
+        printf -- '- [%s](%s)\n' "${name//-/ }" "$name"
+    done
+    printf '\n**More**\n\n- [Testing alpha](Testing-alpha)\n- [Tested setups](Tested-setups)\n- [FAQ](FAQ)\n'
+} > "$tmp/wiki/_Sidebar.md"
+
+git -C "$tmp/wiki" add -A
+if git -C "$tmp/wiki" diff --cached --quiet; then
+    echo "wiki-sync: already up to date"
+    exit 0
+fi
+git -C "$tmp/wiki" diff --cached --stat
+if [ "${ROKAST_WIKI_NO_PUSH:-}" = 1 ]; then
+    grep -ho '](\([^)]*\))' "$tmp"/wiki/*.md | sort -u
+    exit 0
+fi
+git -C "$tmp/wiki" commit -qm "Docs from $(git -C "$root" rev-parse --short "$ref")"
+git -C "$tmp/wiki" push -q
+echo "wiki-sync: published"
