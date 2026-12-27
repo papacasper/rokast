@@ -127,6 +127,11 @@ fn test_auto_update_decision() {
     }
 }
 
+#[test]
+fn test_deb_install_never_stops_at_a_changed_config_file() {
+    assert!(pkg_tool("deb").unwrap().contains(&"Dpkg::Options::=--force-confold"));
+}
+
 struct Fake {
     downloads: Cell<u32>,
 }
