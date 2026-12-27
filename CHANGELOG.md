@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: a second PLAY from the TV started a second stream and ended the session.** The first ffmpeg was
+  not stopped and could keep running after rokast had exited. A PLAY while the stream runs is now answered and nothing
+  more. A PLAY before the picture format is agreed no longer counts as a running stream.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a

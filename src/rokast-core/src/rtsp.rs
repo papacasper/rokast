@@ -336,8 +336,11 @@ impl<'a> Source<'a> {
             "PLAY" => {
                 // M7
                 self.respond(c, m, &[("Session", self.session.clone())])?;
-                c.playing = true;
+                if c.playing {
+                    return Ok(()); // sent again, or after a PAUSE: the stream is already running
+                }
                 let n = self.negotiated.clone().ok_or("PLAY before the format was negotiated")?;
+                c.playing = true;
                 on_play(&n, sink_ip, self.server_port)?;
             }
             "TEARDOWN" => {
