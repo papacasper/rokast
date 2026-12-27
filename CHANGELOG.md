@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: Ctrl+C left rokast's own `wpa_supplicant` running** after "status: stopped", until the next start. Ctrl+C
+  ended the privileged helper, which the teardown needs.
+
 ## 0.10.1-alpha.5
 
 - **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now
