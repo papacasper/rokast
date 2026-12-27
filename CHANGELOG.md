@@ -21,6 +21,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   control characters.
 - **Fix: closing the terminal of `rokast start`** ended it on the spot: the computer's sound stayed on rokast's silent
   output and the Wi-Fi link to the TV was not taken down. It now stops as with Ctrl+C. Under `nohup` it still runs on.
+- **Fix: a second `rokast start` while one is running** undid what the first one had set up: the sound also played on the
+  computer again, and the screen mode (`FIT=match`) or the extra screen (`SCREEN=extend`) was gone. It now says that
+  another session is running and changes nothing.
 
 ## 0.10.1-alpha.3
 

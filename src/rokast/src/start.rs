@@ -363,6 +363,16 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let mode = ctx.capture_mode(&conf);
     stop::install();
     let session = update::hold_session(&ctx.env); // `rokast update` refuses while this is held
+    match &session {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+            // before anything else: steps() would undo the running session's sound and screen as a crashed one's
+            let e = "another rokast session is running (or still stopping); stop it first";
+            status("error", e);
+            die(&format!("error: {e}"));
+        }
+        Err(e) => say(&format!("could not lock {}, going on without: {e}", update::lock_file(&ctx.env).display())),
+        Ok(_) => {}
+    }
     let mut dev = None;
     let res = steps(ctx, &mut conf, mode, (&name, &mac, mac_first), &mut dev);
     let failed = match res {
