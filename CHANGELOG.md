@@ -85,6 +85,11 @@ real TV yet.
   in `rokast doctor` on Fedora (GitHub issue #26).
 - Also the fixes listed under 0.9.2-alpha.2 below (GitHub issues #14, #16, #17, #20, #23 and Cinnamon on Wayland).
 
+## 0.10.0
+
+- **Update channels:** `rokast update --channel beta` or `--channel alpha` also updates from pre-releases; the choice
+  is saved as `UPDATE_CHANNEL`. The default, `stable`, behaves as before.
+
 ## 0.9.2-alpha.3
 
 - **Cards with no `p2p-dev-*` interface can now be used** (GitHub issue #27, e.g. Realtek RTL8852BE): rokast finds the
@@ -105,11 +110,6 @@ real TV yet.
   rokast ended a session it dropped the Wi-Fi Direct link without telling the TV, so some TVs kept waiting for the
   old session. rokast now asks the TV to end it first (the Wi-Fi Display TEARDOWN trigger, as Android does) and
   waits at most 2 seconds for its answer before it disconnects.
-
-## 0.10.0
-
-- **Update channels:** `rokast update --channel beta` or `--channel alpha` also updates from pre-releases; the choice
-  is saved as `UPDATE_CHANNEL`. The default, `stable`, behaves as before.
 
 ## 0.9.2-alpha.2
 
