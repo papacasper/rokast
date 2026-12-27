@@ -12,6 +12,8 @@ struct FakeRadio {
     own_calls: RefCell<Vec<Vec<String>>>,
     power_on: bool,
     no_bssid: bool,
+    sh_calls: Vec<String>,
+    refuses_power_save: bool,
 }
 
 impl FakeRadio {
@@ -25,6 +27,8 @@ impl FakeRadio {
             own_calls: RefCell::new(vec![]),
             power_on: false,
             no_bssid: false,
+            sh_calls: vec![],
+            refuses_power_save: false,
         }
     }
 }
@@ -36,7 +40,11 @@ impl Radio for FakeRadio {
     fn root(&self) -> PathBuf {
         PathBuf::new()
     }
-    fn sh(&mut self, _: &[&str], _: bool, _: Duration) -> Result<String, String> {
+    fn sh(&mut self, argv: &[&str], _: bool, _: Duration) -> Result<String, String> {
+        self.sh_calls.push(argv.join(" "));
+        if self.refuses_power_save && argv.contains(&"power_save") {
+            return Err("command failed: Operation not supported (-95)".into());
+        }
         Ok(format!("supplicant log {}", self.attempt))
     }
     fn wpa(&mut self, _: &str, args: &[&str], _: bool) -> Result<String, String> {
@@ -182,6 +190,26 @@ fn test_tv_not_visible_but_powered_on_hints_at_a_restart() {
     // the raw diagnostic is still what's kept on disk, for comparing against future occurrences
     let s = summary_of(&d).unwrap();
     assert_eq!(s["result"], "error on attempt 1: Living Room not visible over Wi-Fi Direct in 30s");
+}
+
+#[test]
+fn power_saving_is_turned_off_after_the_join() {
+    const OFF: &str = "sudo iw dev p2p-wlo1-mir set power_save off";
+    let t = tempfile::tempdir().unwrap();
+    let mut r = FakeRadio::new(t.path(), &[1], None);
+    let (_, out, _) = run(&mut r);
+    assert_eq!(r.sh_calls.iter().filter(|c| *c == OFF).count(), 1);
+    assert!(out.contains("p2p: Wi-Fi power saving off on p2p-wlo1-mir\n"), "{out}");
+    // a driver that refuses: said, and the join stands
+    let mut r = FakeRadio::new(t.path(), &[1], None);
+    r.refuses_power_save = true;
+    let (iface, out, err) = run(&mut r);
+    assert_eq!((iface.as_deref(), err), (Some("p2p-wlo1-mir"), None));
+    assert!(out.contains("note: could not turn off Wi-Fi power saving"), "{out}");
+    // no join: nothing to set
+    let mut r = FakeRadio::new(t.path(), &[], None);
+    run(&mut r);
+    assert!(!r.sh_calls.iter().any(|c| c == OFF));
 }
 
 #[test]

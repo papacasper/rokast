@@ -4,6 +4,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Wi-Fi power saving is turned off on the link to the TV** (GitHub issue #60), which can cause stutter and freezes.
+  Only on rokast's own Wi-Fi Direct interface.
 - **The app and `rokast start` share `rokast.conf`** (GitHub issue #19). The app shows what the file sets and writes
   your changes back on Start, keeping your other lines and comments. A setting in the file now wins over the one the app
   remembered; on the first run, a remembered choice replaces a line that still holds the default.
