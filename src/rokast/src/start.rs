@@ -174,6 +174,8 @@ impl Link for RealLink<'_> {
             }
             say(&format!("ffmpeg: {}", cmd.join(" ")));
             *played = true;
+            // one stream at a time: the old one holds the port the new one sends from
+            drop(ff.borrow_mut().take());
             let feeder = feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
             let pipeline = capture::start(&cmd, &conf["DISPLAY"], env, feeder).map_err(|e| format!("ffmpeg: {e}"))?;
             *ff.borrow_mut() = Some(pipeline);

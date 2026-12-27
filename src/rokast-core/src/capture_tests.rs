@@ -46,6 +46,18 @@ fn the_feeder_gets_the_fd_and_feeds_ffmpeg() {
     assert_eq!(solo.ffmpeg().wait().unwrap().code(), Some(3));
 }
 
+#[test]
+fn dropping_a_pipeline_stops_its_processes() {
+    let sleep = vec!["sleep".to_string(), "30".into()];
+    let p = start(&sleep, ":0", &crate::Env::new(), Some((&sleep, -1))).unwrap();
+    let pids: Vec<_> = p.procs.iter().map(|c| c.id() as libc::pid_t).collect();
+    drop(p);
+    for pid in pids {
+        // SAFETY: signal 0 only asks whether the process is there
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "{pid} still runs");
+    }
+}
+
 fn idx(cmd: &[String], flag: &str) -> usize {
     cmd.iter().position(|a| a == flag).unwrap()
 }
