@@ -93,6 +93,8 @@ and dnf would never offer it).
    `ROKAST_RELEASE_NO_PUBLISH=1` runs everything but the upload. Never run `scripts/release-local` for a tag the
    workflow published, or the release would be published twice. The public keys are `config/release-signers`.
 4. AUR (below), once the release is verified. Not for a pre-release.
+5. Refresh the wiki's copy of the docs: `git fetch origin && scripts/wiki-sync` (copies the user pages from
+   `origin/main`; run it too after a docs change goes straight to main). Ends `published` or `already up to date`.
 
 ## Verify (all must pass)
 
