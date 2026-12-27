@@ -28,12 +28,13 @@ Changes move up alpha -> beta -> main at release time; nothing is merged straigh
 
 ## Setting up
 
-You need Rust (cargo), the GTK 4 development files and shellcheck:
+You need Rust (cargo) 1.92 or newer, the GTK 4 development files and shellcheck:
 
 ```bash
 # Arch/Manjaro: sudo pacman -S --needed rust gtk4 shellcheck
-# Debian/Ubuntu: sudo apt install cargo libgtk-4-dev shellcheck
 # Fedora:        sudo dnf install cargo gtk4-devel ShellCheck
+# Debian 13, Ubuntu 24.04 (their `cargo` package is too old):
+#                sudo apt install rustup libgtk-4-dev shellcheck && rustup default stable
 git clone https://github.com/papacasper/rokast && cd rokast && git checkout alpha
 scripts/build-supplicant   # the patched wpa_supplicant; only needed to mirror for real
 ```
