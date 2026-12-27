@@ -8,6 +8,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
   over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
   default (as in a copy of `config/rokast.conf.example`).
+- **On Wayland, a screen capture that ends by itself no longer drops the cast** (part of GitHub issue #22). rokast starts
+  only the capture again and keeps the connection to the TV, instead of joining the TV again. `status: restarting` says so
+  and why. If the capture keeps ending (more than 8 times in a minute), it joins the TV again as before. X11 is unchanged.
 
 ## 0.10.1-alpha.3
 

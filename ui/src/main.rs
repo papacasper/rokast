@@ -568,6 +568,8 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
                     "joining" => set_status(ui, "Connecting", &format!("Joining {detail} over Wi-Fi Direct. Accept the prompt on the TV if it asks."), true),
                     "retrying" => set_status(ui, "Connecting", "That didn't work, starting over once more…", true),
                     "reconnecting" => set_status(ui, "Reconnecting", "The stream to the TV stopped. Joining the TV again…", true),
+                    // the capture only; "streaming" follows at once
+                    "restarting" => set_status(ui, "Mirroring", "Starting the screen capture again…", true),
                     "waiting" => set_status(ui, "Almost there", "Connected. Waiting for the TV to start the stream…", true),
                     "streaming" => {
                         ui.button.set_sensitive(true);
