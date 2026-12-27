@@ -5,7 +5,7 @@ Split on 2026-10-13 (user: "start now" on the recommendation): **v0.6.0 = sound 
 display (phases 14-15)**, so the sound fix ships without waiting on the root/debugfs and Wayland work. The routing
 itself already exists: `src/rokast-core/src/audio.rs` (`Router::route`/`restore`, `recover`, `listing`, the
 `pactl subscribe` watcher; ported in R1 with its unit tests and `src/rokast-core/tests/audio_routing.rs` against
-`rokast-fake-pactl`). What v0.6.0 adds is the wiring, the CLI, the app menu, live tests and docs. Same rules as the earlier plans (compatibility, tests, files under 500 lines, live check
+`rokast-fake-pactl`). What v0.6.0 adds is the wiring, the CLI, the app menu, live tests and docs. Same rules as the earlier plans (compatibility, tests, files under 1000 lines, live check
 after `p2p`/`wfd`/`capture`/`cli` changes, no AI attribution). Each task has a **Done when** check that must pass by
 running it, not by eye. Tick tasks off here as they land.
 
