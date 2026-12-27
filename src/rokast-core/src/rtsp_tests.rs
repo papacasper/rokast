@@ -214,6 +214,59 @@ fn no_trigger_when_the_sink_tore_down_itself() {
 }
 
 #[test]
+fn a_second_play_keeps_the_running_stream() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (_, mut r, mut w) = handshake(port);
+        w.write_all(b"PLAY rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 4\r\n\r\n").unwrap();
+        Msg::read(&mut r).unwrap() // then the sink closes the connection
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec![], &log);
+    let (t0, mut plays) = (Instant::now(), 0);
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    let mut on_play = |_: &Negotiated, _: &str, _: u16| {
+        plays += 1;
+        Ok(())
+    };
+    assert_eq!(src.serve(&l, &mut poll, &mut on_play), Ok(()));
+    assert!(sink.join().unwrap().start.starts_with("RTSP/1.0 200")); // still answered
+    assert_eq!(plays, 1); // but nothing is started a second time
+}
+
+#[test]
+fn a_play_before_the_format_does_not_count_as_playing() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let mut w = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut r = BufReader::new(w.try_clone().unwrap());
+        w.write_all(b"PLAY rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: 1\r\n\r\n").unwrap();
+        while Msg::read(&mut r).is_ok() {} // our M1 and the reply
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec![], &log);
+    let (t0, mut plays) = (Instant::now(), 0);
+    let mut poll = |playing: bool| {
+        assert!(!playing, "nothing was started");
+        if t0.elapsed() > Duration::from_secs(1) {
+            Err(Fail::Err("no picture in time".into()))
+        } else {
+            Ok(())
+        }
+    };
+    let mut on_play = |_: &Negotiated, _: &str, _: u16| {
+        plays += 1;
+        Ok(())
+    };
+    assert_eq!(src.serve(&l, &mut poll, &mut on_play), Err("no picture in time".into()));
+    assert_eq!(plays, 0);
+    sink.join().unwrap();
+}
+
+#[test]
 fn the_poll_ends_a_wait_for_the_sink() {
     let l = listen(0, None, "127.0.0.1").unwrap();
     let log = |_: &str| {};
