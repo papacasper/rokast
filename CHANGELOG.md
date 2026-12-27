@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.10.1-alpha.4
 
 - **Wi-Fi power saving is turned off on the link to the TV** (GitHub issue #60), which can cause stutter and freezes.
   Only on rokast's own Wi-Fi Direct interface.
