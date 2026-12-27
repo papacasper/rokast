@@ -245,7 +245,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             if let Some(why) = joinlog::headline(&summary) {
                 println!("last join error: {why}");
             }
-            println!("{summary}");
+            println!("{}", joinlog::shareable(&summary));
         }
         let log = |m: &str| println!("{m}");
         match selftest::run(&conf, mode, 5, None, env, &log) {

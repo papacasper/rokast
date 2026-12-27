@@ -68,6 +68,23 @@ pub fn headline(summary: &str) -> Option<String> {
     v.get("result").and_then(Value::as_str).filter(|r| !r.is_empty()).map(String::from)
 }
 
+/// A saved summary.json as `doctor --report` prints it: reports are pasted into public issues, so this computer's own
+/// Wi-Fi network (name and access point) is masked. Text that is not such JSON is returned as it is.
+pub fn shareable(summary: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(summary) else {
+        return summary.to_string();
+    };
+    for a in v.get_mut("attempts").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(status) = a.get_mut("dev_status").and_then(Value::as_object_mut) else { continue };
+        for k in ["ssid", "bssid"] {
+            if let Some(x) = status.get_mut(k) {
+                *x = json!("(hidden)");
+            }
+        }
+    }
+    String::from_utf8_lossy(&to_json_indent1(&v)).into_owned()
+}
+
 impl JoinLog {
     pub fn new(target: &Map<String, Value>) -> Self {
         let t0 = Instant::now();
@@ -240,6 +257,15 @@ mod tests {
     fn utc_dates() {
         assert_eq!(utc(1_700_000_000), (2023, 11, 14, 22, 13, 20));
         assert_eq!(utc(951_782_400), (2000, 2, 29, 0, 0, 0));
+    }
+
+    #[test]
+    fn shared_report_hides_the_home_network() {
+        let s =
+            shareable(r#"{"result":"x","attempts":[{"dev_status":{"ssid":"MyHome","bssid":"aa:bb","freq":"5785"}}]}"#);
+        assert!(!s.contains("MyHome") && !s.contains("aa:bb"), "{s}");
+        assert!(s.contains("5785"), "{s}");
+        assert_eq!(shareable("not json"), "not json");
     }
 
     #[test]

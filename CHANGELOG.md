@@ -7,6 +7,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: `rokast update` could fail on a .deb install and leave it half installed** when `/etc/sudoers.d/rokast` had
   been changed (GitHub issue #27): apt asked what to do with it and got no answer. Your file is now kept. This
   applies to updates made from a version that has this fix.
+- **`rokast doctor --report` no longer prints your Wi-Fi network name** or its access point address in the join
+  failure it includes.
+- **Fix: a TV that hides its group name could make a join attempt fail** (GitHub issue #27): the hidden name, all zero
+  bytes, is now treated as no name.
 
 ## 0.10.1-alpha.1
 

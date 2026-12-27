@@ -46,9 +46,10 @@ pub fn peer_ready(info: &Peer) -> bool {
     group_bssid(info).is_some() || peer_ssid(info).is_some() || is_group_owner(info)
 }
 
-/// The peer's group SSID, if it reported one.
+/// The peer's group SSID, if it reported one. A hidden one can show as zero bytes, which wpa_supplicant prints as
+/// `\x00` text; that names nothing (issue #27).
 pub fn peer_ssid(info: &Peer) -> Option<&str> {
-    info.get("oper_ssid").map(String::as_str).filter(|s| !s.trim().is_empty())
+    info.get("oper_ssid").map(String::as_str).filter(|s| !s.replace("\\x00", "").trim().is_empty())
 }
 
 /// The peer reports itself as group owner (P2P Group Capability bit 0).
@@ -456,7 +457,7 @@ fn attempt(
     let bssid = wps_bssid(&peer, &target.p2p_mac);
     a.insert("wps_bssid".into(), json!(bssid));
     r.own(iface, &["wps_pbc", &bssid], true)?;
-    if let Some(ssid) = peer.get("oper_ssid").filter(|s| !s.is_empty()) {
+    if let Some(ssid) = peer_ssid(&peer) {
         probe_for(r, iface, ssid)?;
     }
     a.insert("pbc".into(), json!(log.t()));

@@ -257,6 +257,8 @@ fn test_peer_ready_needs_a_group_address_or_ssid() {
     assert!(peer_ready(&p(&[("interface_addr", zero), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")])));
     assert!(!peer_ready(&p(&[("interface_addr", zero), ("oper_ssid", "")])));
     assert!(!peer_ready(&p(&[("interface_addr", zero)])));
+    // issue #27: a hidden SSID, all zero bytes, is no SSID
+    assert_eq!(peer_ssid(&p(&[("oper_ssid", &"\\x00".repeat(22))])), None);
     assert_eq!(group_bssid(&p(&[("interface_addr", zero)])), None);
 }
 
