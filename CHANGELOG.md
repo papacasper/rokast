@@ -8,6 +8,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
   over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
   default (as in a copy of `config/rokast.conf.example`).
+- **Fix: a TV missed by the first Wi-Fi Direct scan was only found by the next attempt, 30 seconds later.** One
+  `p2p_find` scans every channel once and then only channels 1, 6 and 11, so a TV on another channel (5 GHz, for
+  example) had a single chance per attempt. While the TV is not listed, rokast now repeats the full scan 8 seconds
+  after the last one, at most 3 times, and prints a line each time.
 
 ## 0.10.1-alpha.3
 
