@@ -8,6 +8,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   what you change in the app back to it on Start, keeping your other lines and comments. A setting in the file now wins
   over the one the app remembered. On the first run, a choice remembered by the app replaces a line that still holds the
   default (as in a copy of `config/rokast.conf.example`).
+- **Fix: a second `rokast start` while one is running** undid what the first one had set up: the sound also played on the
+  computer again, and the screen mode (`FIT=match`) or the extra screen (`SCREEN=extend`) was gone. It now says that
+  another session is running and changes nothing.
 
 ## 0.10.1-alpha.3
 
