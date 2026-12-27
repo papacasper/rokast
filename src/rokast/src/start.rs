@@ -13,6 +13,7 @@ use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
 use rokast_core::{ctrl, lan, p2p::Roku, update};
 use std::cell::{Cell, RefCell};
+use std::io::Write;
 use std::process::exit;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -20,11 +21,12 @@ use std::time::{Duration, Instant};
 /// Machine-readable progress line (the UI keys off these):
 /// scanning, sharing (Wayland screen picker), joining, retrying, waiting, streaming, stopped, error.
 fn status(state: &str, detail: &str) {
-    println!("status: {state}{}", if detail.is_empty() { String::new() } else { format!(" {detail}") });
+    say(&format!("status: {state}{}", if detail.is_empty() { String::new() } else { format!(" {detail}") }));
 }
 
+/// A closed terminal or pipe must not end the session early: println! would panic there, before the teardown.
 fn say(m: &str) {
-    println!("{m}");
+    let _ = writeln!(std::io::stdout(), "{m}");
 }
 
 struct RealLink<'a> {

@@ -19,6 +19,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   wait at a time, and a TV that stops reading ends the session after 5 seconds. The first connection that speaks RTSP
   is the TV, so another one that is silent or hangs up no longer keeps it out. What the TV says is logged without
   control characters.
+- **Fix: closing the terminal of `rokast start`** ended it on the spot: the computer's sound stayed on rokast's silent
+  output and the Wi-Fi link to the TV was not taken down. It now stops as with Ctrl+C. Under `nohup` it still runs on.
 
 ## 0.10.1-alpha.3
 

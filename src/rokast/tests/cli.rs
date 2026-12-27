@@ -89,3 +89,46 @@ fn programs_are_looked_up_in_sbin_too() {
     rokast(t.path(), "", &["monitors"], &[("PATH", &path), ("CAPTURE", "x11")]);
     assert_eq!(std::fs::read_to_string(t.path().join("path")).unwrap().trim(), path);
 }
+
+/// `rokast start` with the reader of its output gone, as when its terminal is closed, then a SIGHUP; its exit code.
+fn hang_up(ignored: bool) -> Option<i32> {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    // the search for the TV waits in this `iw` until the signal has been sent
+    let iw = t.path().join("iw");
+    std::fs::write(&iw, "#!/bin/sh\n: > \"$HOME/asked\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.05; done\n").unwrap();
+    std::fs::set_permissions(&iw, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let trap = if ignored { "trap '' HUP; " } else { "" }; // what nohup does
+    let mut p = Command::new("/bin/sh")
+        .args(["-c", &format!("{trap}exec \"$0\" \"$@\""), env!("CARGO_BIN_EXE_rokast")])
+        .args(["start", "--mac", "02:00:00:00:00:01"])
+        .env_clear()
+        .env("PATH", format!("{}:{}", t.path().display(), std::env::var("PATH").unwrap_or_default()))
+        .env("HOME", t.path())
+        .env("XDG_RUNTIME_DIR", t.path())
+        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .env("ROKAST_HELPER", "none") // no password prompt, no root
+        .env("ENCODER", "none") // a start that goes on ends here, before it changes anything
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    while !t.path().join("asked").exists() {
+        assert!(p.try_wait().unwrap().is_none(), "ended before the search");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(p.stdout.take());
+    assert!(Command::new("kill").args(["-HUP", &p.id().to_string()]).status().unwrap().success());
+    std::fs::write(t.path().join("go"), "").unwrap();
+    p.wait().unwrap().code()
+}
+
+#[test]
+fn a_closed_terminal_stops_the_session_like_ctrl_c() {
+    assert_eq!(hang_up(false), Some(0)); // None: killed by the signal; 101: a panic on the closed output
+}
+
+#[test]
+fn nohup_still_keeps_the_session_running() {
+    assert_eq!(hang_up(true), Some(1)); // it went on, to the ENCODER error
+}
