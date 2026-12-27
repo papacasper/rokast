@@ -124,6 +124,43 @@ fn http_get(addr: SocketAddr, path: &str) -> Option<String> {
     Some(body.to_string())
 }
 
+/// One probe's thread needs little; the default stack would reserve far more address space than 254 of them use.
+const SWEEP_STACK: usize = 256 << 10;
+
+/// `probe` for every host 1..=254 at once, in address order. A search is almost all waiting on addresses that never
+/// answer, so asking them together takes one timeout instead of one per batch. If the system refuses a thread (a task
+/// limit), the threads already started do the rest; with none at all, this thread does them one by one.
+/// `may_spawn(n)` says whether to try for thread n, so a test can play the system refusing.
+fn sweep<T: Send>(probe: impl Fn(usize) -> Option<T> + Sync, may_spawn: impl Fn(usize) -> bool) -> Vec<T> {
+    let next = AtomicUsize::new(1);
+    let found = Mutex::new(Vec::new());
+    let work = || loop {
+        let i = next.fetch_add(1, Ordering::Relaxed);
+        if i > 254 {
+            break;
+        }
+        if let Some(r) = probe(i) {
+            found.lock().unwrap().push((i, r));
+        }
+    };
+    let spawned = std::thread::scope(|sc| {
+        let mut n = 0;
+        while n < 254 && may_spawn(n) {
+            if std::thread::Builder::new().stack_size(SWEEP_STACK).spawn_scoped(sc, work).is_err() {
+                break;
+            }
+            n += 1;
+        }
+        n
+    });
+    if spawned == 0 {
+        work();
+    }
+    let mut found = found.into_inner().unwrap();
+    found.sort_by_key(|(i, _)| *i);
+    found.into_iter().map(|(_, r)| r).collect()
+}
+
 /// Scan the Wi-Fi interface's /24 for Rokus answering ECP, sorted by name. Uses the Wi-Fi iface address, NOT the
 /// default route: a VPN may own the default route.
 pub fn lan_rokus(prefix: Option<&str>, env: &Env) -> Result<Vec<Roku>, String> {
@@ -135,25 +172,14 @@ pub fn lan_rokus(prefix: Option<&str>, env: &Env) -> Result<Vec<Roku>, String> {
             prefix_of(&out).ok_or_else(|| format!("no IPv4 address on {wifi}"))?
         }
     };
-    let next = AtomicUsize::new(1);
-    let found = Mutex::new(Vec::new());
-    std::thread::scope(|sc| {
-        for _ in 0..64 {
-            sc.spawn(|| loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                if i > 254 {
-                    break;
-                }
-                let ip = format!("{prefix}{i}");
-                if let Some(r) = ecp_get(&ip, "device-info").and_then(|x| parse_device_info(&ip, &x)) {
-                    found.lock().unwrap().push((i, r));
-                }
-            });
-        }
-    });
-    let mut found = found.into_inner().unwrap();
-    found.sort_by_key(|(i, _)| *i); // address order first, as Python's map(), then a stable sort by name
-    let mut rokus: Vec<Roku> = found.into_iter().map(|(_, r)| r).collect();
+    let found = sweep(
+        |i| {
+            let ip = format!("{prefix}{i}");
+            ecp_get(&ip, "device-info").and_then(|x| parse_device_info(&ip, &x))
+        },
+        |_| true,
+    );
+    let mut rokus = found; // address order, as Python's map(), then a stable sort by name
     rokus.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(rokus)
 }
@@ -426,5 +452,30 @@ mod tests {
         };
         assert_eq!(channel_targets("den", &known, std::slice::from_ref(&roku)).len(), 1); // same MAC once
         assert!(channel_targets("Other", &known, std::slice::from_ref(&roku)).is_empty());
+    }
+
+    #[test]
+    fn the_search_asks_every_address_at_once() {
+        // each probe waits until all 254 are under way, which fewer threads than that cannot reach
+        let (started, t0) = (AtomicUsize::new(0), Instant::now());
+        let found = sweep(
+            |i| {
+                started.fetch_add(1, Ordering::SeqCst);
+                while started.load(Ordering::SeqCst) < 254 && t0.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                (started.load(Ordering::SeqCst) == 254).then_some(i)
+            },
+            |_| true,
+        );
+        assert_eq!(found, (1..=254).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_search_covers_every_address_with_the_threads_it_gets() {
+        for threads in [0, 1, 3] {
+            let found = sweep(Some, |n| n < threads);
+            assert_eq!(found, (1..=254).collect::<Vec<_>>(), "{threads} threads");
+        }
     }
 }

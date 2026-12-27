@@ -4,6 +4,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Finding the TV is faster**: all 254 addresses of the network are asked at once, not 64 at a time. If the system
+  will not give rokast that many threads, it searches with the ones it gets (GitHub issue #39).
+
 Three things a TV could do that rokast handled badly (GitHub issue #38; no TV is known to do any of them):
 
 - **PAUSE stops the stream** until the TV plays again. It used to be answered and ignored.
