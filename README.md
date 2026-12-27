@@ -225,7 +225,7 @@ Environment variables with the same names override the file.
 | `TV_MAC` | | The TV's Wi-Fi MAC address (Settings > Network > About, "Wireless MAC address"), for a TV that is not on your network; `rokast start --mac MAC` sets it for one run. With it set, rokast finds the TV over Wi-Fi Direct by that address and does not need the TV on your network. Added in 0.9.0-beta.1 |
 | `NAME` | this computer's name | Name the TV shows for this computer (max 32 bytes) |
 | `RES` | `1080p30,720p60,720p30` | Preference order; the best mode the TV supports is used |
-| `BITRATE` | `8M` | Video bitrate |
+| `BITRATE` | `8M` | Video bitrate, from `100k` to `100M` |
 | `ENCODER` | `auto` | `auto`, `h264_nvenc`, `h264_vaapi`, `libx264` or `libopenh264` (Fedora's `ffmpeg-free`) |
 | `VAAPI_DEVICE` | `auto` | GPU for `h264_vaapi`: `auto` tries each `/dev/dri/renderD*` and uses the first that encodes (`rokast doctor` names it); or one node, e.g. `/dev/dri/renderD129` |
 | `AUDIO` | `tv` | Where the sound goes (see [Sound](#sound)): `tv` (only the TV; `1` means the same), `both` (TV and this computer), `off`, `app:<name>` (one app only), `device:<output>` (what plays on that output) |

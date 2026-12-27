@@ -273,6 +273,7 @@ fn steps(
         say("fit: FIT=match works on X11 only; on Wayland the picture keeps black bars");
     }
     capture::parse_fps(&conf["FPS"])?; // a bad FPS= fails before joining too
+    conf::check_bitrate(&conf["BITRATE"])?;
     conf::audio_delay(&conf["AUDIO_DELAY"])?;
     let extender = Extender::new(&conf["SCREEN"], &conf["EXTEND_SIDE"], &conf["DISPLAY"], &ctx.env)?;
     if extend::recover(&ctx.env) {

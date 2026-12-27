@@ -86,6 +86,20 @@ pub fn audio_delay(value: &str) -> Result<i32, String> {
     }
 }
 
+/// BITRATE as ffmpeg reads it: 8M, 6000k or 8000000, from 100k to 100M. ffmpeg itself takes 0 and 200M, and says no to
+/// a word only when the stream starts.
+pub fn check_bitrate(value: &str) -> Result<(), String> {
+    let v: String = value.split_whitespace().collect(); // ffmpeg reads "8 M" as 8M
+    let (number, unit) = match v.strip_suffix(['k', 'K']) {
+        Some(n) => (n, 1e3),
+        None => v.strip_suffix('M').map_or((v.as_str(), 1.0), |n| (n, 1e6)),
+    };
+    match number.parse::<f64>() {
+        Ok(n) if (1e5..=1e8).contains(&(n * unit)) => Ok(()),
+        _ => Err(format!("BITRATE must be a rate like 8M or 6000k, from 100k to 100M (got {})", repr(value))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +129,17 @@ mod tests {
         assert_eq!(audio_delay("2000"), Ok(2000));
         assert_eq!(audio_delay("3000"), Err("AUDIO_DELAY must be milliseconds from -2000 to 2000 (got '3000')".into()));
         assert!(audio_delay("0.2").is_err());
+    }
+
+    #[test]
+    fn bitrates() {
+        for ok in ["8M", "6000k", "6000K", "7.5M", "8000000", "8e6", " 8 M ", "100k", "100M"] {
+            assert_eq!(check_bitrate(ok), Ok(()), "{ok}");
+        }
+        for bad in ["", "0", "8", "100", "8m", "99k", "200M", "-8M", "abc", "M", "8Mbit", "inf", "nan"] {
+            let err = check_bitrate(bad).unwrap_err();
+            assert_eq!(err, format!("BITRATE must be a rate like 8M or 6000k, from 100k to 100M (got '{bad}')"));
+        }
     }
 
     #[test]

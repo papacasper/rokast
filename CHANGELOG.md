@@ -30,6 +30,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   (256 KB) and a longest time (4.5 seconds), and control characters are taken out of the TV's name and model, which are
   cut at 100 characters.
 
+- **A wrong ENCODER or BITRATE is an error now.** An unknown encoder name (`nvenc`, `vaapi`, a typo) ran libx264 while
+  rokast reported the name you gave; it now lists the names it knows. BITRATE must be from 100k to 100M: with `0`
+  libx264 ignored the limit, and a word failed only in ffmpeg. Both are checked before the TV is joined, and by
+  `rokast doctor`.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a

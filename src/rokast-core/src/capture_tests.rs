@@ -165,6 +165,23 @@ fn encoder_choice_falls_back_when_cbr_fails() {
 }
 
 #[test]
+fn unknown_encoder_names_are_refused() {
+    let works = |_: &str, _: RateControl, _: &str| Probe { ok: true, error: String::new() };
+    for name in ENCODERS {
+        assert_eq!(choose_encoder(name, &[], works).unwrap().name, name);
+    }
+    assert_eq!(choose_encoder("", &[], works), choose_encoder("auto", &[], works));
+    // these used to run libx264 and be reported as the encoder
+    for name in ["banana", "nvenc", "vaapi", "x264", "H264_NVENC"] {
+        let err = choose_encoder(name, &[], works).unwrap_err();
+        assert_eq!(
+            err,
+            format!("ENCODER must be auto or one of h264_nvenc, h264_vaapi, libx264, libopenh264 (got '{name}')")
+        );
+    }
+}
+
+#[test]
 fn video_input_queue_is_two_frames() {
     let cmd = build_cmd(&neg(1280, 720, 30, "high"), Some("1.2.3.4"), Some(1), &Opts::default());
     assert_eq!(at(&cmd, "-thread_queue_size"), "2");

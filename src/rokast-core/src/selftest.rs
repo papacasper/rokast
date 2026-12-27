@@ -131,6 +131,7 @@ pub fn run(
     env: &Env,
     log: &dyn Fn(&str),
 ) -> Result<bool, String> {
+    conf::check_bitrate(&conf["BITRATE"])?;
     if proc::which("ffprobe", env).is_none() {
         return Err("ffprobe not found (it comes with ffmpeg)".into());
     }
@@ -297,6 +298,13 @@ mod tests {
         assert_eq!((n.width, n.height, n.fps, n.profile.as_str()), (1280, 720, 60, "high"));
         assert_eq!(negotiated("1080p60").unwrap().level, "4.2");
         assert!(negotiated("4k").is_err());
+    }
+
+    #[test]
+    fn a_bad_bitrate_stops_before_anything_runs() {
+        let conf = conf::parse(Some("BITRATE=0"), &Env::new());
+        let err = run(&conf, "x11", 1, None, &Env::new(), &|_| {}).unwrap_err();
+        assert!(err.starts_with("BITRATE must be"), "{err}");
     }
 
     #[test]
