@@ -309,7 +309,9 @@ impl Router {
                 "load-module",
                 "module-null-sink",
                 &format!("sink_name={SINK}"),
-                "sink_properties=device.description=\"rokast (TV)\"",
+                // the outer quotes: the sound server splits the arguments at spaces (PulseAudio then refuses the
+                // module, PipeWire cuts the name to "rokast")
+                "sink_properties='device.description=\"rokast (TV)\"'",
             ])?;
             let mut g = self.state.lock().unwrap();
             if let Some(st) = g.as_mut() {

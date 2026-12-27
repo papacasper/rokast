@@ -128,6 +128,16 @@ fn test_app_only_and_new_streams() {
 }
 
 #[test]
+fn test_the_sound_server_can_read_the_name_of_the_output() {
+    // "rokast (TV)" has a space: PulseAudio refused the module, and no session with sound started
+    let w = World::new();
+    let mut r = Router::new("tv", &w.env).unwrap();
+    assert_eq!(r.route(), Ok(Some("rokast.monitor".into())));
+    r.restore();
+    w.assert_restored();
+}
+
+#[test]
 fn test_crash_then_recover() {
     let w = World::new();
     let mut r = Router::new("tv", &w.env).unwrap();
