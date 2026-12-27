@@ -14,6 +14,9 @@ Three things a TV could do that rokast handled badly (GitHub issue #38; no TV is
   capabilities is used instead.
 - **Fix: lines ending in LF instead of CRLF** were not understood, so the connection never got as far as playing.
 
+- **Security**: `rustls`, the TLS library `rokast update` and the app's update check use, is at 0.23.46 again; an
+  earlier merge had put 0.23.45 back.
+
 ## 0.10.1-alpha.2
 
 Alpha build for testers: 0.10.1-alpha.1 plus the fixes below. Not run against a real TV yet.
