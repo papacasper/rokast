@@ -16,6 +16,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   not stopped and could keep running after rokast had exited. A PLAY while the stream runs is now answered and nothing
   more. A PLAY before the picture format is agreed no longer counts as a running stream.
 
+- **Fix: a shared window or screen that isn't 16:9 was stretched over the whole picture, or came out plain green**
+  (Wayland, seen on GNOME and Hyprland). PipeWire doesn't say what shape the pixels have, and rokast didn't ask for
+  square ones, so GStreamer scaled the picture wrongly. It now keeps its shape, with black bars
+  at the sides or above and below.
+
 ## 0.10.1-alpha.1
 
 Alpha build for testers: 0.10.0 plus the fixes that are only on the alpha channel. Some have not been run against a
