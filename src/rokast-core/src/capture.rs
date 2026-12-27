@@ -224,15 +224,19 @@ pub fn vaapi_cbr_note(cbr_error: &str, using: &str) -> String {
     )
 }
 
-/// `wanted` is `auto` or an encoder name. `probe(encoder, rc, device)` encodes a few frames (`device` is "" except
-/// for h264_vaapi). h264_vaapi is tried with CBR (what the stream uses) on each of `devices` (the render nodes, see
-/// `vaapi_devices`), then with CQP on each: CBR on a second GPU beats CQP on the first. A VAAPI failure falls through
-/// to libx264, then libopenh264.
+/// `wanted` is `auto` (or empty) or one of ENCODERS; any other name is an error. `probe(encoder, rc, device)` encodes a
+/// few frames (`device` is "" except for h264_vaapi). h264_vaapi is tried with CBR (what the stream uses) on each of
+/// `devices` (the render nodes, see `vaapi_devices`), then with CQP on each: CBR on a second GPU beats CQP on the first.
+/// A VAAPI failure falls through to libx264, then libopenh264.
 pub fn choose_encoder(
     wanted: &str,
     devices: &[String],
     mut probe: impl FnMut(&str, RateControl, &str) -> Probe,
 ) -> Result<EncoderChoice, String> {
+    let wanted = if wanted.is_empty() { "auto" } else { wanted };
+    if wanted != "auto" && !ENCODERS.contains(&wanted) {
+        return Err(format!("ENCODER must be auto or one of {} (got {})", ENCODERS.join(", "), repr(wanted)));
+    }
     if wanted != "auto" && wanted != "h264_vaapi" {
         return Ok(EncoderChoice { name: wanted.into(), rc: RateControl::Cbr, note: None, device: None });
     }
@@ -331,7 +335,7 @@ fn run_probe(encoder: &str, rc: RateControl, device: &str) -> Probe {
 /// rejects CBR, CQP is tried, then libx264. `note` says which, and names the non-free Intel driver.
 /// `vaapi_device` is the VAAPI_DEVICE setting: `auto` tries every render node (see `vaapi_devices`).
 pub fn pick_encoder(wanted: &str, vaapi_device: &str) -> Result<EncoderChoice, String> {
-    let devices = if wanted == "auto" || wanted == "h264_vaapi" { vaapi_devices(vaapi_device) } else { Vec::new() };
+    let devices = if matches!(wanted, "" | "auto" | "h264_vaapi") { vaapi_devices(vaapi_device) } else { Vec::new() };
     choose_encoder(wanted, &devices, run_probe)
 }
 

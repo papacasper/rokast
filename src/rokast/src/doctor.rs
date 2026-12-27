@@ -132,6 +132,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     if let Err(e) = capture::parse_fps(&conf["FPS"]) {
         c.chk("FPS setting", false, &e);
     }
+    if let Err(e) = conf::check_bitrate(&conf["BITRATE"]) {
+        c.chk("BITRATE setting", false, &e);
+    }
     if let Err(e) = conf::audio_delay(&conf["AUDIO_DELAY"]) {
         c.chk("AUDIO_DELAY setting", false, &e);
     }
