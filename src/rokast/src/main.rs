@@ -5,7 +5,7 @@ mod start;
 use rokast_core::channel::Channel;
 use rokast_core::conf::{self, Conf};
 use rokast_core::pyfmt::dumps;
-use rokast_core::{audio, capture, lan, paths, proc, selftest, selfupdate, update, Env};
+use rokast_core::{audio, capture, lan, over_lan, paths, proc, selftest, selfupdate, update, Env};
 use serde_json::json;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -79,14 +79,16 @@ fn cmd_list(ctx: &Ctx, fmt: Option<&str>) {
     let conf = ctx.load_conf();
     let mac = conf["TV_MAC"].trim().to_string();
     let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
-    let lan = lan::lan_rokus(None, &ctx.env);
+    let link = over_lan::parse_link(&conf["LINK"]).unwrap_or_else(|e| die(&format!("error: {e}")));
+    let lan = lan::lan_rokus(link, &ctx.env);
     // a TV given by MAC or remembered needs no LAN: finding none there is not an error
-    let lan = if mac.is_empty() && known.is_empty() {
+    let lan = if link == "lan" || (mac.is_empty() && known.is_empty()) {
         lan.unwrap_or_else(|e| die(&format!("error: {e}")))
     } else {
         lan.unwrap_or_default()
     };
-    let rokus = rokast_core::p2p::listed(lan, &known, &mac, &conf["TARGET"]);
+    // LINK=lan reaches only the TVs that were found there
+    let rokus = if link == "lan" { lan } else { rokast_core::p2p::listed(lan, &known, &mac, &conf["TARGET"]) };
     if fmt == Some("--json") {
         return println!("{}", dumps(&json!(rokus)));
     }

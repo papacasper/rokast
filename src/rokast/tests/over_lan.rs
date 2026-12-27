@@ -1,0 +1,343 @@
+//! `rokast start` with LINK=lan and auto as a black box, against a pretend Roku on the loopback network: no TV, no
+//! radio, no root. Stand-ins on PATH: an `ip` that calls 127.0.0.x the home network, an ffmpeg that sends nothing, and a
+//! `sudo` that writes down each call (nothing privileged works). rokast is 127.0.0.5, the TV 127.0.0.1.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+const IP: &str = r#"#!/bin/sh
+case "$*" in
+*"link show up") echo '2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500' ;;
+*"addr show"*) echo '2: eth0    inet 127.0.0.5/24 brd 127.0.0.255 scope global eth0' ;;
+*"route get 127.0.0."[12]) echo '127.0.0.x dev eth0 src 127.0.0.5 uid 1000' ;;
+*) exit 1 ;;
+esac
+"#;
+/// The privileged helper: finds a Wi-Fi Direct control socket, and nothing after that works.
+const SUDO: &str = r#"#!/bin/sh
+echo "$*" >> "$HOME/sudo.log"
+echo '{"ready":true}'
+id=0
+while read -r op; do
+    id=$((id + 1)) ok=true code=0 out=
+    case "$op" in
+    *ls_ctrl*) out='eth0\np2p-dev-eth0' ;;
+    *p2p-dev-eth0*status*) out=p2p_device_address=02:00:00:00:00:02 ;;
+    *) ok=false code=1 ;;
+    esac
+    printf '%s\n' "{\"id\":$id,\"ok\":$ok,\"code\":$code,\"stdout\":\"$out\",\"stderr\":\"\",\"error\":\"\"}"
+done
+"#;
+const NO_WIFI: &str = "#!/bin/sh\nexit 1\n";
+const OPEN_WIFI: &str =
+    "#!/bin/sh\nprintf 'BSS 02:00:00:00:00:77(on eth0) -- associated\\n\\tcapability: ESS (0x0401)\\n'\n";
+
+/// Noted among the commands when rokast's port still lets somebody in while the TV plays.
+const STILL_OPEN: u8 = 0xff;
+/// Noted there when rokast connects to port 7250 and closes it without a message.
+const WORDLESS: u8 = 0xfe;
+
+/// What this TV does when it is told on port 7250.
+#[derive(Clone, Copy, PartialEq)]
+enum Told {
+    NotListening,
+    Plays,
+    Refuses,
+    /// Plays, and then ends the mirroring on port 7250.
+    PlaysAndEnds,
+    /// This TV is 127.0.0.2, and another computer (127.0.0.1) comes in its place; then it refuses.
+    AnotherComes,
+}
+
+struct Tv {
+    over: Arc<AtomicBool>,
+    heard: Arc<Mutex<Vec<u8>>>, // the commands that came on port 7250
+    threads: Vec<std::thread::JoinHandle<()>>,
+    _alone: MutexGuard<'static, ()>, // the ports are fixed: one TV at a time
+}
+
+/// Accepts on `at` until the test is over.
+fn serve(
+    at: (&str, u16),
+    over: &Arc<AtomicBool>,
+    f: impl Fn(TcpStream) + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let l = TcpListener::bind(at).unwrap();
+    l.set_nonblocking(true).unwrap();
+    let over = over.clone();
+    std::thread::spawn(move || {
+        while !over.load(Ordering::SeqCst) {
+            match l.accept() {
+                Ok((c, _)) => {
+                    c.set_nonblocking(false).unwrap();
+                    f(c);
+                }
+                Err(_) => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    })
+}
+
+fn tv(told: Told, wifi_mac: &str) -> Tv {
+    static ALONE: Mutex<()> = Mutex::new(());
+    let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let (over, heard) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
+    let info = format!(
+        "<device-info><user-device-name>Den</user-device-name><model-name>X</model-name>{wifi_mac}</device-info>"
+    );
+    let ip = if told == Told::AnotherComes { "127.0.0.2" } else { "127.0.0.1" };
+    let mut threads = vec![serve((ip, 8060), &over, move |mut c| {
+        let _ = c.read(&mut [0; 2048]);
+        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{info}", info.len());
+    })];
+    if told != Told::NotListening {
+        let h = heard.clone();
+        threads.push(serve((ip, 7250), &over, move |c| mice(c, told, &h)));
+    }
+    Tv { over, heard, threads, _alone: alone }
+}
+
+/// Port 7250 of the TV: reads messages until rokast closes, and connects back when it is told to.
+fn mice(mut c: TcpStream, told: Told, heard: &Arc<Mutex<Vec<u8>>>) {
+    let (mut size, mut wordless) = ([0; 2], true);
+    while c.read_exact(&mut size).is_ok() {
+        wordless = false;
+        let mut m = vec![0; u16::from_be_bytes(size) as usize - 2];
+        c.read_exact(&mut m).unwrap();
+        heard.lock().unwrap().push(m[1]);
+        if m[1] != 1 {
+            continue;
+        }
+        let stop = [0, 4, 1, 2];
+        if told == Told::Refuses {
+            c.write_all(&stop).unwrap();
+            continue;
+        }
+        let name = 5 + u16::from_be_bytes([m[3], m[4]]) as usize;
+        assert_eq!(&m[name..name + 3], [2, 0, 2], "the port field follows the name");
+        let port = u16::from_be_bytes([m[name + 3], m[name + 4]]);
+        if told == Told::AnotherComes {
+            let mut other = TcpStream::connect(("127.0.0.5", port)).unwrap();
+            assert_eq!(other.read(&mut [0; 9]).unwrap(), 0, "closed without a word");
+            c.write_all(&stop).unwrap();
+            continue;
+        }
+        let (mut tv, heard) = (c.try_clone().unwrap(), heard.clone());
+        std::thread::spawn(move || {
+            let _playing = play(port);
+            if TcpStream::connect(("127.0.0.5", port)).is_ok() {
+                heard.lock().unwrap().push(STILL_OPEN);
+            }
+            std::thread::sleep(Duration::from_millis(500));
+            if told == Told::PlaysAndEnds {
+                tv.write_all(&stop).unwrap();
+                std::thread::sleep(Duration::from_secs(3)); // the picture's own connection stays open
+            }
+        });
+    }
+    if wordless {
+        heard.lock().unwrap().push(WORDLESS);
+    }
+}
+
+/// The Miracast sink: M1 to M7. Its connection comes from 127.0.0.1.
+fn play(port: u16) -> TcpStream {
+    let s = TcpStream::connect(("127.0.0.5", port)).unwrap();
+    let mut r = BufReader::new(s.try_clone().unwrap());
+    let mut w = s.try_clone().unwrap();
+    let mut read = || {
+        let (mut head, mut len) = (String::new(), 0);
+        loop {
+            let mut line = String::new();
+            assert!(r.read_line(&mut line).unwrap() > 0, "closed after {head}");
+            if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                len = n.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+            head += &line;
+        }
+        let mut body = vec![0; len];
+        r.read_exact(&mut body).unwrap();
+        (head, String::from_utf8(body).unwrap())
+    };
+    let cseq = |head: &str| head.lines().find_map(|l| l.strip_prefix("CSeq: ")).unwrap().to_string();
+    let mut send = |t: String| w.write_all(t.as_bytes()).unwrap();
+    let (m1, _) = read();
+    send(format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\nPublic: org.wfa.wfd1.0, SETUP, PLAY\r\n\r\n", cseq(&m1)));
+    send("OPTIONS * RTSP/1.0\r\nCSeq: 1\r\nRequire: org.wfa.wfd1.0\r\n\r\n".into());
+    let caps = "wfd_video_formats: 00 00 03 10 0001ffff 1fffffff 00000fff 00 0000 0000 11 none none\r\n\
+                wfd_audio_codecs: AAC 0000000f 00\r\nwfd_client_rtp_ports: RTP/AVP/UDP;unicast 19000 0 mode=play\r\n";
+    loop {
+        let (head, body) = read();
+        let answer = if head.starts_with("GET_PARAMETER") { caps } else { "" };
+        if !head.starts_with("RTSP/") {
+            let n = answer.len();
+            send(format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Length: {n}\r\n\r\n{answer}", cseq(&head)));
+        }
+        if body.contains("wfd_trigger_method") {
+            break;
+        }
+    }
+    let url = "rtsp://x/wfd1.0/streamid=0 RTSP/1.0";
+    send(format!("SETUP {url}\r\nCSeq: 2\r\nTransport: RTP/AVP/UDP;unicast;client_port=19000\r\n\r\n"));
+    let (setup, _) = read();
+    let session = setup.lines().find_map(|l| l.strip_prefix("Session: ")).unwrap();
+    send(format!("PLAY {url}\r\nCSeq: 3\r\nSession: {}\r\n\r\n", session.split(';').next().unwrap()));
+    assert!(read().0.starts_with("RTSP/1.0 200"));
+    s
+}
+
+/// What rokast said, whether it ended well, its calls of sudo, and what the TV heard on port 7250.
+struct Ran {
+    said: String,
+    ok: bool,
+    sudo: String,
+    heard: Vec<u8>,
+}
+
+fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
+    let t = tempfile::tempdir().unwrap();
+    let ffmpeg = "#!/bin/sh\ncase \"$*\" in *rtp:*) exec sleep 60 ;; esac\n";
+    let xrandr = "#!/bin/sh\necho ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'\n";
+    for (name, text) in [("ip", IP), ("sudo", SUDO), ("iw", iw), ("ffmpeg", ffmpeg), ("xrandr", xrandr)] {
+        let path = t.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let link = if link == NOT_SET { String::new() } else { format!("LINK={link}\n") };
+    let conf = format!("{link}CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\nNAME=laptop\n");
+    std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
+    let mut rokast = Command::new(env!("CARGO_BIN_EXE_rokast"))
+        .args(args)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
+        .env("HOME", t.path())
+        .env("XDG_RUNTIME_DIR", t.path())
+        .env("ROKAST_ROOT", Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    rokast.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    rokast.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    let ok = rokast.wait().unwrap().success();
+    tv.over.store(true, Ordering::SeqCst);
+    for th in tv.threads {
+        th.join().unwrap();
+    }
+    let heard = tv.heard.lock().unwrap().clone();
+    Ran { said, ok, sudo: std::fs::read_to_string(t.path().join("sudo.log")).unwrap_or_default(), heard }
+}
+
+const START: [&str; 2] = ["start", "Den"];
+const WIFI_MAC: &str = "<wifi-mac>02:00:00:00:00:01</wifi-mac>";
+const NOT_SET: &str = "no LINK line";
+const UNENCRYPTED: &str = "picture and sound cross your home network unencrypted";
+
+#[test]
+fn over_the_home_network_nothing_privileged_is_run_and_it_says_unencrypted() {
+    // auto takes the same way where the TV offers it; a TV on a cable may report no Wi-Fi address
+    for (link, mac) in [("lan", WIFI_MAC), ("lan", ""), ("auto", WIFI_MAC)] {
+        let r = rokast(&START, tv(Told::Plays, mac), link, NO_WIFI);
+        assert!(r.ok, "{link}: {}", r.said);
+        assert!(
+            r.said.contains(&format!("\nlink: over the home network (eth0 127.0.0.5): {UNENCRYPTED}\n")),
+            "{}",
+            r.said
+        );
+        assert!(r.said.contains("\nstatus: streaming 1920x1080@30 no audio\n"), "{}", r.said);
+        assert!(r.said.contains(&format!("\nnote: unencrypted: {UNENCRYPTED}\n")), "{}", r.said);
+        assert!(!r.said.contains("Wi-Fi Direct"), "{}", r.said);
+        assert_eq!(r.sudo, "", "{link}: no privileged step");
+        assert_eq!(r.heard, [1, 2], "{link}: told once that we wait, and once that it is over");
+    }
+}
+
+#[test]
+fn off_by_default_the_tv_is_never_asked() {
+    for link in [NOT_SET, "", "direct"] {
+        let r = rokast(&START, tv(Told::Plays, WIFI_MAC), link, NO_WIFI);
+        // it gets as far as the join: the TV was found, and there was time to ask it
+        assert!(r.said.contains("\ntarget: Den (127.0.0.1, p2p 02:00:00:00:00:01)\n"), "{}", r.said);
+        assert!(r.said.contains("\njoining the TV's Wi-Fi Direct group...\n"), "{}", r.said);
+        assert_eq!(r.heard, [0u8; 0], "{link}: nothing on port 7250");
+        assert!(!r.ok && !r.said.contains("home network"), "{}", r.said);
+        assert_ne!(r.sudo, "");
+    }
+    let r = rokast(&START, tv(Told::Plays, WIFI_MAC), "wifi", NO_WIFI);
+    assert!(!r.ok && r.said.contains("LINK must be direct, lan or auto (got 'wifi')"), "{}", r.said);
+    assert_eq!(r.heard, [0u8; 0]);
+}
+
+#[test]
+fn a_tv_that_does_not_offer_it() {
+    let r = rokast(&START, tv(Told::NotListening, WIFI_MAC), "lan", NO_WIFI);
+    assert!(!r.ok && r.said.contains("\nerror: the TV 127.0.0.1 did not answer on port 7250"), "{}", r.said);
+    assert!(!r.said.contains("Wi-Fi Direct") && !r.said.contains(UNENCRYPTED), "{}", r.said);
+    assert_eq!(r.sudo, "");
+    let r = rokast(&START, tv(Told::NotListening, WIFI_MAC), "auto", NO_WIFI);
+    assert!(
+        r.said.contains("\nlink: Wi-Fi Direct, because the TV 127.0.0.1 did not answer on port 7250"),
+        "{}",
+        r.said
+    );
+    assert!(
+        r.said.contains("\njoining the TV's Wi-Fi Direct group...\n") && !r.said.contains(UNENCRYPTED),
+        "{}",
+        r.said
+    );
+}
+
+#[test]
+fn a_tv_that_refuses_or_ends_it() {
+    let r = rokast(&START, tv(Told::Refuses, WIFI_MAC), "lan", NO_WIFI);
+    assert!(!r.ok && r.said.contains("\nerror: the TV refused the mirroring\n"), "{}", r.said);
+    assert_eq!(r.heard, [1, 2, 1, 2]); // like a join: a second round
+    let r = rokast(&START, tv(Told::Refuses, WIFI_MAC), "auto", NO_WIFI);
+    assert!(r.said.contains("\nlink: Wi-Fi Direct, because the TV did not come over the home network\n"), "{}", r.said);
+    assert_eq!(r.heard, [1, 2]);
+    let r = rokast(&START, tv(Told::PlaysAndEnds, WIFI_MAC), "lan", NO_WIFI);
+    assert!(r.ok && r.said.contains("\nthe TV ended the mirroring\n"), "{}", r.said);
+}
+
+#[test]
+fn nobody_but_the_tv_gets_the_picture() {
+    let r = rokast(&START, tv(Told::AnotherComes, WIFI_MAC), "lan", NO_WIFI);
+    assert!(!r.ok && r.said.contains("\nwfd: 127.0.0.1 is not the TV, refused\n"), "{}", r.said);
+    assert!(!r.said.contains("streaming"), "{}", r.said);
+    assert_eq!(r.heard, [1, 2, 1, 2]);
+}
+
+#[test]
+fn in_an_open_wifi_only_when_told_to() {
+    let r = rokast(&START, tv(Told::Plays, WIFI_MAC), "auto", OPEN_WIFI);
+    assert!(r.said.contains("\nlink: Wi-Fi Direct, because eth0 is in an open Wi-Fi"), "{}", r.said);
+    assert_eq!(r.heard, [0u8; 0]);
+    let r = rokast(&START, tv(Told::Plays, WIFI_MAC), "lan", OPEN_WIFI);
+    assert!(r.ok && r.said.contains("in an open Wi-Fi: anybody near can watch and listen\n"), "{}", r.said);
+}
+
+#[test]
+fn list_and_doctor_need_nothing_of_wifi_direct() {
+    for mac in [WIFI_MAC, ""] {
+        let r = rokast(&["list"], tv(Told::Plays, mac), "lan", NO_WIFI);
+        assert!(r.ok && r.said.starts_with("Den ") && r.said.contains("127.0.0.1"), "{}", r.said);
+        assert_eq!(r.sudo, "", "no privileged step for: {}", r.said);
+    }
+    let r = rokast(&["doctor"], tv(Told::Plays, ""), "lan", NO_WIFI);
+    assert!(r.said.contains(UNENCRYPTED) && r.said.contains("TCP port 7236"), "{}", r.said);
+    assert!(r.said.contains("Rokus on LAN"), "{}", r.said);
+    for word in ["wpa_", "Wi-Fi Direct", "dhcpcd", "helper"] {
+        assert!(!r.said.contains(word), "{word}: {}", r.said);
+    }
+    assert_eq!((r.sudo.as_str(), r.heard.len()), ("", 0)); // and port 7250 is left alone
+}

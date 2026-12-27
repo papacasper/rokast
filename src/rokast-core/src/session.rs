@@ -8,11 +8,17 @@ pub trait Link {
     /// Stream on `iface` until the session ends; sets `played` once the stream started.
     fn stream(&mut self, iface: &str, played: &mut bool) -> Result<(), Fail>;
     fn disconnect(&mut self);
+    /// What `connect` does, for the log.
+    fn joining(&self) -> &'static str {
+        JOINING
+    }
     /// True once if the last stream started and then lost ffmpeg: worth joining again.
     fn take_lost(&mut self) -> bool {
         false
     }
 }
+
+pub const JOINING: &str = "joining the TV's Wi-Fi Direct group...";
 
 /// Times a session joins the TV again after its stream was lost (ffmpeg stopped while the TV played).
 pub const MAX_RECONNECTS: u32 = 3;
@@ -24,7 +30,7 @@ pub fn join_and_stream(link: &mut dyn Link, target: &str, say: &dyn Fn(&str), ro
     let (mut round, mut reconnects) = (1, 0);
     loop {
         say(&format!("status: joining {target}"));
-        say("joining the TV's Wi-Fi Direct group...");
+        say(link.joining());
         let mut played = false;
         let res = link.connect().and_then(|iface| link.stream(&iface, &mut played));
         match res {

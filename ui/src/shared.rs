@@ -237,6 +237,15 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_the_app_does_not_show_stays() {
+        let conf = "LINK=lan   # by cable\nBITRATE=5M\n";
+        let loaded = shown(conf);
+        let c = changes(&loaded, &Prefs { bitrate: 5, ..loaded.clone() }, conf);
+        assert!(!c.iter().any(|(k, _)| *k == "LINK"));
+        assert!(edit(conf, &c).starts_with("LINK=lan   # by cable\nBITRATE=8M\n"));
+    }
+
+    #[test]
     fn a_value_the_file_cannot_hold_is_not_written() {
         assert_eq!(edit("NAME=a\n", &[("NAME", "PC #2".into())]), "NAME=a\n");
     }

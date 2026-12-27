@@ -565,7 +565,7 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
                 match state {
                     "scanning" => set_status(ui, "Finding the TV", &format!("Checking {detail} is on your network…"), true),
                     "sharing" => set_status(ui, "Choose a screen", "Pick the screen to mirror in the screen-sharing dialog.", true),
-                    "joining" => set_status(ui, "Connecting", &format!("Joining {detail} over Wi-Fi Direct. Accept the prompt on the TV if it asks."), true),
+                    "joining" => set_status(ui, "Connecting", &format!("Connecting to {detail}. Accept the prompt on the TV if it asks."), true),
                     "retrying" => set_status(ui, "Connecting", "That didn't work, starting over once more…", true),
                     "reconnecting" => set_status(ui, "Reconnecting", "The stream to the TV stopped. Joining the TV again…", true),
                     // the capture only; "streaming" follows at once
@@ -581,6 +581,9 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
             } else if let Some(note) = line.strip_prefix("note: channel: ") {
                 // printed just after "streaming": add it under "Your screen is on the TV"
                 ui.detail.set_text(&format!("{}\n\nThis may lag: {note}", ui.detail.text()));
+            } else if let Some(note) = line.strip_prefix("note: unencrypted: ") {
+                // LINK=lan or auto, also printed just after "streaming"
+                ui.detail.set_text(&format!("{}\n\nNot over Wi-Fi Direct: {note}.", ui.detail.text()));
             } else if line.starts_with("p2p: join attempt") {
                 ui.detail.set_text(&format!("{} The TV didn't answer yet, trying again…", line.trim_start_matches("p2p: ")));
             }

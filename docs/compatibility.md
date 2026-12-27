@@ -26,6 +26,8 @@ are welcome: open a [hardware report](https://github.com/papacasper/rokast/issue
 with the output of `rokast doctor --report`.
 
 Limitations:
+- What follows about NetworkManager and the privileged helper is for Wi-Fi Direct, the default. `LINK=lan` needs neither,
+  but only some TVs offer it, and it is unencrypted (see [Over the home network](usage.md#over-the-home-network)).
 - Needs **NetworkManager** using wpa_supplicant, with a control socket (`sudo ls /run/wpa_supplicant` shows
   `p2p-dev-<wifi>` or `<wifi>`). Cards whose driver offers no `P2P-device`, such as the Realtek RTL8852BE on the stock
   `rtw89` driver, are driven through `<wifi>`; mirroring that way has worked on an RTL8852BE

@@ -8,6 +8,7 @@ use crate::pyfmt::repr;
 use crate::stop::Fail;
 use crate::wfd::{choose_video, format_video_param, level_name, parse_params, parse_video_formats, Msg, Negotiated};
 use crate::wfd::{CRLF, PUBLIC};
+use std::cell::Cell;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufReader, Write};
@@ -32,6 +33,9 @@ const CALLERS: usize = 8;
 pub type Poll<'a> = dyn FnMut(bool) -> Result<(), Fail> + 'a;
 /// Called on PLAY with what was negotiated, the sink's address and our RTP port.
 pub type OnPlay<'a> = dyn FnMut(&Negotiated, &str, u16) -> Result<(), String> + 'a;
+
+/// The sink's connection and its address.
+pub type Sink = (Conn, String);
 
 fn random_in(lo: u64, hi: u64) -> u64 {
     lo + RandomState::new().build_hasher().finish() % (hi - lo)
@@ -77,7 +81,7 @@ pub fn listen(port: u16, device: Option<&str>, ip: &str) -> std::io::Result<TcpL
 }
 
 /// The connection to the sink while a session runs.
-struct Conn {
+pub struct Conn {
     w: TcpStream,
     rx: Receiver<std::io::Result<Msg>>, // an Err is the last one
     first: Option<Msg>,                 // what showed that this is the sink
@@ -120,9 +124,26 @@ impl<'a> Source<'a> {
 
     /// Accept the sink's connection and run the session until it ends (Ok) or the poll ends it (its Err).
     pub fn serve(&mut self, l: &TcpListener, poll: &mut Poll, on_play: &mut OnPlay) -> Result<(), Fail> {
+        let sink = self.accept(l, None, &Cell::new(false), poll)?;
+        self.run(sink, poll, on_play)
+    }
+
+    /// Wait for the sink. With `only` set, whoever else connects is refused: over the home network (LINK=lan) others can
+    /// reach the port too, and only the TV gets the picture. `came` is set at its first connection, before it speaks.
+    pub fn accept(
+        &mut self,
+        l: &TcpListener,
+        only: Option<&str>,
+        came: &Cell<bool>,
+        poll: &mut Poll,
+    ) -> Result<Sink, Fail> {
         l.set_nonblocking(true).map_err(|e| e.to_string())?;
         self.cseq += 1; // of M1, which everybody who connects gets
-        let (mut c, sink_ip) = self.first_to_speak(l, poll)?;
+        self.first_to_speak(l, only, came, poll)
+    }
+
+    /// The session with the sink that `accept` gave.
+    pub fn run(&mut self, (mut c, sink_ip): Sink, poll: &mut Poll, on_play: &mut OnPlay) -> Result<(), Fail> {
         self.local_ip = c.w.local_addr().map(|a| a.ip().to_string()).unwrap_or_default();
         let res = self.session(&mut c, &sink_ip, poll, on_play);
         if c.m2_seen && !c.teardown && !c.closed {
@@ -133,11 +154,27 @@ impl<'a> Source<'a> {
 
     /// The first connection that says something in RTSP is the sink. One that is silent, says something else or hangs
     /// up doesn't keep the TV out.
-    fn first_to_speak(&self, l: &TcpListener, poll: &mut Poll) -> Result<(Conn, String), Fail> {
-        let mut callers: Vec<(Conn, String)> = vec![];
+    fn first_to_speak(
+        &self,
+        l: &TcpListener,
+        only: Option<&str>,
+        came: &Cell<bool>,
+        poll: &mut Poll,
+    ) -> Result<Sink, Fail> {
+        let mut callers: Vec<Sink> = vec![];
+        let mut refused = false;
         loop {
+            let mut pause = Duration::from_millis(50);
             match l.accept() {
+                Ok((_, peer)) if only.is_some_and(|tv| tv != peer.ip().to_string()) => {
+                    if !std::mem::replace(&mut refused, true) {
+                        (self.log)(&format!("wfd: {} is not the TV, refused", peer.ip()));
+                        // once, or it fills the log
+                    }
+                    pause = Duration::ZERO; // many of them don't hold the TV up
+                }
                 Ok((s, peer)) => {
+                    came.set(true);
                     if callers.len() == CALLERS {
                         callers.remove(0);
                     }
@@ -149,7 +186,7 @@ impl<'a> Source<'a> {
                 Err(e) => return Err(format!("wfd: accept: {e}").into()),
             }
             poll(false)?;
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(pause);
             let mut i = 0;
             while i < callers.len() {
                 match callers[i].0.rx.try_recv() {

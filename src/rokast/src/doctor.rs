@@ -4,7 +4,9 @@
 use crate::Ctx;
 use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
-use rokast_core::{audio, capture, conf, ctrl, extend, fit, joinlog, lan, paths, proc, selftest, update, wayland};
+use rokast_core::{
+    audio, capture, conf, ctrl, extend, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
+};
 use std::path::Path;
 use std::time::Duration;
 
@@ -41,7 +43,13 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         }
     }
     let mut c = Checks { ok: true };
-    for t in ["ffmpeg", "wpa_cli", "dhcpcd", "iw"] {
+    let link = over_lan::parse_link(&conf["LINK"]).unwrap_or_else(|e| {
+        c.chk("LINK setting", false, &e);
+        "direct"
+    });
+    let direct = link != "lan"; // LINK=lan needs nothing of Wi-Fi Direct: its checks are left out
+    let tools: &[&str] = if direct { &["ffmpeg", "wpa_cli", "dhcpcd", "iw"] } else { &["ffmpeg", "ip"] };
+    for t in tools {
         c.chk(&format!("{t} installed"), proc::which(t, env).is_some(), "");
     }
     c.chk(&format!("capture: {mode}"), true, "");
@@ -89,22 +97,24 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             Err(e) => c.chk("monitor", false, &e),
         }
     }
-    let sup = paths::find_supplicant(env, &ctx.root, paths::is_executable);
-    let state = paths::supplicant_state(sup.as_deref(), &ctx.root);
-    let at = sup.as_ref().map(|s| format!(": {}", s.display())).unwrap_or_default();
-    let why = if state == "outdated" { " (the patch changed since it was built)" } else { "" };
-    let usable = matches!(state, "ok" | "external" | "legacy");
-    c.chk(&format!("patched wpa_supplicant {state}{at}"), usable, &format!("run scripts/build-supplicant{why}"));
-    if let (true, Some(s)) = (usable, sup.as_deref()) {
-        // The helper refuses to run a supplicant others could swap; say so here, not at the first mirror.
-        if let Err(e) = rokast_core::privops::check_supplicant_trust(s) {
-            c.chk("supplicant path safe to run as root", false, e.trim_start_matches("rejected: "));
+    if direct {
+        let sup = paths::find_supplicant(env, &ctx.root, paths::is_executable);
+        let state = paths::supplicant_state(sup.as_deref(), &ctx.root);
+        let at = sup.as_ref().map(|s| format!(": {}", s.display())).unwrap_or_default();
+        let why = if state == "outdated" { " (the patch changed since it was built)" } else { "" };
+        let usable = matches!(state, "ok" | "external" | "legacy");
+        c.chk(&format!("patched wpa_supplicant {state}{at}"), usable, &format!("run scripts/build-supplicant{why}"));
+        if let (true, Some(s)) = (usable, sup.as_deref()) {
+            // The helper refuses to run a supplicant others could swap; say so here, not at the first mirror.
+            if let Err(e) = rokast_core::privops::check_supplicant_trust(s) {
+                c.chk("supplicant path safe to run as root", false, e.trim_start_matches("rejected: "));
+            }
         }
-    }
-    if state == "legacy" {
-        println!(
-            "note  patched wpa_supplicant is in the old in-tree location; run scripts/build-supplicant to move it"
-        );
+        if state == "legacy" {
+            println!(
+                "note  patched wpa_supplicant is in the old in-tree location; run scripts/build-supplicant to move it"
+            );
+        }
     }
     match capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"]) {
         Ok(enc) => {
@@ -176,36 +186,46 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             _ => c.chk("TV screen", false, "a crashed session left the TV screen in place: run rokast doctor --fix"),
         }
     }
-    let privs = rokast_core::privops::install_status(env);
-    match &privs.helper {
-        Some(p) => c.chk(&format!("privileged helper: {}", p.display()), true, ""),
-        None => c.chk("privileged helper", false, "rokast-helper is missing; rebuild or reinstall rokast"),
+    if direct || conf["SCREEN"] == "extend" {
+        let privs = rokast_core::privops::install_status(env);
+        match &privs.helper {
+            Some(p) => c.chk(&format!("privileged helper: {}", p.display()), true, ""),
+            None => c.chk("privileged helper", false, "rokast-helper is missing; rebuild or reinstall rokast"),
+        }
+        // A package (or scripts/install-priv) ships the policy. A git checkout that has not installed it still
+        // works: one sudo of the helper. Don't fail doctor for that. A file we can't read is no sign of an install.
+        let yes = |i: Installed| i == Installed::Yes;
+        let skips = yes(privs.rules) || yes(privs.pkla) || yes(privs.sudoers);
+        let installed = privs.packaged || yes(privs.policy) || skips;
+        if installed {
+            let policy_bad = "reinstall rokast (the polkit policy is missing or not auth_admin_keep)";
+            c.file("polkit policy", privs.policy, policy_bad);
+            let rule_bad = "reinstall rokast (polkit rule for the rokast group)";
+            c.file("rokast group rule", privs.rules.and(privs.pkla), rule_bad);
+            c.file("sudoers fallback", privs.sudoers, "reinstall rokast (/etc/sudoers.d/rokast)");
+        } else {
+            println!(
+                "note  one password prompt per mirror; scripts/install-priv installs polkit and lets the rokast group skip it"
+            );
+        }
+        if privs.in_group && skips {
+            println!("note  rokast group: this account can skip the admin password");
+        } else if skips {
+            let user = env.get("USER").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("USER");
+            println!("note  skip the password: sudo usermod -aG rokast {user}   (then log out and back in)");
+        }
     }
-    // A package (or scripts/install-priv) ships the policy. A git checkout that has not installed it still
-    // works: one sudo of the helper. Don't fail doctor for that. A file we can't read is no sign of an install.
-    let yes = |i: Installed| i == Installed::Yes;
-    let skips = yes(privs.rules) || yes(privs.pkla) || yes(privs.sudoers);
-    let installed = privs.packaged || yes(privs.policy) || skips;
-    if installed {
-        let policy_bad = "reinstall rokast (the polkit policy is missing or not auth_admin_keep)";
-        c.file("polkit policy", privs.policy, policy_bad);
-        let rule_bad = "reinstall rokast (polkit rule for the rokast group)";
-        c.file("rokast group rule", privs.rules.and(privs.pkla), rule_bad);
-        c.file("sudoers fallback", privs.sudoers, "reinstall rokast (/etc/sudoers.d/rokast)");
-    } else {
+    if direct {
+        match ctrl::find(env) {
+            Ok(ctl) => c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, ""),
+            Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
+        }
+    }
+    if link != "direct" {
+        println!("note  LINK={link}: over the home network, {}", over_lan::UNENCRYPTED);
         println!(
-            "note  one password prompt per mirror; scripts/install-priv installs polkit and lets the rokast group skip it"
+            "note  LINK={link}: the TV connects to TCP port 7236 here; a firewall has to let it in (docs/usage.md)"
         );
-    }
-    if privs.in_group && skips {
-        println!("note  rokast group: this account can skip the admin password");
-    } else if skips {
-        let user = env.get("USER").map(String::as_str).filter(|s| !s.is_empty()).unwrap_or("USER");
-        println!("note  skip the password: sudo usermod -aG rokast {user}   (then log out and back in)");
-    }
-    match ctrl::find(env) {
-        Ok(ctl) => c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, ""),
-        Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
     }
     let mac = conf["TV_MAC"].trim();
     if !mac.is_empty() {
@@ -216,19 +236,22 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         }
     }
     let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
-    for k in &known {
+    for k in known.iter().filter(|_| direct) {
         println!("info  remembered TV: {} ({}), mirrors without being on the LAN", k.name, k.wifi_mac);
     }
-    let rokus = match lan::lan_rokus(None, env) {
-        Ok(r) if r.is_empty() && !(mac.is_empty() && known.is_empty()) => {
+    let off_lan = direct && !(mac.is_empty() && known.is_empty());
+    let rokus = match lan::lan_rokus(link, env) {
+        Ok(r) if r.is_empty() && off_lan => {
             println!("info  Rokus on LAN: none (fine with TV_MAC or a remembered TV)");
             r
         }
         Ok(r) => {
-            c.chk("Rokus on LAN", !r.is_empty(), "none answered ECP :8060 (TV not on this network? set TV_MAC)");
+            let none =
+                if direct { "TV not on this network? set TV_MAC" } else { "LINK=lan needs the TV on this network" };
+            c.chk("Rokus on LAN", !r.is_empty(), &format!("none answered ECP :8060 ({none})"));
             r
         }
-        Err(e) if !(mac.is_empty() && known.is_empty()) => {
+        Err(e) if off_lan => {
             println!("info  Rokus on LAN: not searched ({e}; fine with TV_MAC or a remembered TV)");
             vec![]
         }
@@ -240,13 +263,15 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let target = &conf["TARGET"];
     if !target.is_empty() && mac.is_empty() {
         let same = |n: &str| n.to_lowercase() == target.to_lowercase();
-        if known.iter().any(|k| same(&k.name)) && !rokus.iter().any(|r| same(&r.name)) {
+        if direct && known.iter().any(|k| same(&k.name)) && !rokus.iter().any(|r| same(&r.name)) {
             println!("info  target {} is a remembered TV, not on the LAN now (fine)", repr(target));
         } else {
             c.chk(&format!("target {} on LAN", repr(target)), rokus.iter().any(|r| same(&r.name)), "");
         }
     }
-    wifi_channels(env, target, &known, &rokus);
+    if direct {
+        wifi_channels(env, target, &known, &rokus);
+    }
     if report {
         let last = joinlog::latest(env);
         println!("last join failure: {}", last.as_ref().map(|p| p.display().to_string()).unwrap_or("none kept".into()));

@@ -1,4 +1,5 @@
-//! `rokast start [name]`: find the TV, join its Wi-Fi Direct group, stream until stopped.
+//! `rokast start [name]`: find the TV, join its Wi-Fi Direct group (or ask it over the home network, LINK), stream until
+//! stopped.
 use crate::{die, Ctx};
 use rokast_core::audio::{self, Router};
 use rokast_core::capture::{self, Capture, Monitor, Opts};
@@ -6,6 +7,7 @@ use rokast_core::conf::{self, Conf};
 use rokast_core::extend::{self, Extender};
 use rokast_core::fit::{self, Fitter};
 use rokast_core::link::{self, Radio, Wpa};
+use rokast_core::over_lan::{self, Announced, Door, Heard};
 use rokast_core::rtsp::{self, Source};
 use rokast_core::session::{self, Link};
 use rokast_core::stop::{self, Fail};
@@ -30,9 +32,24 @@ fn say(m: &str) {
     let _ = writeln!(std::io::stdout(), "{m}");
 }
 
+/// Over the home network: how long the TV may take to connect after it was told, and to play.
+const LAN_WAIT: Duration = Duration::from_secs(30);
+
+/// How the session gets to the TV.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Direct, // Wi-Fi Direct
+    Lan,    // over the home network (over_lan.rs)
+    Auto,   // LINK=auto, until the TV was asked: over the home network if it answers there
+}
+
 struct RealLink<'a> {
     radio: Wpa,
-    dev: String,
+    dev: &'a mut Option<String>, // the control socket, once Wi-Fi Direct is used: `run` disconnects it at the end
+    way: Way,
+    auto: bool,                      // LINK=auto
+    told: Option<(Door, Announced)>, // over the home network, from `connect` to `stream`
+    unheard: bool,                   // the TV was told, and never connected
     target: Roku,
     conf: &'a Conf,
     geometry: Option<Monitor>,
@@ -45,22 +62,91 @@ struct RealLink<'a> {
     lost: bool,         // the last stream lost ffmpeg while the TV played (session.rs joins again)
 }
 
+impl RealLink<'_> {
+    /// Over the home network: our side first, then the TV hears of it. Ok(Err(why)): the TV does not take it.
+    fn tell(&mut self) -> Result<Result<String, String>, Fail> {
+        let route = match over_lan::route(&self.target.ip, &self.radio.env) {
+            Ok(route) => route,
+            Err(e) => return Ok(Err(e)),
+        };
+        let open = over_lan::open_wifi(&route.0, &self.radio.env);
+        if open && self.way == Way::Auto {
+            let why = "is in an open Wi-Fi, where anybody near could watch and listen (LINK=lan uses it all the same)";
+            return Ok(Err(format!("{} {why}", route.0)));
+        }
+        // an error of its own, also for LINK=auto: Wi-Fi Direct needs the same port
+        let door = over_lan::open_door(route, 7236)?;
+        say(&format!("wfd: listening on {}:7236 for the sink", door.ours));
+        stop::check()?;
+        let announced = match door.announce(&self.target.ip, &self.conf["NAME"]) {
+            Ok(announced) => announced,
+            Err(e) => return Ok(Err(e)),
+        };
+        say(&format!("link: over the home network ({} {}): {}", door.iface, door.ours, over_lan::UNENCRYPTED));
+        if open {
+            say("link: this computer is in an open Wi-Fi: anybody near can watch and listen");
+        }
+        let iface = door.iface.clone();
+        self.told = Some((door, announced));
+        Ok(Ok(iface))
+    }
+
+    /// The interface to join the TV's Wi-Fi Direct group with, if that is possible at all.
+    fn direct_dev(&self) -> Result<String, String> {
+        if self.target.p2p_mac.is_empty() {
+            return Err("this TV reports no Wi-Fi address".into());
+        }
+        Ok(ctrl::find(&self.radio.env)?.dev)
+    }
+}
+
 impl Link for RealLink<'_> {
     fn connect(&mut self) -> Result<String, Fail> {
+        if self.way != Way::Direct {
+            match self.tell()? {
+                Ok(iface) => {
+                    self.way = Way::Lan;
+                    return Ok(iface);
+                }
+                Err(why) if self.way == Way::Lan => return Err(why.into()),
+                Err(why) => {
+                    let dev = self.direct_dev().map_err(|e| format!("{why}; and no Wi-Fi Direct: {e}"))?;
+                    say(&format!("link: Wi-Fi Direct, because {why}"));
+                    say(session::JOINING);
+                    self.way = Way::Direct;
+                    *self.dev = Some(dev);
+                }
+            }
+        }
+        let dev = self.dev.clone().ok_or("no Wi-Fi Direct control socket")?;
         // per attempt, from the WPS push: the TV's group shows WPS ready in a scan ~8 s apart, sometimes the 2nd one
         let tries_timeout = Duration::from_secs(25);
-        link::connect(&mut self.radio, &self.dev, &self.target, &self.conf["NAME"], 4, tries_timeout, &say)
+        link::connect(&mut self.radio, &dev, &self.target, &self.conf["NAME"], 4, tries_timeout, &say)
     }
 
     fn stream(&mut self, iface: &str, played: &mut bool) -> Result<(), Fail> {
-        // must listen BEFORE the lease: the TV connects ~0.5 s after it
-        let l = rtsp::listen(7236, Some(iface), "").map_err(|e| format!("wfd: listen on {iface}:7236: {e}"))?;
-        say(&format!("wfd: listening on {iface}:7236 for the sink"));
         let (tx, rx) = channel();
-        let (i, env) = (iface.to_string(), self.radio.env.clone());
-        std::thread::spawn(move || {
-            let _ = tx.send(link::dhcp(&i, 15, &env));
-        });
+        // `announced` ends the mirroring on the TV when it is dropped, after the session
+        let (l, mut announced) = match self.told.take() {
+            Some((door, announced)) => {
+                let _ = tx.send(Ok(door.ours)); // we have our address already
+                (door.listener, Some(announced))
+            }
+            None => {
+                // must listen BEFORE the lease: the TV connects ~0.5 s after it
+                let l = rtsp::listen(7236, Some(iface), "").map_err(|e| format!("wfd: listen on {iface}:7236: {e}"))?;
+                say(&format!("wfd: listening on {iface}:7236 for the sink"));
+                let (i, env) = (iface.to_string(), self.radio.env.clone());
+                std::thread::spawn(move || {
+                    let _ = tx.send(link::dhcp(&i, 15, &env));
+                });
+                (l, None)
+            }
+        };
+        let over_lan = announced.is_some();
+        let wait = if over_lan { LAN_WAIT } else { Duration::from_secs(20) };
+        let came = Cell::new(false); // the TV connected
+        let mut began = false; // and played: also true in a pause
         let mut lease: Option<Receiver<_>> = Some(rx);
         let mut deadline: Option<Instant> = None;
         // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
@@ -68,6 +154,21 @@ impl Link for RealLink<'_> {
         let lost = Cell::new(false);
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
+            began |= playing;
+            // over the home network: what the TV says on the connection it was told on
+            match announced.as_mut().map_or(Heard::Nothing, Announced::look) {
+                Heard::Nothing => {}
+                Heard::Stop if began => {
+                    say("the TV ended the mirroring");
+                    return Err(Fail::Stop);
+                }
+                Heard::Stop => return Err("the TV refused the mirroring".into()),
+                Heard::Closed if !came.get() => {
+                    return Err("the TV closed the connection it was told about this computer on".into());
+                }
+                // the picture has a connection of its own, which ends when the TV ends it
+                Heard::Closed => say("wfd: the TV closed its connection on port 7250; the session goes on"),
+            }
             if playing {
                 deadline = None; // the wait for PLAY is over, also for a later PAUSE
             } else if ff.borrow_mut().take().is_some() {
@@ -92,7 +193,7 @@ impl Link for RealLink<'_> {
                     Ok(Ok(ip)) => {
                         say(&format!("link up: {iface} {ip}, waiting for the TV to connect"));
                         status("waiting", "");
-                        deadline = Some(Instant::now() + Duration::from_secs(20));
+                        deadline = Some(Instant::now() + wait);
                         lease = None;
                     }
                     Ok(Err(e)) => return Err(e.into()),
@@ -101,7 +202,15 @@ impl Link for RealLink<'_> {
                 }
             }
             if !playing && deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err("the TV joined but never opened RTSP to us (screen-mirroring prompt declined?)".into());
+                return Err(match (over_lan, came.get()) {
+                    (false, _) => "the TV joined but never opened RTSP to us (screen-mirroring prompt declined?)",
+                    (_, false) => {
+                        "the TV was told, but did not connect to TCP port 7236 here (a firewall on this computer, or the \
+                         screen-mirroring prompt declined?)"
+                    }
+                    (_, true) => "the TV connected, but did not begin to play",
+                }
+                .into());
             }
             Ok(())
         };
@@ -215,10 +324,14 @@ impl Link for RealLink<'_> {
                 Ok(false) => {}
                 Err(e) => say(&format!("could not remember the TV in {}: {e}", known.display())),
             }
+            if over_lan {
+                say(&format!("note: unencrypted: {}", over_lan::UNENCRYPTED));
+                return Ok(()); // no second channel to compare
+            }
             // the TV picks its group channel each time: say so when it is not the one this computer is on
             let freq =
                 |dev: &str| lan::parse_info_freq(&lan::sh(&["iw", "dev", dev, "info"], false, env).unwrap_or_default());
-            let home = ctrl::wifi_behind(env, &self.dev).ok().and_then(|w| freq(&w));
+            let home = self.dev.as_deref().and_then(|d| ctrl::wifi_behind(env, d).ok()).and_then(|w| freq(&w));
             if let Some(note) = lan::channel_mismatch(home, freq(iface)) {
                 say(&format!("note: {note}"));
             }
@@ -226,7 +339,14 @@ impl Link for RealLink<'_> {
         };
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
-        let res = src.serve(&l, &mut poll, &mut on_play);
+        let only = over_lan.then_some(self.target.ip.as_str()); // others on the home network can reach the port too
+        let res = src.accept(&l, only, &came, &mut poll).and_then(|sink| {
+            if over_lan {
+                drop(l); // nobody else on the home network gets to it
+            }
+            src.run(sink, &mut poll, &mut on_play)
+        });
+        self.unheard = over_lan && !came.get();
         drop(ff); // stops the capture
         self.lost = lost.get();
         self.router.restore(); // before a retry joins again, and so the laptop has its sound back at once
@@ -236,7 +356,27 @@ impl Link for RealLink<'_> {
     }
 
     fn disconnect(&mut self) {
-        self.radio.disconnect(&self.dev, None);
+        if let (Way::Direct, Some(dev)) = (self.way, self.dev.as_deref()) {
+            self.radio.disconnect(dev, None);
+        }
+        // LINK=auto: the TV answered, but did not come (a firewall here, or it refuses): the other way, if there is one
+        if std::mem::take(&mut self.unheard) && self.auto {
+            match self.direct_dev() {
+                Ok(dev) => {
+                    say("link: Wi-Fi Direct, because the TV did not come over the home network");
+                    self.way = Way::Direct;
+                    *self.dev = Some(dev);
+                }
+                Err(e) => say(&format!("link: over the home network once more; no Wi-Fi Direct: {e}")),
+            }
+        }
+    }
+
+    fn joining(&self) -> &'static str {
+        match self.way {
+            Way::Direct => session::JOINING,
+            _ => "asking the TV over the home network...",
+        }
     }
 
     fn take_lost(&mut self) -> bool {
@@ -266,18 +406,23 @@ fn steps(
     (name, mac, mac_first): (&str, &str, bool),
     dev: &mut Option<String>,
 ) -> Result<(), Fail> {
+    let link = over_lan::parse_link(&conf["LINK"])?;
     status("scanning", name);
     let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
     let remembered = rokast_core::known::find(&known, name).is_some();
-    let rokus = if mac.trim().is_empty() && !remembered {
-        lan::lan_rokus(None, &ctx.env)?
+    let rokus = if link == "lan" || (mac.trim().is_empty() && !remembered) {
+        lan::lan_rokus(link, &ctx.env)?
     } else {
         // the TV may not be on our LAN, nor this computer on any Wi-Fi network: the LAN is only a bonus here
-        lan::lan_rokus(None, &ctx.env).unwrap_or_default()
+        lan::lan_rokus(link, &ctx.env).unwrap_or_default()
     };
     let target = rokast_core::p2p::resolve(&rokus, &known, name, mac, mac_first)?;
     let ip = if target.ip.is_empty() { "not on the LAN" } else { target.ip.as_str() };
-    say(&format!("target: {} ({ip}, p2p {})", target.name, target.p2p_mac));
+    let p2p = if target.p2p_mac.is_empty() { "none" } else { target.p2p_mac.as_str() };
+    say(&format!("target: {} ({ip}, p2p {p2p})", target.name));
+    if link == "lan" {
+        over_lan::route(&target.ip, &ctx.env)?; // a second round would not find it either
+    }
     stop::check()?;
     let enc = capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"])?; // probe before joining: the TV's RTSP window is short
     if let Some(note) = &enc.note {
@@ -336,14 +481,24 @@ fn steps(
         say(&format!("pipewire: node {}", c.node));
         cast = Some(c);
     }
-    // checked before joining: a dead control socket is not something a second round would fix
-    let d = ctrl::find(&ctx.env)?.dev;
-    *dev = Some(d.clone());
+    if link == "direct" {
+        // checked before joining: a dead control socket is not something a second round would fix
+        *dev = Some(ctrl::find(&ctx.env)?.dev);
+    }
+    let way = match link {
+        "lan" => Way::Lan,
+        "auto" => Way::Auto,
+        _ => Way::Direct,
+    };
     stop::check()?;
     let radio = Wpa { env: ctx.env.clone(), root: ctx.root.clone() };
     let mut real = RealLink {
         radio,
-        dev: d,
+        dev,
+        way,
+        auto: way == Way::Auto,
+        told: None,
+        unheard: false,
         target: target.clone(),
         conf,
         geometry,
