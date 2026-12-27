@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Finding the TV is faster**: all 254 addresses of the network are asked at once, not 64 at a time. If the system
+  will not give rokast that many threads, it searches with the ones it gets (GitHub issue #39).
+
 ## 0.10.1-alpha.2
 
 Alpha build for testers: 0.10.1-alpha.1 plus the fixes below. Not run against a real TV yet.
