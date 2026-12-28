@@ -173,7 +173,7 @@
 {"ok": ""}
 {"ok": []}
 {"ok": "h264 1920x1080 150 frames"}
-{"ok": ["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=codec_type,codec_name,width,height,nb_read_frames", "-of", "json", "/tmp/out.ts"]}
+{"ok": ["ffprobe", "-v", "error", "-count_frames", "-show_entries", "stream=codec_type,codec_name,width,height,start_time,duration,nb_read_frames", "-of", "json", "/tmp/out.ts"]}
 {"ok": ["tv", ""]}
 {"ok": ["tv", ""]}
 {"ok": ["tv", ""]}

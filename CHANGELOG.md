@@ -6,7 +6,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 - **Fix: on a link slower than the stream, the picture fell further and further behind.** ffmpeg filled the time in which
   the link took nothing with copies of the last picture. rokast now sends only the pictures it has. A still Wayland
-  screen can go out at about 10 pictures a second instead of the full rate, when the desktop sends nothing new.
+  screen can go out at 4 to 10 pictures a second instead of the full rate, when the desktop sends nothing new.
+  `rokast selftest` allows for that: on Wayland it wants 2 pictures a second on average, and pictures up to at least
+  80 % of the test's length.
 
 ## 0.10.1-alpha.5
 

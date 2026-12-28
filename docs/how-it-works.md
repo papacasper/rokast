@@ -122,7 +122,9 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    The queue in front of the pipe holds 1. ffmpeg stamps frames on arrival and makes no copies of its own
    (`-fps_mode vfr`, on X11 too): at a constant rate it filled the time in which a slow link took nothing with copies,
    and the TV fell further and further behind. When the desktop sends nothing new,
-   only `keepalive-time` repeats the picture of a still Wayland screen, about 10 frames a second.
+   only `keepalive-time` repeats the picture of a still Wayland screen, 4 to 10 times a second.
+   `rokast selftest` therefore wants 2 a second on average on Wayland, with pictures up to at least 80 % of the
+   test's length, and 80 % of the full rate on X11.
    The video input queue is 2 packets, not the default 8. Wayland frames are already the negotiated
    size, so ffmpeg does not scale them a second time. The encode and RTP side is the same low-delay setup on X11:
    no B-frames, no lookahead, a 1 second GOP (shorter does not cut steady-state delay when there are no B-frames, and
