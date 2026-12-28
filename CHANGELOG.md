@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.10.1-alpha.6
 
 - **`SCREEN=extend` on X11 can add a virtual screen** (kernel `vkms`), tried before the two earlier ways, which stay as
   fallbacks. It needs no free video port. Tried on Linux Mint Cinnamon only; see
@@ -18,6 +18,7 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   screen can go out at 4 to 10 pictures a second instead of the full rate, when the desktop sends nothing new.
   `rokast selftest` allows for that: on Wayland it wants 2 pictures a second on average, and pictures up to at least
   80 % of the test's length.
+- Updated dependencies, including `rustls` 0.23.49.
 - **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
   known yet; the command line is not affected as far as we know. If it happens, see
   [how to close it](docs/troubleshooting.md#the-app-stops-responding).
