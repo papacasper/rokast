@@ -174,3 +174,43 @@ fn a_start_that_cannot_lock_says_so_and_goes_on() {
     assert!(said.contains("\nstatus: scanning"), "{said}"); // it ends later, at the TV or ffmpeg it can't find
     assert!(!said.contains("another rokast session"), "{said}");
 }
+
+#[test]
+fn a_stop_while_sudo_asks_for_the_password_ends_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let programs = [
+        ("sudo", ": > \"$HOME/asked\"\nexec sleep 20"), // the password never comes
+        ("pkexec", "exit 127"),
+        ("ffmpeg", "exit 0"),
+        ("xrandr", "echo ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'"),
+    ];
+    for (name, text) in programs {
+        let path = t.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::write(t.path().join("rokast.conf"), "CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\n").unwrap();
+    let mut p = Command::new(env!("CARGO_BIN_EXE_rokast"))
+        .args(["start", "--mac", "02:00:00:00:00:01"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
+        .env("HOME", t.path())
+        .env("XDG_RUNTIME_DIR", t.path())
+        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .env("ROKAST_HELPER", "/bin/true") // never reached
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while !t.path().join("asked").exists() {
+        assert!(p.try_wait().unwrap().is_none(), "ended before it asked");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let asked = std::time::Instant::now();
+    assert!(Command::new("kill").args(["-TERM", &p.id().to_string()]).status().unwrap().success());
+    let mut said = String::new();
+    p.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    assert_eq!(p.wait().unwrap().code(), Some(0), "{said}");
+    assert!(said.ends_with("\nstopping\nstatus: stopped\n"), "{said}");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(10), "{:?}", asked.elapsed());
+}

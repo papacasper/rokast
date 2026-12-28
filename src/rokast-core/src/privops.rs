@@ -17,6 +17,7 @@
 
 use crate::paths;
 use crate::proc;
+use crate::stop;
 use crate::{p2p, Env};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -999,7 +1000,8 @@ struct AuthFail {
 }
 
 impl Session {
-    fn read_line(&mut self, deadline: Instant) -> Result<String, AuthFail> {
+    /// With `until_stop` it also gives up when rokast is told to stop.
+    fn read_line(&mut self, deadline: Instant, until_stop: bool) -> Result<String, AuthFail> {
         loop {
             if let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = self.pending.drain(..=i).collect();
@@ -1015,15 +1017,24 @@ impl Session {
                 Ok(0) => return Err(self.fail_closed()),
                 Ok(n) => self.pending.extend_from_slice(&tmp[..n]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
-                    if Instant::now() >= deadline {
-                        let _ = self.child.kill();
-                        let _ = self.child.wait();
-                        return Err(self.fail("helper: timed out waiting for authentication"));
+                    let stopped = until_stop && stop::stopped();
+                    if stopped || Instant::now() >= deadline {
+                        self.end();
+                        let why = if stopped { "stopped while" } else { "timed out" };
+                        return Err(self.fail(&format!("helper: {why} waiting for authentication")));
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => return Err(self.fail(&e.to_string())),
             }
+        }
+    }
+
+    /// Kill the helper. One that pkexec has just started is root's: we may not, and a wait would not end, because it goes
+    /// on until its stdin closes, which is when this session is dropped.
+    fn end(&mut self) {
+        if self.child.kill().is_ok() {
+            let _ = self.child.wait();
         }
     }
 
@@ -1062,7 +1073,7 @@ impl Session {
             self.broken = true;
             return Err(format!("helper: {e}"));
         }
-        let raw = match self.read_line(Instant::now() + timeout + Duration::from_secs(2)) {
+        let raw = match self.read_line(Instant::now() + timeout + Duration::from_secs(2), false) {
             Ok(raw) => raw,
             Err(e) => {
                 self.broken = true; // timed out or cut off: the next line read could be this request's late answer
@@ -1129,12 +1140,11 @@ fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, Au
     let mut session =
         Session { child, stdin, stdout, pending: Vec::new(), stderr, stderr_done, next_id: 1, broken: false };
     // The dialog can stay open while the user types. The loop returns as soon as the process exits, so a
-    // missing agent does not wait this long.
-    match session.read_line(Instant::now() + Duration::from_secs(180)) {
+    // missing agent does not wait this long. A stop ends the wait, but the teardown after a stop may ask, too.
+    match session.read_line(Instant::now() + Duration::from_secs(180), !stop::stopped()) {
         Ok(line) if line.contains(r#""ready":true"#) => Ok(session),
         other => {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            session.end();
             Err(match other {
                 Ok(_) => session.fail("helper: unexpected greeting"),
                 Err(mut e) => {

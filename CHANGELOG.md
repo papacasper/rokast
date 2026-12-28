@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
+  minutes.
+
 ## 0.10.1-alpha.5
 
 - **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now

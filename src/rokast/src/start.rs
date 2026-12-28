@@ -488,7 +488,9 @@ fn steps(
     }
     if link == "direct" {
         // checked before joining: a dead control socket is not something a second round would fix
-        *dev = Some(ctrl::find(&ctx.env)?.dev);
+        let found = ctrl::find(&ctx.env);
+        stop::check()?; // while it waited for the password
+        *dev = Some(found?.dev);
     }
     let way = match link {
         "lan" => Way::Lan,
