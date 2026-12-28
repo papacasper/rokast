@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.10.1-alpha.5
 
 - **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now
   checks for lockdown before changing anything. Before, the refused change left a saved record that blocked every later
