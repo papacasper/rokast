@@ -90,12 +90,18 @@ pub fn lockdown() -> Option<String> {
 pub const LOCKDOWN_WAY_OUT: &str =
     "for a real second screen, log in to GNOME or KDE on Wayland (the desktop adds the screen), or turn Secure Boot off";
 
+fn locked_why(mode: &str) -> String {
+    format!("the kernel is locked down ({mode}, usually because Secure Boot is on), which blocks the debug setting a real screen needs")
+}
+
 fn debugfs_dir(p: &Port, env: &Env) -> Result<String, String> {
+    // first: under lockdown the files are there to see, and only the write is refused (issue #27)
+    if let Some(m) = lockdown() {
+        return Err(locked_why(&m));
+    }
     let dir = format!("{DEBUGFS}/{}/{}", p.card, p.name);
-    crate::lan::sh(&["sudo", "test", "-e", &format!("{dir}/edid_override")], true, env).map_err(|_| match lockdown() {
-        Some(m) => format!("the kernel is locked down ({m}, usually because Secure Boot is on), which blocks the debug setting a real screen needs"),
-        None => format!("{dir}/edid_override not reachable (debugfs not mounted, or kernel lockdown)"),
-    })?;
+    crate::lan::sh(&["sudo", "test", "-e", &format!("{dir}/edid_override")], true, env)
+        .map_err(|_| format!("{dir}/edid_override not reachable (debugfs not mounted, or kernel lockdown)"))?;
     Ok(dir)
 }
 
@@ -168,6 +174,12 @@ fn notify(set: Option<&str>) -> Option<String> {
 
 /// Undo what `st` describes. Every step runs even if one fails.
 pub fn restore_state(st: &State, env: &Env) -> Result<(), String> {
+    undo(st, env, lockdown().is_some())
+}
+
+/// `locked`: the kernel refuses the debugfs writes, so the port was never changed and there is nothing to write back.
+/// Trying anyway fails every time and keeps the saved state for good, which blocks every later extend.
+fn undo(st: &State, env: &Env, locked: bool) -> Result<(), String> {
     let mut errs = Vec::new();
     let mut args: Vec<String> = Vec::new();
     match &st.debugfs {
@@ -178,8 +190,10 @@ pub fn restore_state(st: &State, env: &Env) -> Result<(), String> {
             }
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             errs.extend(xrandr(&st.display, env, &a).err());
-            errs.extend(link::sudo_write(&format!("{dir}/force"), "unspecified", env).err());
-            errs.extend(link::sudo_write(&format!("{dir}/edid_override"), "reset", env).err());
+            if !locked {
+                errs.extend(link::sudo_write(&format!("{dir}/force"), "unspecified", env).err());
+                errs.extend(link::sudo_write(&format!("{dir}/edid_override"), "reset", env).err());
+            }
         }
         None => {
             let _ = xrandr(&st.display, env, &["--delmonitor", &st.output]);
@@ -322,7 +336,15 @@ impl Extender {
         if old.is_some() {
             notify(Some("0"));
         }
-        link::sudo_write(&format!("{dir}/edid_override"), blob, &self.env)?;
+        if let Err(e) = link::sudo_write(&format!("{dir}/edid_override"), blob, &self.env) {
+            // the first write was refused: the port is untouched, so there is nothing to undo
+            self.saved = None;
+            let _ = fs::remove_file(state_file(&self.env));
+            if let Some(v) = &old {
+                notify(Some(v));
+            }
+            return Err(e);
+        }
         link::sudo_write(&format!("{dir}/force"), "on", &self.env)?;
         let mode = format!("{w}x{h}");
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -440,6 +462,22 @@ mod tests {
         let e = x.apply(&anchor, 1920, 1080).unwrap_err();
         let (basic, full) = e.split_once("; before that, a full second screen failed: ").expect(&e);
         assert!(basic.contains("xrandr") && full.contains("xrandr"), "{e}");
+    }
+
+    // a record left by a write the lockdown refused must clear, without trying to write again
+    #[test]
+    fn a_locked_down_undo_writes_nothing() {
+        let st = State {
+            display: ":987".into(),
+            output: "DP-1".into(),
+            debugfs: Some("/sys/kernel/debug/dri/1/DP-1".into()),
+            positions: Vec::new(),
+            fb: (1920, 1080),
+            notify: None,
+        };
+        // no such X display: xrandr's is the only error, none from the writes
+        let e = undo(&st, &Env::default(), true).unwrap_err();
+        assert!(e.contains("xrandr") && !e.contains("debug/dri"), "{e}");
     }
 
     #[test]
