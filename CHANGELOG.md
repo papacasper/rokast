@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: ffmpeg went on capturing the screen and sending it after rokast was killed outright** (SIGKILL). ffmpeg and
+  GStreamer now end with rokast.
+
 ## 0.10.1-alpha.9
 
 - **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
