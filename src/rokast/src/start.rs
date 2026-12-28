@@ -255,7 +255,12 @@ impl Link for RealLink<'_> {
                         extended = true;
                     }
                     Ok(None) => {}
-                    Err(e) => say(&format!("extend: mirroring instead: {e}")),
+                    Err(e) => {
+                        say(&format!("extend: mirroring instead: {e}"));
+                        if extend::lockdown().is_some() {
+                            say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
+                        }
+                    }
                 }
             }
             // FPS=60: 60 fps whatever was negotiated (the TVs offer HD at 30 at most, but play 60)

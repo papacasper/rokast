@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now
+  checks for lockdown before changing anything. Before, the refused change left a saved record that blocked every later
+  try, the simpler fallback included, and `rokast doctor` reported that the full second screen would work.
+
 ## 0.10.1-alpha.4
 
 - **`SCREEN=extend` on X11 now says why both ways failed** (GitHub issue #27). Before, the reason the full second screen
