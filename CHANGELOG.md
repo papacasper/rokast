@@ -2,6 +2,14 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **`SCREEN=extend` on X11 can add a virtual screen** (kernel `vkms`), tried before the two earlier ways, which stay as
+  fallbacks. It needs no free video port. Tried on Linux Mint Cinnamon only; see
+  [second screen](docs/second-screen.md).
+- **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
+  known yet; the command line is not affected as far as we know.
+
 ## 0.10.1-alpha.5
 
 - **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now

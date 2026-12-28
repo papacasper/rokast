@@ -12,6 +12,7 @@ snap() {
     xrandr --listmonitors
     for f in /sys/class/drm/card*-*/status; do
         c="${f%/status}"; c="${c##*/}"; n="${c#card}"
+        case $c in *-Virtual-*) continue ;; esac # vkms stays loaded, its screen unplugged
         sudo cat "/sys/kernel/debug/dri/${n%%-*}/${n#*-}/force" 2>/dev/null | sed "s|^|$c force |" || true
     done
     xfconf-query -c displays -p /Notify 2>/dev/null || true
@@ -26,11 +27,11 @@ wait_for() { for _ in $(seq 100); do grep -q "$1" "$2" && return 0; sleep 0.1; d
 wait_for '^extended' "$t/out"
 cat "$t/out"
 read -r _ name geo kind < "$t/out"
-[ "$kind" = full ] || echo "test_extend_live: note: $kind"
+case $kind in virtual | full) ;; *) echo "test_extend_live: note: $kind" ;; esac
 [ "$(xrandr --listmonitors | head -1)" = "Monitors: 2" ] || { echo "test_extend_live: FAIL not 2 monitors"; exit 1; }
 pw="$(xrandr --listmonitors | awk 'NR>1 && $2 ~ /\*/ {split($3,a,"[/x+]"); print a[1] + a[5]; exit}')"
 [ "$geo" = "1920x1080+${pw}+0" ] || { echo "test_extend_live: FAIL at $geo, want 1920x1080+${pw}+0"; exit 1; }
-if [ "$kind" = full ]; then
+if [ "$kind" = virtual ] || [ "$kind" = full ]; then
     n="$(python3 -I -c 'import gi; gi.require_version("Gdk","3.0"); from gi.repository import Gdk; print(Gdk.Display.get_default().get_n_monitors())')"
     [ "$n" = 2 ] || { echo "test_extend_live: FAIL GDK sees $n monitors"; exit 1; }
 fi
