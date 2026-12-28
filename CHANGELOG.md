@@ -7,6 +7,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **`SCREEN=extend` on X11 can add a virtual screen** (kernel `vkms`), tried before the two earlier ways, which stay as
   fallbacks. It needs no free video port. Tried on Linux Mint Cinnamon only; see
   [second screen](docs/second-screen.md).
+- **Fix: with PulseAudio instead of PipeWire no session with sound started** ("Module initialization failed"). On
+  PipeWire the output is now shown as "rokast (TV)", not cut to "rokast".
 - **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
   known yet; the command line is not affected as far as we know. If it happens, see
   [how to close it](docs/troubleshooting.md#the-app-stops-responding).
