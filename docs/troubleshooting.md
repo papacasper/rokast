@@ -22,6 +22,20 @@
 | Wrong screen on Wayland | delete `~/.config/rokast/portal-token` to get the picker again |
 | Debug the link | `sudo cat /run/rokast/supplicant.log` while running |
 
+## The app stops responding
+
+Seen a few times with the second screen on; the cause is not known yet. To get out of it:
+
+1. Press **Force Quit** in the "rokast is not responding" dialog, or run `pkill -KILL -x rokast-ui`.
+2. The stream to the TV is a separate process and may keep going. Stop it cleanly, which also removes the second
+   screen:
+
+       pkill -TERM -f 'rokast start'
+
+3. If something is left over (the extra screen, sound, Wi-Fi): `rokast doctor --fix`. A restart also undoes everything.
+
+Please report it, with what you were doing and the output of `rokast doctor --report`.
+
 ## Where the delay is
 
 The time from a mouse move to the TV is the sum of capture, encode, the Wi-Fi send, and the TV's own buffer.

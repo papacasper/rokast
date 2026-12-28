@@ -25,6 +25,7 @@ pub mod session;
 pub mod stop;
 pub mod timing;
 pub mod update;
+mod virt;
 pub mod wayland;
 pub mod wfd;
 

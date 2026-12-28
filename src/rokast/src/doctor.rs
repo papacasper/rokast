@@ -169,7 +169,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     match (extend::parse_screen(&conf["SCREEN"]), extend::parse_side(&conf["EXTEND_SIDE"])) {
         (Err(e), _) | (_, Err(e)) => c.chk("SCREEN setting", false, &e),
         (Ok("extend"), _) if mode == "x11" => match extend::probe(&conf["DISPLAY"], env) {
-            Ok(port) => c.chk(&format!("extend: full, on {port}"), true, ""),
+            Ok(how) => c.chk(&format!("extend: full, {how}"), true, ""),
             Err(e) => {
                 c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, "");
                 if extend::lockdown().is_some() {
