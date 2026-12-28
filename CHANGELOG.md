@@ -8,7 +8,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   fallbacks. It needs no free video port. Tried on Linux Mint Cinnamon only; see
   [second screen](docs/second-screen.md).
 - **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
-  known yet; the command line is not affected as far as we know.
+  known yet; the command line is not affected as far as we know. If it happens, see
+  [how to close it](docs/troubleshooting.md#the-app-stops-responding).
 
 ## 0.10.1-alpha.5
 
