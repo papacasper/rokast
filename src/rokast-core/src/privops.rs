@@ -979,6 +979,7 @@ fn respond(id: u64, result: Result<CmdResult, String>) -> String {
 /// Dies with the parent so a killed `rokast start` does not leave a root process behind.
 pub fn serve() -> ! {
     die_with_parent();
+    outlive_the_terminal();
     let mut out = io::stdout();
     let _ = writeln!(out, r#"{{"ready":true}}"#);
     let _ = out.flush();
@@ -1021,6 +1022,20 @@ fn die_with_parent() {
         if libc::getppid() == 1 {
             libc::exit(0);
         }
+    }
+}
+
+extern "C" fn stay(_: libc::c_int) {}
+
+/// Ctrl+C in the terminal, and closing it, signal every process there, so also this one. rokast still needs it for the
+/// teardown: without it our wpa_supplicant went on running. The helper ends when rokast closes its stdin, or with
+/// rokast. A handler, not SIG_IGN: the programs started here would inherit that.
+fn outlive_the_terminal() {
+    let handler = stay as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler does nothing, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGHUP, handler);
     }
 }
 

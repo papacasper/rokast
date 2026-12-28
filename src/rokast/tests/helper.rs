@@ -60,3 +60,23 @@ fn bad_requests_are_rejected_and_a_shell_is_not_an_operation() {
     assert!(lines[2].contains("group iface"), "{}", lines[2]);
     assert!(lines[3].contains("bad timeout"), "{}", lines[3]);
 }
+
+#[test]
+fn ctrl_c_and_a_closed_terminal_leave_the_helper_for_the_teardown() {
+    for signal in ["-INT", "-HUP"] {
+        let mut child = helper().stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        assert!(line.contains(r#""ready":true"#), "{line}");
+        assert!(Command::new("kill").args([signal, &child.id().to_string()]).status().unwrap().success());
+        std::thread::sleep(Duration::from_millis(200));
+        line.clear();
+        let sent = writeln!(input, r#"{{"id":1,"timeout_ms":1000,"op":{{"op":"iw_del","iface":"wlan0"}}}}"#);
+        let _ = output.read_line(&mut line);
+        drop(input); // this still ends it
+        let status = child.wait().unwrap();
+        assert!(sent.is_ok() && line.contains("rejected:") && status.success(), "{signal}: {sent:?} {line:?} {status}");
+    }
+}
