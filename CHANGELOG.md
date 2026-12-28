@@ -9,6 +9,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   [second screen](docs/second-screen.md).
 - **Fix: with PulseAudio instead of PipeWire no session with sound started** ("Module initialization failed"). On
   PipeWire the output is now shown as "rokast (TV)", not cut to "rokast".
+- **Fix: a message from the TV whose stated length is no number, or too large a number to hold,** passed the size limit
+  as a message without a body. It is now refused like one that is too large.
 - **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
   known yet; the command line is not affected as far as we know. If it happens, see
   [how to close it](docs/troubleshooting.md#the-app-stops-responding).
