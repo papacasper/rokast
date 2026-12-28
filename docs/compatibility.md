@@ -3,7 +3,8 @@
 [Back to the README](../README.md)
 
 `rokast selftest` runs the real capture + encode pipeline into a file for 5 seconds and checks it with ffprobe, without
-a TV, so capture and encoding can be tested on any machine. `rokast doctor --report` adds it to a full hardware report.
+a TV, so capture and encoding can be tested on any machine. A still Wayland screen may give only a few frames a second
+there, which is not a fault. `rokast doctor --report` adds it to a full hardware report.
 
 | Path | Result | Tested on |
 |---|---|---|

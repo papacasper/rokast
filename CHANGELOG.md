@@ -13,6 +13,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   as a message without a body. It is now refused like one that is too large.
 - **Fix: Ctrl+C left rokast's own `wpa_supplicant` running** after "status: stopped", until the next start. Ctrl+C
   ended the privileged helper, which the teardown needs.
+- **Fix: on a link slower than the stream, the picture fell further and further behind.** ffmpeg filled the time in which
+  the link took nothing with copies of the last picture. rokast now sends only the pictures it has. A still Wayland
+  screen can go out at 4 to 10 pictures a second instead of the full rate, when the desktop sends nothing new.
+  `rokast selftest` allows for that: on Wayland it wants 2 pictures a second on average, and pictures up to at least
+  80 % of the test's length.
 - **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
   known yet; the command line is not affected as far as we know. If it happens, see
   [how to close it](docs/troubleshooting.md#the-app-stops-responding).

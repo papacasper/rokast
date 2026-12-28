@@ -101,7 +101,7 @@ fn run(f: &str, a: &Value) -> Res {
         "negotiated" => negotiated(s(a, "res"))?,
         "selftest_check" => {
             let n = selftest::negotiated(s(a, "res"))?;
-            json!(selftest::check(&a["probe"], &n, u(a, "seconds"), a["audio"].as_bool().expect("audio")))
+            json!(selftest::check(&a["probe"], &n, u(a, "seconds"), a["audio"].as_bool().expect("audio"), false))
         }
         "selftest_summary" => json!(selftest::summary(&a["probe"])),
         "probe_cmd" => json!(selftest::probe_cmd(s(a, "path"))),
