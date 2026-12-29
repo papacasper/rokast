@@ -75,6 +75,7 @@ that is not on your network, see [usage](docs/usage.md).
 | [Compatibility](docs/compatibility.md) | what has been tested, and the limitations |
 | [Troubleshooting](docs/troubleshooting.md) | common errors, lag |
 | [How it works](docs/how-it-works.md) | why a Roku needs a patched `wpa_supplicant` |
+| [FreeBSD](docs/freebsd.md) | building it there, sound, and what does not work |
 | [Development](docs/development.md) | tests, releases, source layout |
 
 ## Problems

@@ -77,7 +77,7 @@ a cable.
 
 | `LINK=` | |
 |---|---|
-| `direct` | Wi-Fi Direct only (the default) |
+| `direct` | Wi-Fi Direct only (the default; [FreeBSD](freebsd.md) has none, there set `lan`) |
 | `lan` | the home network only; an error if the TV does not offer it |
 | `auto` | the home network, **unencrypted**, where the TV offers it; else Wi-Fi Direct. In an open Wi-Fi (no password) always Wi-Fi Direct |
 

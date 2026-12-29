@@ -7,7 +7,7 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network. FreeBSD has no Wi-Fi Direct,
   so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network unencrypted, and that is
   never chosen by itself. The sound comes from the loopback device of `virtual_oss`; where that is missing, the picture
-  goes without sound, and `rokast doctor` and `rokast audio` say what to do. Nothing changes on Linux.
+  goes without sound, and `rokast doctor` and `rokast audio` say what to do. See `docs/freebsd.md`. Nothing changes on Linux.
 
 ## 0.10.1-alpha.8
 

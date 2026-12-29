@@ -22,7 +22,7 @@ changes up): add a `## X.Y.Z` section to `CHANGELOG.md`, then `scripts/release X
 the pushed tag starts the `release` workflow, which builds, tests, signs and publishes (see `playbooks/release.md`).
 
 Layout: `src/rokast-core/` (the library: p2p, link, over_lan, wfd, rtsp, capture, wayland, audio, fit, extend, edid, paths, selftest, update),
-`src/rokast/` (the `rokast` command), `ui/` (Rust GTK 4 desktop app),
+`src/rokast/` (the `rokast` command), `ui/` (Rust GTK 4 desktop app), FreeBSD's own parts in `freebsd.rs` and `oss.rs` ([freebsd.md](freebsd.md)),
 `patches/` (wpa_supplicant patch + build config), `scripts/` (entry points), `playbooks/` (operational runbook).
 
 `rokast start` prints machine-readable progress lines, `status: scanning|sharing|joining|waiting|streaming|restarting|stopped|error [detail]`
