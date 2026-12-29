@@ -351,6 +351,7 @@ impl Link for RealLink<'_> {
         };
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
+        src.probe = rokast_core::rtsp::probe_enabled(&self.radio.env);
         let only = over_lan.then_some(self.target.ip.as_str()); // others on the home network can reach the port too
         let res = src.accept(&l, only, &came, &mut poll).and_then(|sink| {
             if over_lan {

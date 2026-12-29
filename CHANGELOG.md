@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Diagnostic: `ROKAST_WFD_PROBE=1 rokast start` logs which Wi-Fi Display extensions the TV has.** Off by default.
+  Once the picture plays it asks the TV about each one and logs the answer; nothing about the stream changes. See
+  "What the TV supports" in `docs/troubleshooting.md`.
+
 ## 0.10.1-alpha.7
 
 - **Fix: on X11 with fractional scaling, mirroring could fail with "Capture area ... outside the screen size"** (GitHub

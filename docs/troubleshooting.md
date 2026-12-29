@@ -36,6 +36,27 @@ Seen a few times with the second screen on; the cause is not known yet. To get o
 
 Please report it, with what you were doing and the output of `rokast doctor --report`.
 
+## What the TV supports
+
+The Wi-Fi Display extensions (Microsoft's
+[MS-WFDPE](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wfdpe/)) let a TV say it has a latency
+mode, a maximum bitrate, more resolutions and so on. rokast does not use them. This asks the TV which it has, so we
+know which are worth adding:
+
+```bash
+ROKAST_WFD_PROBE=1 rokast start
+```
+
+Once the picture plays, rokast asks about each parameter in turn and logs the answers. It only logs them: the
+format, the sound and the picture stay as they were. Wait for `wfd probe: done` (usually a few seconds; longer if
+the TV is slow to answer), then stop as usual.
+
+Send back every line that starts with `wfd probe:`, the `wfd: sink caps` line, and the TV's model and software
+version. `intel_friendly_name` is the name you gave the TV; remove it first if you don't want to share it.
+
+A TV that doesn't know a name should leave it out of its answer. If yours drops the session instead, the log names the
+parameter it was being asked about: send that line, and run without the variable.
+
 ## Where the delay is
 
 The time from a mouse move to the TV is the sum of capture, encode, the Wi-Fi send, and the TV's own buffer.
