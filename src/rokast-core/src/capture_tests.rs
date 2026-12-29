@@ -362,6 +362,23 @@ fn ffmpeg91_gets_no_input_queue_option() {
 }
 
 #[test]
+fn a_device_is_recorded_with_oss_on_freebsd_only() {
+    let o = Opts { monitor: Some("/dev/dsp.loop".into()), input_queue: false, ..Opts::default() };
+    let cmd = build_cmd(&neg(1280, 720, 30, "high"), Some("1.2.3.4"), Some(1), &o);
+    let has = |a: &str| cmd.iter().any(|c| c == a);
+    if cfg!(target_os = "freebsd") {
+        assert!(has("oss") && !has("pulse") && !has("-fragment_size"), "{cmd:?}");
+        assert_eq!((at(&cmd, "-sample_rate"), at(&cmd, "-channels")), ("48000", "2"));
+        assert_eq!(at(&cmd, "-af"), "aresample=async=240:first_pts=0");
+    } else {
+        assert!(has("pulse") && !has("oss"), "{cmd:?}");
+        assert_eq!(at(&cmd, "-fragment_size"), "1920");
+        assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
+    }
+    assert!(has("/dev/dsp.loop") && has("1:a"));
+}
+
+#[test]
 fn render_nodes_in_number_order() {
     let names = ["card1", "renderD129", "card0", "renderD128", "renderD130", "renderDx", "by-path", "renderD128"];
     assert_eq!(render_nodes(&names), ["/dev/dri/renderD128", "/dev/dri/renderD129", "/dev/dri/renderD130"]);

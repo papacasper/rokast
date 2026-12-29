@@ -6,7 +6,8 @@ use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
 use rokast_core::WIFI_DIRECT;
 use rokast_core::{
-    audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
+    audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, oss, over_lan, paths, proc, selftest, update,
+    wayland,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -27,6 +28,27 @@ impl Checks {
         match state {
             Installed::Unreadable => println!("note  {label}: can't check (only root can read where it is installed)"),
             _ => self.chk(label, state == Installed::Yes, extra),
+        }
+    }
+}
+
+/// No sound is a note, not a failure: the picture goes to the TV without it.
+fn sound_on_freebsd(c: &mut Checks, setting: &str) {
+    let Ok((kind, arg)) = audio::parse_mode(setting) else { return };
+    if kind == "off" {
+        return;
+    }
+    let dev = match audio::oss_source(kind, &arg) {
+        Ok(dev) => dev,
+        Err(e) => return c.chk("AUDIO setting", false, &e),
+    };
+    match oss::listen(&dev) {
+        Ok(()) => c.chk(&format!("sound: recorded from {dev}"), true, ""),
+        Err(lack) => {
+            println!("note  the TV gets no sound: {}", lack.why(&dev));
+            for step in lack.fix(&dev, &oss::Here::look()) {
+                println!("note  to change that, as root: {step}");
+            }
         }
     }
 }
@@ -136,6 +158,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     if let Err(e) = audio::parse_mode(&conf["AUDIO"]) {
         c.chk("AUDIO setting", false, &e);
+    }
+    if cfg!(target_os = "freebsd") {
+        sound_on_freebsd(&mut c, &conf["AUDIO"]);
     }
     // a running session has a state file too; only a leftover one is a problem
     if audio::state_file(env).exists() && !update::mirroring(env) {

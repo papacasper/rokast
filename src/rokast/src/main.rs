@@ -5,7 +5,7 @@ mod start;
 use rokast_core::channel::Channel;
 use rokast_core::conf::{self, Conf};
 use rokast_core::pyfmt::dumps;
-use rokast_core::{audio, capture, lan, over_lan, paths, proc, selftest, selfupdate, update, Env};
+use rokast_core::{audio, capture, lan, oss, over_lan, paths, proc, selftest, selfupdate, update, Env};
 use serde_json::json;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -118,8 +118,35 @@ fn cmd_monitors(ctx: &Ctx, fmt: Option<&str>) {
     }
 }
 
+/// `rokast audio` on FreeBSD: the one device all sound is recorded from, or what it lacks.
+fn cmd_audio_oss(ctx: &Ctx, fmt: Option<&str>) {
+    let (kind, arg) = audio::parse_mode(&ctx.load_conf()["AUDIO"]).unwrap_or_else(|e| die(&e));
+    let kind = if kind == "off" { "tv" } else { kind }; // what can be there does not depend on it
+    let dev = audio::oss_source(kind, &arg).unwrap_or_else(|e| die(&e));
+    let lack = oss::listen(&dev).err();
+    if fmt == Some("--json") {
+        let outputs = match lack {
+            None => vec![json!({"name": dev, "description": "all sound of this computer"})],
+            Some(_) => vec![],
+        };
+        return println!("{}", dumps(&json!({"outputs": outputs, "apps": []})));
+    }
+    let Some(lack) = lack else {
+        println!("All sound of this computer can go to the TV, recorded from {dev}.");
+        return println!("Whether it is heard here too is up to the setup of virtual_oss.");
+    };
+    println!("The sound of this computer does not go to the TV: {}.", lack.why(&dev));
+    let steps = lack.fix(&dev, &oss::Here::look());
+    if !steps.is_empty() {
+        println!("To change that, as root:\n  {}", steps.join("\n  "));
+    }
+}
+
 /// What AUDIO=device:<output> and AUDIO=app:<app> can name: the outputs, and the apps playing sound now.
 fn cmd_audio(ctx: &Ctx, fmt: Option<&str>) {
+    if cfg!(target_os = "freebsd") {
+        return cmd_audio_oss(ctx, fmt);
+    }
     let p = audio::Pactl { env: ctx.env.clone() };
     if proc::which("pactl", &ctx.env).is_none() {
         die("pactl not found (install pulseaudio-utils / libpulse)");

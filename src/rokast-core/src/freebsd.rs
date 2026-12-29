@@ -69,6 +69,17 @@ pub fn route(to: Ipv4Addr) -> Result<(String, String), String> {
     Ok((on.name, ours.to_string()))
 }
 
+/// Does the system have a sound card (hw.snd.default_unit is not -1)?
+pub fn sound_card() -> bool {
+    let (mut unit, mut len): (libc::c_int, _) = (-1, std::mem::size_of::<libc::c_int>());
+    // SAFETY: the kernel writes at most `len` bytes, the size of `unit`.
+    let r = unsafe {
+        let to = std::ptr::addr_of_mut!(unit) as *mut libc::c_void;
+        libc::sysctlbyname(c"hw.snd.default_unit".as_ptr(), to, &mut len, std::ptr::null(), 0)
+    };
+    r == 0 && unit >= 0
+}
+
 /// The host name without its domain.
 pub fn hostname() -> String {
     let mut b = [0u8; 256];
