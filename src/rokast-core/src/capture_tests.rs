@@ -444,6 +444,16 @@ fn sh(script: String) -> Vec<String> {
     vec!["sh".into(), "-c".into(), script]
 }
 
+/// Waits for `done`, 10 s at most: a stand-in that never gets there fails the test and does not hang it. The programs of
+/// a `Capture` end with it, also then.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "waited 10 s for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// `check` until it says something (or 30 s).
 fn next_check(c: &mut Capture) -> Result<String, String> {
     let end = Instant::now() + Duration::from_secs(30);
@@ -560,9 +570,7 @@ fn a_capture_that_ended_for_a_new_size_is_started_again_once() {
     let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
     c.read_size = Box::new(|| Poll::Ready(Some((640, 480))));
     c.size.current = Some((1280, 720));
-    while matches!(c.pipeline.procs[0].try_wait(), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the first gst to end", || !matches!(c.pipeline.procs[0].try_wait(), Ok(None)));
     assert!(next_check(&mut c).unwrap().starts_with("GStreamer stopped"));
     for _ in 0..3 {
         c.size_read = Instant::now() - SIZE_EVERY;
@@ -585,9 +593,7 @@ fn a_capture_that_ended_during_a_resize_waits_for_the_size() {
         Poll::Ready(Some([(1200, 700), (900, 600), (640, 480)][n.get().min(3) - 1]))
     });
     c.size.current = Some((1280, 720));
-    while matches!(c.pipeline.procs[0].try_wait(), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the first gst to end", || !matches!(c.pipeline.procs[0].try_wait(), Ok(None)));
     assert!(next_check(&mut c).unwrap().starts_with("GStreamer stopped"));
     assert_eq!(reads.get(), 4, "two readings that agree");
     // the size can't be read: no wait
@@ -626,13 +632,9 @@ fn a_size_that_changes_with_the_new_capture_is_no_second_restart() {
     let there = reader.clone();
     c.read_size = Box::new(move || Poll::Ready(Some(if there.exists() { (900, 600) } else { (701, 501) })));
     c.size.current = Some((500, 400));
-    while matches!(c.pipeline.procs[0].try_wait(), Ok(None)) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the first gst to end", || !matches!(c.pipeline.procs[0].try_wait(), Ok(None)));
     assert!(next_check(&mut c).unwrap().starts_with("GStreamer stopped"));
-    while !reader.exists() {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    until("the second gst to start", || reader.exists());
     for _ in 0..3 {
         c.size_read = Instant::now() - SIZE_EVERY;
         assert_eq!(c.check(), Ok(None), "a second restart");

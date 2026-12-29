@@ -586,7 +586,9 @@ mod tests {
         let count = || std::fs::read_to_string(&calls).unwrap_or_default().len();
         for i in 1..=3 {
             assert_eq!(n.poll(), Poll::Pending);
+            let end = Instant::now() + Duration::from_secs(10);
             while count() < i {
+                assert!(Instant::now() < end, "waited 10 s for call {i} of the stand-in for pw-dump");
                 std::thread::sleep(Duration::from_millis(1));
             }
             assert_eq!(n.poll(), Poll::Pending, "the same one is still running");
