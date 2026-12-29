@@ -2,8 +2,9 @@
 
 [Back to the README](../README.md)
 
-Run on FreeBSD 15.2 (amd64) against a simulated TV: an X11 screen, with sound. A real TV has not been tried with this
-version yet. Reports are welcome.
+Run on FreeBSD 15.2 (amd64) against a simulated TV, and on FreeBSD 14.5 with one real Roku TV: an X11 screen, with sound.
+Both computers were virtual machines. On that TV some starts stay dark, there as on Linux: stop and start again. Reports are
+welcome, most of all from a physical computer.
 
 | | On FreeBSD |
 |---|---|
@@ -24,8 +25,11 @@ version yet. Reports are welcome.
 PATH, because the test of `scripts/promote` needs it. It leaves out the tests that put a stand-in in the place of `ip`, `iw`
 or `pactl`, and one that looks in `/proc`.
 
-Set `LINK=lan` in `rokast.conf` (`rokast config` prints its path). Without it, or with `LINK=direct`, a start ends with
-an error before anything goes over the network, because the way over the home network is not encrypted. rokast changes no firewall. With pf on, let the TV in on TCP port 7236.
+Set `LINK=lan` in `rokast.conf` (`rokast config` prints its path). Without it, or with `LINK=direct`, `rokast start` and
+`rokast list` end with an error before anything goes over the network, because the way over the home network is not
+encrypted. `LINK=auto` counts as asking for it.
+
+rokast changes no firewall. With pf on, let the TV in on TCP port 7236.
 
 ## Sound
 
