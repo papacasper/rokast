@@ -68,7 +68,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let mut c = Checks { ok: true };
     let link = over_lan::parse_link(&conf["LINK"]).unwrap_or_else(|e| {
         c.chk("LINK setting", false, &e);
-        over_lan::LINK_DEFAULT
+        "direct"
     });
     // LINK=lan needs nothing of Wi-Fi Direct: its checks are left out
     let direct = link != "lan" && WIFI_DIRECT;

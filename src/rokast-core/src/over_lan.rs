@@ -222,12 +222,9 @@ pub fn open_wifi(iface: &str, env: &Env) -> bool {
     sh(&["iw", "dev", iface, "scan", "dump"], false, env).is_ok_and(|out| parse_open(&out))
 }
 
-/// LINK where rokast.conf does not set it, also where the system has no Wi-Fi Direct: going over the home network is not
-/// encrypted, so somebody has to ask for it.
-pub const LINK_DEFAULT: &str = "direct";
-
 /// LINK: `direct` (Wi-Fi Direct), `lan` (the home network) or `auto` (the home network where the TV offers it, else Wi-Fi
-/// Direct).
+/// Direct). Where there is no Wi-Fi Direct, one of the other two has to be set: the home network is not encrypted, so
+/// somebody has to ask for it.
 pub fn parse_link(value: &str) -> Result<&'static str, String> {
     match value.trim() {
         "" | "direct" if !crate::WIFI_DIRECT => {

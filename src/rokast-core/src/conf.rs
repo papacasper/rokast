@@ -9,7 +9,7 @@ pub type Conf = BTreeMap<String, String>;
 pub const DEFAULTS: [(&str, &str); 20] = [
     ("TARGET", ""),
     ("TV_MAC", ""),
-    ("LINK", crate::over_lan::LINK_DEFAULT),
+    ("LINK", "direct"),
     ("BITRATE", "8M"),
     ("ENCODER", "auto"),
     ("VAAPI_DEVICE", "auto"),
