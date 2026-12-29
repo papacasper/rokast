@@ -1,6 +1,7 @@
 //! `rokast start` with LINK=lan and auto as a black box, against a pretend Roku on the loopback network: no TV, no
 //! radio, no root. Stand-ins on PATH: an `ip` that calls 127.0.0.x the home network, an ffmpeg that sends nothing, and a
 //! `sudo` that writes down each call (nothing privileged works). rokast is 127.0.0.5, the TV 127.0.0.1.
+#![cfg(not(target_os = "freebsd"))] // the stand-in for `ip`: nothing asks it there
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;

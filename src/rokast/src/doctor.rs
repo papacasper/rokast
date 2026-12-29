@@ -4,6 +4,7 @@
 use crate::Ctx;
 use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
+use rokast_core::WIFI_DIRECT;
 use rokast_core::{
     audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
 };
@@ -45,10 +46,15 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let mut c = Checks { ok: true };
     let link = over_lan::parse_link(&conf["LINK"]).unwrap_or_else(|e| {
         c.chk("LINK setting", false, &e);
-        "direct"
+        over_lan::LINK_DEFAULT
     });
-    let direct = link != "lan"; // LINK=lan needs nothing of Wi-Fi Direct: its checks are left out
-    let tools: &[&str] = if direct { &["ffmpeg", "wpa_cli", "dhcpcd", "iw"] } else { &["ffmpeg", "ip"] };
+    // LINK=lan needs nothing of Wi-Fi Direct: its checks are left out
+    let direct = link != "lan" && WIFI_DIRECT;
+    let tools: &[&str] = match direct {
+        true => &["ffmpeg", "wpa_cli", "dhcpcd", "iw"],
+        false if cfg!(target_os = "freebsd") => &["ffmpeg"],
+        false => &["ffmpeg", "ip"],
+    };
     for t in tools {
         c.chk(&format!("{t} installed"), proc::which(t, env).is_some(), "");
     }
@@ -189,7 +195,8 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     if report && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         println!("note  the next checks need the admin password: answer the dialog on the desktop (waits 3 minutes)");
     }
-    if direct || conf["SCREEN"] == "extend" {
+    // FreeBSD has only the second screen that xrandr makes, without the helper
+    if direct || (conf["SCREEN"] == "extend" && !cfg!(target_os = "freebsd")) {
         let privs = rokast_core::privops::install_status(env);
         match &privs.helper {
             Some(p) => c.chk(&format!("privileged helper: {}", p.display()), true, ""),
@@ -250,7 +257,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         println!("info  remembered TV: {} ({}), mirrors without being on the LAN", k.name, k.wifi_mac);
     }
     let off_lan = direct && !(mac.is_empty() && known.is_empty());
-    let rokus = match lan::lan_rokus(link, env) {
+    // where only the home network is left, nothing asks there before LINK does
+    let found = match WIFI_DIRECT || link != "direct" {
+        true => lan::lan_rokus(link, env),
+        false => Err("not searched before LINK is set".into()),
+    };
+    let rokus = match found {
         Ok(r) if r.is_empty() && off_lan => {
             println!("info  Rokus on LAN: none (fine with TV_MAC or a remembered TV)");
             r

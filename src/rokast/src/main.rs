@@ -67,12 +67,15 @@ impl Ctx {
 /// This computer's name: the pretty hostname (e.g. "Casper's ThinkPad"), else the hostname.
 fn default_name() -> String {
     let pretty = proc::run(&["hostnamectl", "--pretty"], &[], Duration::from_secs(5)).map(|o| o.stdout);
-    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    #[cfg(not(target_os = "freebsd"))]
+    let (host, system) = (std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default(), "Linux");
+    #[cfg(target_os = "freebsd")]
+    let (host, system) = (rokast_core::freebsd::hostname(), "FreeBSD");
     [pretty.unwrap_or_default(), host]
         .iter()
         .map(|n| conf::clean_name(n))
         .find(|n| !n.is_empty())
-        .unwrap_or_else(|| "Linux".into())
+        .unwrap_or_else(|| system.into())
 }
 
 fn cmd_list(ctx: &Ctx, fmt: Option<&str>) {

@@ -557,6 +557,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "freebsd", ignore = "finds the dialog in /proc, which is not there")]
     fn a_stop_ends_the_share_dialog_when_it_is_the_only_one() {
         // programs under a name nobody else uses, in place of the dialog
         let name = format!("rokast-dialog-{}", std::process::id());

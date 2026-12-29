@@ -274,6 +274,9 @@ impl Router {
         if self.source.is_some() || self.kind == "off" {
             return Ok(self.source.clone());
         }
+        if cfg!(target_os = "freebsd") {
+            return Err("rokast cannot record the sound of FreeBSD yet".into());
+        }
         self.source = match self.kind {
             "both" => Some(self.pactl.default_sink()).filter(|s| !s.is_empty()).map(|s| s + ".monitor"),
             "device" => {

@@ -1016,8 +1016,14 @@ pub fn serve() -> ! {
 }
 
 fn die_with_parent() {
-    // SAFETY: PR_SET_PDEATHSIG takes a signal number; it only affects this process.
+    // SAFETY: both calls take a signal number and only affect this process.
     unsafe {
+        #[cfg(target_os = "freebsd")]
+        {
+            let mut sig: libc::c_int = libc::SIGTERM;
+            libc::procctl(libc::P_PID, 0, libc::PROC_PDEATHSIG_CTL, &mut sig as *mut _ as *mut libc::c_void);
+        }
+        #[cfg(not(target_os = "freebsd"))]
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
         if libc::getppid() == 1 {
             libc::exit(0);

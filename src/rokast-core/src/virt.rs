@@ -36,8 +36,11 @@ pub fn connector(sysfs: &Path) -> Option<Connector> {
         })
 }
 
-/// vkms is loaded already, or modprobe could load it.
+/// vkms is loaded already, or modprobe could load it. Never on FreeBSD: its kernel has no vkms.
 pub fn available() -> bool {
+    if cfg!(target_os = "freebsd") {
+        return false;
+    }
     connector(Path::new(SYSFS)).is_some()
         || ["modinfo", "/usr/sbin/modinfo", "/sbin/modinfo"]
             .iter()

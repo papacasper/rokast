@@ -34,7 +34,10 @@ fn the_feeder_gets_the_fd_and_feeds_ffmpeg() {
     let fd = held.as_raw_fd();
     let out = dir.path().join("out");
     let sh = |c: String| vec!["sh".to_string(), "-c".into(), c];
-    let gst = sh(format!("test -e /proc/self/fd/{fd} && echo fd-ok || echo fd-missing"));
+    // FreeBSD has neither /proc nor /dev/fd/N, and its sh knows no descriptor above 9
+    let there =
+        if cfg!(target_os = "freebsd") { format!("bash -c ': <&{fd}'") } else { format!("test -e /proc/self/fd/{fd}") };
+    let gst = sh(format!("{there} && echo fd-ok || echo fd-missing"));
     let ff = sh(format!("cat > {}", out.display()));
     let mut p = start(&ff, ":0", &crate::Env::new(), Some((&gst, fd))).unwrap();
     assert_eq!(p.procs.len(), 2);

@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network, without sound so far. FreeBSD
+  has no Wi-Fi Direct, so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network
+  unencrypted, and that is never chosen by itself. Nothing changes on Linux.
+
 ## 0.10.1-alpha.8
 
 - **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the

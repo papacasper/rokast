@@ -13,7 +13,6 @@ use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::fd::FromRawFd;
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -45,6 +44,9 @@ fn random_in(lo: u64, hi: u64) -> u64 {
 /// reachable from the LAN; the Roku connects ~0.5 s after its lease and gives up after ~4 s), or of `ip`.
 pub fn listen(port: u16, device: Option<&str>, ip: &str) -> std::io::Result<TcpListener> {
     let Some(dev) = device else { return TcpListener::bind((ip, port)) };
+    #[cfg(target_os = "freebsd")] // it has no SO_BINDTODEVICE, and no Wi-Fi Direct, which is what asks for it
+    return Err(std::io::Error::other(format!("cannot listen on {dev} alone on FreeBSD")));
+    #[cfg(not(target_os = "freebsd"))]
     // SAFETY: plain socket calls on a descriptor we create; on any failure it is closed before returning.
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
@@ -76,7 +78,7 @@ pub fn listen(port: u16, device: Option<&str>, ip: &str) -> std::io::Result<TcpL
         if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, alen) < 0 || libc::listen(fd, 8) < 0 {
             return fail(fd);
         }
-        Ok(TcpListener::from_raw_fd(fd))
+        Ok(std::os::fd::FromRawFd::from_raw_fd(fd))
     }
 }
 

@@ -558,6 +558,7 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
                                                // a frame is megabytes and a pipe holds 64 kB by default: the most an unprivileged pipe may be (never fatal)
                                                // SAFETY: fcntl on a pipe fd this process owns.
     let raw = std::os::fd::AsRawFd::as_raw_fd(&out);
+    #[cfg(not(target_os = "freebsd"))] // there a pipe grows by itself and has no size to ask for
     unsafe {
         libc::fcntl(raw, libc::F_SETPIPE_SZ, 1 << 20);
     }

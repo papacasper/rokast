@@ -9,6 +9,8 @@ pub mod edid;
 pub mod extend;
 pub mod firewall;
 pub mod fit;
+#[cfg(target_os = "freebsd")]
+pub mod freebsd;
 pub mod joinlog;
 pub mod known;
 pub mod lan;
@@ -34,6 +36,9 @@ use std::collections::BTreeMap;
 
 /// The environment as a map, so everything that reads it is testable without touching the real one.
 pub type Env = BTreeMap<String, String>;
+
+/// Whether this system can do Wi-Fi Direct at all: FreeBSD's Wi-Fi has no P2P mode.
+pub const WIFI_DIRECT: bool = !cfg!(target_os = "freebsd");
 
 /// The process environment.
 pub fn env() -> Env {

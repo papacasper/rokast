@@ -241,7 +241,16 @@ impl Link for RealLink<'_> {
                 return begin(stream);
             }
             // route only now: the laptop keeps its sound until the TV actually plays
-            let source = if n.audio == "AAC" { router.route()? } else { None };
+            let source = match (n.audio == "AAC").then(|| router.route()) {
+                None => None,
+                Some(Ok(source)) => source,
+                // there sound takes more than a desktop brings along: the picture goes without it
+                Some(Err(why)) if cfg!(target_os = "freebsd") => {
+                    say(&format!("audio: the TV gets no sound: {why}"));
+                    None
+                }
+                Some(Err(e)) => return Err(e),
+            };
             if let Some(s) = &source {
                 say(&format!("audio: AUDIO={} recording {s}", router.kind));
             }
