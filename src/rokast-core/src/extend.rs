@@ -151,7 +151,7 @@ pub fn state_file(env: &Env) -> PathBuf {
 }
 
 /// The X screen's current size from xrandr's "Screen 0: minimum 8 x 8, current 3200 x 1080, maximum ..." line.
-fn screen_size(query: &str) -> Option<(u32, u32)> {
+pub(crate) fn screen_size(query: &str) -> Option<(u32, u32)> {
     let cur = query.lines().find(|l| l.starts_with("Screen "))?.split(", current ").nth(1)?;
     let mut it = cur.split(',').next()?.split(" x ");
     Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))

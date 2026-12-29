@@ -7,6 +7,7 @@ pub mod conf;
 pub mod ctrl;
 pub mod edid;
 pub mod extend;
+pub mod firewall;
 pub mod fit;
 pub mod joinlog;
 pub mod known;

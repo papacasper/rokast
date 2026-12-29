@@ -5,6 +5,7 @@ use rokast_core::audio::{self, Router};
 use rokast_core::capture::{self, Capture, Monitor, Opts};
 use rokast_core::conf::{self, Conf};
 use rokast_core::extend::{self, Extender};
+use rokast_core::firewall::{self, From};
 use rokast_core::fit::{self, Fitter};
 use rokast_core::link::{self, Radio, Wpa};
 use rokast_core::over_lan::{self, Announced, Door, Heard};
@@ -146,6 +147,7 @@ impl Link for RealLink<'_> {
         let over_lan = announced.is_some();
         let wait = if over_lan { LAN_WAIT } else { Duration::from_secs(20) };
         let came = Cell::new(false); // the TV connected
+        let tv_ip = self.target.ip.clone();
         let mut began = false; // and played: also true in a pause
         let mut lease: Option<Receiver<_>> = Some(rx);
         let mut deadline: Option<Instant> = None;
@@ -203,12 +205,16 @@ impl Link for RealLink<'_> {
             }
             if !playing && deadline.is_some_and(|d| Instant::now() >= d) {
                 return Err(match (over_lan, came.get()) {
-                    (false, _) => "the TV joined but never opened RTSP to us (screen-mirroring prompt declined?)",
-                    (_, false) => {
+                    (false, _) => format!(
+                        "the TV joined but never opened RTSP to us (screen-mirroring prompt declined?){}",
+                        firewall::hint(From::Iface(iface))
+                    ),
+                    (_, false) => format!(
                         "the TV was told, but did not connect to TCP port 7236 here (a firewall on this computer, or the \
-                         screen-mirroring prompt declined?)"
-                    }
-                    (_, true) => "the TV connected, but did not begin to play",
+                         screen-mirroring prompt declined?){}",
+                        firewall::hint(From::Tv(&tv_ip))
+                    ),
+                    (_, true) => "the TV connected, but did not begin to play".into(),
                 }
                 .into());
             }
@@ -284,6 +290,7 @@ impl Link for RealLink<'_> {
                     Err(e) => say(&format!("fit: leaving the screen as it is: {e}")),
                 }
             }
+            let geometry = capture::on_screen(geometry, &conf["DISPLAY"], env);
             let opts = Opts {
                 display: conf["DISPLAY"].clone(),
                 encoder: conf["ENCODER"].clone(),
