@@ -5,7 +5,7 @@ use crate::Ctx;
 use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
 use rokast_core::{
-    audio, capture, conf, ctrl, extend, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
+    audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -217,7 +217,14 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     if direct {
         match ctrl::find(env) {
-            Ok(ctl) => c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, ""),
+            Ok(ctl) => {
+                c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, "");
+                if let Some(f) = firewall::active() {
+                    let iface = rokast_core::link::group_iface_of(&ctl.wifi);
+                    let rule = f.rule(firewall::From::Iface(&iface));
+                    println!("note  {} is on: if the TV joins but never connects, let it in with: {rule}", f.name());
+                }
+            }
             Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
         }
     }

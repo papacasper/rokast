@@ -12,7 +12,7 @@
 | `doctor`: supplicant built from an older patch | an upgrade changed the patch; run `scripts/build-supplicant` |
 | `could not join the TV's Wi-Fi Direct group` | TV screen mirroring mode must be Prompt/Always allow; stand closer; retry |
 | `found over Wi-Fi Direct but it named no group to join` | some Roku TVs (seen on JVC SI50UR and SI70URF) don't keep their Wi-Fi Direct group up from the home screen. Open a screen-mirroring app on the TV first (for example "Screen Mirroring for Roku"), then start rokast |
-| `the TV joined but never opened RTSP` | the TV's prompt was declined or timed out, or the device is in the TV's blocked list (Settings > System > Screen mirroring > Screen mirroring devices) |
+| `the TV joined but never opened RTSP` | the TV's prompt was declined or timed out, a firewall on this computer keeps the TV out (rokast prints the rule if ufw or firewalld is on), or the device is in the TV's blocked list (Settings > System > Screen mirroring > Screen mirroring devices) |
 | `the TV ... did not answer on port 7250` | the TV does not take mirroring over the home network, or is still starting. Use `LINK=direct` (see [Over the home network](usage.md#over-the-home-network)) |
 | `the TV was told, but did not connect to TCP port 7236` | a firewall on this computer keeps the TV out ([rules](usage.md#over-the-home-network)), or the TV's prompt was declined |
 | `LINK=lan`: the TV stays on its loading screen | stop and start again; `LINK=direct` if it keeps happening |

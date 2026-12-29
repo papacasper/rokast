@@ -2,6 +2,14 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: on X11 with fractional scaling, mirroring could fail with "Capture area ... outside the screen size"** (GitHub
+  issue #72). `xrandr` can list a monitor a pixel larger than the X screen; rokast now captures only what is on the
+  screen.
+- **If the TV joins but never connects and `ufw` or `firewalld` is on, the error and `rokast doctor` now show the exact
+  rule** that lets the TV in. rokast never changes the firewall itself.
+
 ## 0.10.1-alpha.6
 
 - **`SCREEN=extend` on X11 can add a virtual screen** (kernel `vkms`), tried before the two earlier ways, which stay as

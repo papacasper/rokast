@@ -1,5 +1,6 @@
 //! Screen capture -> H.264(+audio) -> RTP/MPEG-TS, parameterised by the negotiated WFD format
 //!: monitor parsing, the encoder probe, the ffmpeg command line, starting it.
+use crate::extend::{screen_size, xrandr};
 use crate::proc;
 use crate::pyfmt::repr;
 use crate::wfd::Negotiated;
@@ -163,6 +164,24 @@ pub fn monitor_geometry(xrandr_output: &str, name: &str) -> Result<Option<Monito
     }
     let names: Vec<&str> = mons.iter().map(|m| m.name.as_str()).collect();
     Err(format!("MONITOR={} not found; monitors: {}", repr(name), names.join(", ")))
+}
+
+/// `g` cut to the X `screen`. With fractional scaling xrandr can list a monitor a pixel larger than the screen it is on
+/// (#72: 1229x692 on 1228x691), and x11grab refuses an area that reaches outside. Unknown size, or a monitor that is
+/// not on the screen at all: `g` as it is. An odd size is fine: ffmpeg scales it to the TV's.
+pub fn clamp(g: Monitor, screen: Option<(u32, u32)>) -> Monitor {
+    let Some((sw, sh)) = screen else { return g };
+    match (sw.saturating_sub(g.x as u32), sh.saturating_sub(g.y as u32)) {
+        (0, _) | (_, 0) => g,
+        (w, h) => Monitor { width: g.width.min(w), height: g.height.min(h), ..g },
+    }
+}
+
+/// The area to capture: `g` cut to the X screen's size now. Call it last, after SCREEN=extend and FIT changed things.
+pub fn on_screen(g: Option<Monitor>, display: &str, env: &Env) -> Option<Monitor> {
+    let g = g?;
+    let size = xrandr(display, env, &["--current"]).ok().and_then(|q| screen_size(&q));
+    Some(clamp(g, size))
 }
 
 /// ffmpeg arguments that test whether `encoder` really encodes here (being listed doesn't mean the GPU is there).

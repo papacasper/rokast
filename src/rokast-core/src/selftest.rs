@@ -198,6 +198,7 @@ pub fn run(
         Some(_) => None,
         None => capture::monitor_geometry(&capture::x11_monitors(&conf["DISPLAY"], env), &conf["MONITOR"])?,
     };
+    let geometry = capture::on_screen(geometry, &conf["DISPLAY"], env);
     let opts = Opts {
         display: conf["DISPLAY"].clone(),
         encoder: encoder.clone(),
