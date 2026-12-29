@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.10.1-alpha.7
 
 - **Fix: on X11 with fractional scaling, mirroring could fail with "Capture area ... outside the screen size"** (GitHub
   issue #72). `xrandr` can list a monitor a pixel larger than the X screen; rokast now captures only what is on the
