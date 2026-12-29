@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: the app's `sudo` password window stayed open after its question was over:** after Stop, or when nobody answered
+  for 3 minutes. A password typed into it went nowhere. It now closes together with `sudo`.
+
 ## 0.10.1-alpha.9
 
 - **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
