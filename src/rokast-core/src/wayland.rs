@@ -465,6 +465,14 @@ pub fn gst_cmd(
     v
 }
 
+/// The line for a computer without `pw-dump`: nothing watches the size of the shared window there.
+pub fn no_pw_dump_note(env: &Env) -> Option<&'static str> {
+    proc::which("pw-dump", env).is_none().then_some(
+        "note: pw-dump is missing (package pipewire, pipewire-bin, or pipewire-utils): the picture on the TV can stop \
+         when the shared window changes size",
+    )
+}
+
 /// The frame size in a `pw-dump <node>` answer (`info.params.Format[0].size`).
 pub fn parse_node_size(dump: &str) -> Option<(u32, u32)> {
     let v: serde_json::Value = serde_json::from_str(dump).ok()?;
@@ -565,6 +573,19 @@ mod tests {
 
     fn env_of(pairs: &[(&str, &str)]) -> Env {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn a_missing_pw_dump_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::from([("PATH".to_string(), dir.path().display().to_string())]);
+        let pw_dump = dir.path().join("pw-dump");
+        std::fs::write(&pw_dump, "").unwrap();
+        std::fs::set_permissions(&pw_dump, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(no_pw_dump_note(&env), None);
+        std::fs::remove_file(&pw_dump).unwrap();
+        assert!(no_pw_dump_note(&env).unwrap().contains("pw-dump is missing"));
     }
 
     #[test]

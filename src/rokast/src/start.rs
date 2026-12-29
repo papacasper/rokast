@@ -491,6 +491,9 @@ fn steps(
             say(&rokast_core::wayland::extend_note(c.virt));
         }
         say(&format!("pipewire: node {}", c.node));
+        if let Some(note) = rokast_core::wayland::no_pw_dump_note(&ctx.env) {
+            say(note);
+        }
         cast = Some(c);
     }
     if link == "direct" {
