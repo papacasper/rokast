@@ -723,6 +723,11 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             add(&["-thread_queue_size", "512"]);
         }
         if crate::oss::is_device(m) {
+            // One clock for the screen and the sound. The device now and then gives its first sound a second
+            // late. ffmpeg then took both to begin at 0 and held x11grab back for the rest of the session: 2 pictures a second.
+            if o.source != "raw" {
+                add(&["-isync", "0"]);
+            }
             add(&crate::oss::input(m));
         } else {
             add(&["-fragment_size", "1920"]);

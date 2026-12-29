@@ -370,8 +370,9 @@ fn a_device_is_recorded_with_oss_on_freebsd_only() {
         assert!(has("oss") && !has("pulse") && !has("-fragment_size"), "{cmd:?}");
         assert_eq!((at(&cmd, "-sample_rate"), at(&cmd, "-channels")), ("48000", "2"));
         assert_eq!(at(&cmd, "-af"), "aresample=async=240:first_pts=0");
+        assert_eq!(at(&cmd, "-isync"), "0");
     } else {
-        assert!(has("pulse") && !has("oss"), "{cmd:?}");
+        assert!(has("pulse") && !has("oss") && !has("-isync"), "{cmd:?}");
         assert_eq!(at(&cmd, "-fragment_size"), "1920");
         assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
     }
