@@ -659,8 +659,11 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
             if fd >= 0 && libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                 return Err(std::io::Error::last_os_error());
             }
-            // no core file for the abort asked for above (never fatal)
-            let none = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // no core dump for the abort asked for above (never fatal). Linux ignores a limit of 0 when core_pattern is a
+            // pipe (systemd-coredump, apport) and runs that program all the same; 1 byte stops it, and is too small for
+            // a core file as well.
+            let bytes = if cfg!(target_os = "linux") { 1 } else { 0 };
+            let none = libc::rlimit { rlim_cur: bytes, rlim_max: bytes };
             libc::setrlimit(libc::RLIMIT_CORE, &none);
             Ok(())
         });

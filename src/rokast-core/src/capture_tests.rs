@@ -519,6 +519,18 @@ fn gst_ends_at_the_first_critical_and_leaves_no_core() {
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "fatal-criticals 0\n");
 }
 
+/// Seen with a core_pattern that is a pipe, the default with systemd-coredump and apport.
+#[test]
+fn an_abort_of_gst_starts_no_core_dump() {
+    use std::os::unix::process::ExitStatusExt;
+    let gst = sh("kill -TRAP $$".into());
+    let mut p = start(&sh("cat".into()), ":0", &Env::new(), Some((&gst, -1))).unwrap();
+    let st = p.procs[0].wait().unwrap();
+    assert_eq!(st.signal(), Some(libc::SIGTRAP));
+    assert!(!st.core_dumped(), "{st}");
+    p.ffmpeg().wait().unwrap();
+}
+
 /// GitHub issue #22: gst aborts when the shared window shrinks; only gst and ffmpeg start again.
 #[test]
 fn a_capture_that_ended_is_started_again() {
