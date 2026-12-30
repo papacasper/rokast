@@ -5,7 +5,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 ## Unreleased
 
 - **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
-  minutes.
+  minutes. A stop now ends the start's question. A later one of the clean-up still waits for an answer, up to 3
+  minutes, and a second stop doesn't end it.
 - **Fix: rokast hung after an answer of its privileged helper that it could not read,** or that came too late. It now ends
   with the error.
 
