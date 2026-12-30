@@ -63,7 +63,8 @@ fn settings(name: &str, fps: u32, bitrate: u64) -> String {
             "bitrate={kbit} gop-size={gop} bframes=0 zerolatency=true rc-mode=cbr tune=ultra-low-latency preset=p4 aud=true"
         ),
         "x264enc" => format!("bitrate={kbit} key-int-max={gop} bframes=0 tune=zerolatency speed-preset=veryfast aud=true"),
-        "openh264enc" => format!("bitrate={bitrate} gop-size={gop} rate-control=bitrate"),
+        // without skipping frames it does not hold the bitrate: a busy picture came out at seven times it
+        "openh264enc" => format!("bitrate={bitrate} gop-size={gop} rate-control=bitrate enable-frame-skip=true"),
         _ => format!("bitrate={kbit} key-int-max={gop} b-frames=0 rate-control=cbr aud=true"),
     }
 }

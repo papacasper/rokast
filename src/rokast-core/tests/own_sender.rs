@@ -12,12 +12,22 @@ use std::net::UdpSocket;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Every H.264 encoder that works here, so that the software ones are exercised beside a GPU's.
+fn encoders() -> Vec<&'static str> {
+    let found: Vec<_> = ["h264_nvenc", "h264_vaapi", "libx264", "libopenh264"]
+        .iter()
+        .filter_map(|wanted| pick_encoder(wanted).ok())
+        .collect();
+    eprintln!("encoders tested: {found:?}");
+    found
+}
+
 #[test]
 fn a_test_picture_is_encoded_sent_and_decodes_with_keyframes_on_request() {
-    let Ok(encoder) = pick_encoder("auto") else {
-        eprintln!("skipped: no GStreamer H.264 encoder");
-        return;
-    };
+    encoders().into_iter().for_each(picture_and_tone);
+}
+
+fn picture_and_tone(encoder: &'static str) {
     for (high, aac) in [(true, false), (false, has_aac())] {
         let plan = Plan {
             video: "videotestsrc is-live=true pattern=ball".into(),
@@ -121,10 +131,10 @@ fn noise(level: &str, bitrate: u64) -> Plan {
 
 #[test]
 fn the_bitrate_changes_while_it_runs_and_the_level_stays_within_the_negotiated_one() {
-    let Ok(encoder) = pick_encoder("auto") else {
-        eprintln!("skipped: no GStreamer H.264 encoder");
-        return;
-    };
+    encoders().into_iter().for_each(bitrate_and_level);
+}
+
+fn bitrate_and_level(encoder: &'static str) {
     let mut capture = Capture::start(&noise("4.0", 8_000_000), encoder).unwrap();
     let (before, level) = measure(&mut capture, 500, 1500);
     capture.set_bitrate(2_000_000);
@@ -147,10 +157,10 @@ fn the_bitrate_changes_while_it_runs_and_the_level_stays_within_the_negotiated_o
 /// From the negotiated mode to a transport stream, without a screen to capture.
 #[test]
 fn a_negotiated_mode_is_recorded_over_loopback() {
-    let Ok(encoder) = pick_encoder("auto") else {
-        eprintln!("skipped: no GStreamer H.264 encoder");
-        return;
-    };
+    encoders().into_iter().for_each(negotiated_mode);
+}
+
+fn negotiated_mode(encoder: &'static str) {
     let setup = Setup {
         screen: Screen::Source("videotestsrc is-live=true".into()),
         sound: None,
