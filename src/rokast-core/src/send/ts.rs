@@ -10,9 +10,9 @@ const STREAM_ID: u16 = 0x4B47;
 const PSI_EVERY: u64 = 9_000; // 100 ms
 /// A packet with only the clock when this long has passed without one (the standard allows 100 ms, Miracast 50).
 const PCR_EVERY: u64 = 3_600; // 40 ms
-/// How far the time stamps are ahead of the clock: what the TV has to receive and decode a picture in. Not confirmed
-/// on a TV.
-pub const CLOCK_LEAD: u64 = 5_400; // 60 ms
+/// How far the time stamps are ahead of the capture time: what there is to encode, send, receive and decode a picture
+/// in. Not confirmed on a TV.
+pub const CLOCK_LEAD: u64 = 9_000; // 100 ms
 /// One LPCM packet: 6 units of 80 sample pairs, 16 bit, 48 kHz stereo: 10 ms.
 pub const LPCM_BYTES: usize = 6 * 80 * 4;
 const LPCM_HEADER: [u8; 4] = [0xA0, 0x06, 0x00, 0x11];

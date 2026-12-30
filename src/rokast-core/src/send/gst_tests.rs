@@ -1,0 +1,140 @@
+//! A test picture and tone through the real encoder of this machine, over loopback, decoded by ffmpeg.
+use super::*;
+use crate::send::rtp::Sender;
+use crate::send::stream::Stream;
+use crate::send::ts::{Audio, Muxer};
+use std::net::UdpSocket;
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+#[test]
+fn a_test_picture_is_encoded_sent_and_decodes_with_keyframes_on_request() {
+    let Ok(encoder) = pick_encoder("auto") else {
+        eprintln!("skipped: no GStreamer H.264 encoder");
+        return;
+    };
+    for (high, aac) in [(true, false), (false, has_aac())] {
+        let plan = Plan {
+            video: "videotestsrc is-live=true pattern=ball".into(),
+            audio: Some("audiotestsrc is-live=true".into()),
+            aac,
+            width: 640,
+            height: 480,
+            fps: 30,
+            high,
+            level: "3.1".into(),
+            bitrate: 4_000_000,
+        };
+        let tv = UdpSocket::bind("127.0.0.1:0").unwrap();
+        tv.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+        let at = tv.local_addr().unwrap();
+        let receiver = std::thread::spawn(move || {
+            let (mut got, mut buf) = (Vec::new(), [0; 2048]);
+            while let Ok((n, _)) = tv.recv_from(&mut buf) {
+                got.extend_from_slice(&buf[12..n]);
+            }
+            got
+        });
+        let audio = if aac { Audio::Aac } else { Audio::Lpcm };
+        let capture = Capture::start(&plan, encoder).unwrap();
+        let mux = Muxer::new(Some(audio));
+        let mut stream = Stream::new(capture, mux, Sender::new(0, at, 0).unwrap(), plan.bitrate, 0);
+        let t0 = Instant::now();
+        let mut asked = false;
+        while t0.elapsed() < Duration::from_millis(2700) {
+            if !asked && t0.elapsed() > Duration::from_millis(2100) {
+                asked = true;
+                stream.request_key();
+                stream.encoder_mut().set_bitrate(2_000_000);
+            }
+            stream.step(&|_| {}).unwrap();
+        }
+        drop(stream);
+        let ts = receiver.join().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("out.ts");
+        std::fs::write(&file, &ts).unwrap();
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v", "-show_entries", "frame=key_frame,pts_time:stream=profile"])
+            .args(["-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&probe.stdout);
+        assert!(probe.stderr.is_empty(), "{}", String::from_utf8_lossy(&probe.stderr));
+        let frames: Vec<(bool, f64)> = said
+            .lines()
+            .filter_map(|l| l.split_once(','))
+            .filter_map(|(k, t)| Some((k == "1", t.trim_end_matches(',').parse().ok()?)))
+            .collect();
+        assert!(frames.len() > 60, "{} frames", frames.len());
+        let first = frames[0].1;
+        let keys: Vec<f64> = frames.iter().filter(|f| f.0).map(|f| f.1 - first).collect();
+        eprintln!("{encoder} high={high} aac={aac}: {} frames, keyframes at {keys:.2?}", frames.len());
+        eprintln!("{}", said.lines().last().unwrap_or(""));
+        // the first, the second at half a second, then the encoder's own about 1.6: asked for at 2.1 is off its grid
+        assert!(keys.iter().any(|k| (0.4..0.75).contains(k)), "{keys:?}");
+        assert!(keys.iter().any(|k| (1.75..2.4).contains(k)), "{keys:?}");
+        let whole = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "stream=codec_name,profile,id", "-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        eprintln!("{}", String::from_utf8_lossy(&whole.stdout));
+    }
+}
+
+/// What comes out for `ms` after `skip`, in bits per second, and the level written into the stream.
+fn measure(capture: &mut Capture, skip: u64, ms: u64) -> (u64, u8) {
+    let (t0, mut bytes, mut level) = (Instant::now(), 0, 0);
+    while t0.elapsed() < Duration::from_millis(skip + ms) {
+        let Some(item) = capture.pull().unwrap() else { continue };
+        // level_idc: the fourth byte of the sequence parameter set
+        if let Some(sps) = item.data.windows(7).find(|w| w[..3] == [0, 0, 1] && w[3] & 0x1F == 7) {
+            level = sps[6];
+        }
+        if t0.elapsed() >= Duration::from_millis(skip) {
+            bytes += item.data.len() as u64;
+        }
+    }
+    (bytes * 8 * 1000 / ms, level)
+}
+
+fn noise(level: &str, bitrate: u64) -> Plan {
+    Plan {
+        video: "videotestsrc is-live=true pattern=snow".into(), // uses all the bits it is given
+        audio: None,
+        aac: false,
+        width: 1280,
+        height: 720,
+        fps: 30,
+        high: true,
+        level: level.into(),
+        bitrate,
+    }
+}
+
+#[test]
+fn the_bitrate_changes_while_it_runs_and_the_level_stays_within_the_negotiated_one() {
+    let Ok(encoder) = pick_encoder("auto") else {
+        eprintln!("skipped: no GStreamer H.264 encoder");
+        return;
+    };
+    let mut capture = Capture::start(&noise("4.0", 8_000_000), encoder).unwrap();
+    let (before, level) = measure(&mut capture, 500, 1500);
+    capture.set_bitrate(2_000_000);
+    let (after, _) = measure(&mut capture, 500, 1500);
+    drop(capture);
+    eprintln!("{encoder}: {before} then {after} bit/s, level_idc {level}");
+    assert!((6_000_000..10_000_000).contains(&before), "{before}");
+    assert!((1_000_000..3_000_000).contains(&after), "{after}");
+    assert!((1..=40).contains(&level), "{level}");
+
+    // more bits than level 3.1 allows are asked for: the level holds
+    let mut capture = Capture::start(&noise("3.1", 40_000_000), encoder).unwrap();
+    capture.set_bitrate(40_000_000);
+    let (rate, level) = measure(&mut capture, 500, 1500);
+    eprintln!("{encoder}: {rate} bit/s, level_idc {level}");
+    assert!((1..=31).contains(&level), "{level}");
+    assert!(rate < 17_000_000, "{rate}");
+}
