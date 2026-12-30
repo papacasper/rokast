@@ -297,37 +297,44 @@ wait"#,
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_while_sudo_asks_for_the_password_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_the_password_of_the_search_is_no_error() {
     stop_at_the_password("direct", &["Some TV"], StopComes::Asked);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_the_password_after_the_home_network_does_not_ask_again() {
     stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_the_second_password_question_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Again);
     stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Again);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_just_before_the_password_is_asked_for_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Before);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_before_the_second_password_question_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Between);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_before_a_question_with_no_check_in_between_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Undo);
 }
@@ -407,12 +414,14 @@ done"#;
 
 /// The clean-up asks for the password once more, and gets its answer.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn the_clean_up_after_a_stop_may_ask_for_the_password() {
     stop_after_the_helper_died("p2p_peers", "with");
 }
 
 /// The search ends with an error, and the question comes after it. The error is said, but nothing is tried again.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_a_question_after_an_error_ends_it_and_the_error_is_said() {
     let said = stop_after_the_helper_died("p2p_peers", "asked");
     assert!(said.contains("\nerror: sudo wpa_cli") && said.contains("p2p_peers: helper exited"), "{said}");
@@ -421,12 +430,14 @@ fn a_stop_at_a_question_after_an_error_ends_it_and_the_error_is_said() {
 
 /// The search goes on without this answer, so the question comes in the middle of it.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_a_question_in_the_middle_of_a_join_ends_it() {
     let said = stop_after_the_helper_died("p2p_peer", "asked");
     assert!(!said.contains("status: retrying") && !said.contains("status: error"), "{said}");
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_between_two_rounds_does_not_join_again() {
     let said = stop_after_the_helper_died("p2p_peers", "next");
     assert!(said.contains("\nstatus: retrying"), "{said}");

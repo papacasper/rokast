@@ -23,7 +23,7 @@ welcome, most of all from a physical computer.
 
 `bash tests/check.sh` runs there too (`pkg install bash git gtk4 pkgconf hs-ShellCheck gsed`), with GNU sed as `sed` in the
 PATH, because the test of `scripts/promote` needs it. It leaves out the tests that put a stand-in in the place of `ip`, `iw`
-or `pactl`, and one that looks in `/proc`.
+or `pactl`, the ones that stop rokast at the password of Wi-Fi Direct, and one that looks in `/proc`.
 
 Set `LINK=lan` in `rokast.conf` (`rokast config` prints its path). Without it, or with `LINK=direct`, `rokast start` and
 `rokast list` end with an error before anything goes over the network, because the way over the home network is not
