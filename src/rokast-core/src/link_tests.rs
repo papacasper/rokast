@@ -14,6 +14,8 @@ struct FakeRadio {
     no_bssid: bool,
     sh_calls: Vec<String>,
     refuses_power_save: bool,
+    scan_busy: bool,
+    stop_finds: u32,
 }
 
 impl FakeRadio {
@@ -29,6 +31,8 @@ impl FakeRadio {
             no_bssid: false,
             sh_calls: vec![],
             refuses_power_save: false,
+            scan_busy: false,
+            stop_finds: 0,
         }
     }
 }
@@ -45,9 +49,13 @@ impl Radio for FakeRadio {
         if self.refuses_power_save && argv.contains(&"power_save") {
             return Err("command failed: Operation not supported (-95)".into());
         }
+        if self.scan_busy && argv.contains(&"cat") {
+            return Ok("nl80211: Scan trigger failed: ret=-16 (Device or resource busy)".into());
+        }
         Ok(format!("supplicant log {}", self.attempt))
     }
     fn wpa(&mut self, _: &str, args: &[&str], _: bool) -> Result<String, String> {
+        self.stop_finds += u32::from(args[0] == "p2p_stop_find");
         Ok(if args[0] == "status" { "p2p_device_address=11:22:33:44:55:66\nwpa_state=DISCONNECTED" } else { "age=3" }
             .into())
     }
@@ -592,4 +600,16 @@ fn test_go_whose_group_bssid_is_its_device_address_is_ready() {
     let by_ssid = p(&[("interface_addr", zero), ("group_capab", "0x3"), ("oper_ssid", "DIRECT-roku-XGF-A0FA2A")]);
     assert_eq!(wps_bssid(&by_ssid, "22:ef:bd:58:71:11"), "any");
     assert_eq!(wps_bssid(&p(&[("interface_addr", "aa:bb:cc:dd:ee:fe")]), "x"), "aa:bb:cc:dd:ee:fe");
+}
+
+#[test]
+fn a_radio_too_busy_to_scan_has_discovery_stopped() {
+    let t = tempfile::tempdir().unwrap();
+    for (busy, stops) in [(false, 0), (true, 1)] {
+        let mut r = FakeRadio::new(t.path(), &[], None); // never joins, so the log is read
+        r.scan_busy = busy;
+        let _ = connect(&mut r, "p2p-dev-wlo1", &target(), "Laptop", 1, Duration::from_millis(10), &|_| {});
+        // discovery is stubbed in this fake: the only stop is the one for a busy radio
+        assert_eq!(r.stop_finds, stops, "busy={busy}");
+    }
 }

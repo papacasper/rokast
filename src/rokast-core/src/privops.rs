@@ -25,7 +25,7 @@ use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const PACKAGED_HELPER: &str = "/usr/lib/rokast/rokast-helper";
@@ -1324,9 +1324,16 @@ fn spawn_helper(env: &Env) -> Result<Session, String> {
 
 fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>) -> Result<T, String> {
     static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+    // A prompt nobody answered or somebody refused is not shown again: each wait is up to 3 minutes (issue #74).
+    static REFUSED: OnceLock<String> = OnceLock::new();
     let mut guard = SESSION.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
-        *guard = Some(spawn_helper(env)?);
+        if let Some(e) = REFUSED.get() {
+            return Err(e.clone());
+        }
+        *guard = Some(spawn_helper(env).inspect_err(|e| {
+            let _ = REFUSED.set(e.clone());
+        })?);
     }
     let session = guard.as_mut().unwrap();
     match f(session) {

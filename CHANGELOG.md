@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the
+  VA-API note gives AMD advice on an AMD GPU; a password prompt that nobody answers is not shown again (`doctor
+  --report` waited for it several times over); and a join whose radio is too busy to scan stops the TV discovery
+  still running (not yet tried on the reported hardware).
+
 ## 0.10.1-alpha.7
 
 - **Fix: on X11 with fractional scaling, mirroring could fail with "Capture area ... outside the screen size"** (GitHub
