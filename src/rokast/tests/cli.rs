@@ -197,9 +197,9 @@ fn soon(mut test: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// When the stop comes: while sudo asks, or asks again (it gave up on the first question), just before that (while pkexec
-/// finds no agent), or before the second question, after sudo gave up on the first. Undo: before the second question too,
-/// but that one is for the TV screen an earlier session left behind, and no check of the stop lies between the two.
+/// When the stop comes: while sudo asks, or asks again (the first helper has died), just before that (while pkexec finds no
+/// agent), or before the second question, after the first helper died. Undo: before the second question too, but that one is
+/// for the TV screen an earlier session left behind, and no check of the stop lies between the two.
 #[derive(PartialEq)]
 enum StopComes {
     Asked,
@@ -220,7 +220,7 @@ fn stop_at_the_password(link: &str, args: &[&str], when: StopComes) {
         // puts the terminal right at the next, not at SIGKILL
         (
             "sudo",
-            r#"[ -n "$FIRST_FAILS" ] && [ ! -e "$HOME/first" ] && { : > "$HOME/first"; exit 1; }
+            r#"[ -n "$FIRST_DIES" ] && [ ! -e "$HOME/first" ] && { : > "$HOME/first"; echo '{"ready":true}'; exit; }
 trap 'trap ": > \"$HOME/echo-on\"; exit 1" TERM' TERM
 : > "$HOME/asked"
 sleep 20 >/dev/null 2>&1 &
@@ -257,7 +257,7 @@ wait"#,
         .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
         .env("ROKAST_HELPER", "/bin/true") // never reached
         .env("STOP_BETWEEN", if between { "1" } else { "" })
-        .env("FIRST_FAILS", if between || when == StopComes::Again { "1" } else { "" })
+        .env("FIRST_DIES", if between || when == StopComes::Again { "1" } else { "" })
         .stdout(std::fs::File::create(&printed).unwrap())
         .process_group(0)
         .spawn()

@@ -1356,7 +1356,10 @@ fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>)
             return Err(e.clone());
         }
         *guard = Some(spawn_helper(env).inspect_err(|e| {
-            let _ = REFUSED.set(e.clone());
+            // a stop ended it, nobody refused: the clean-up may still ask, once
+            if !stop::no_question() {
+                let _ = REFUSED.set(e.clone());
+            }
         })?);
     }
     let session = guard.as_mut().unwrap();
