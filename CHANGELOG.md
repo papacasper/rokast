@@ -6,6 +6,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 - **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
   minutes.
+- **Fix: rokast hung after an answer of its privileged helper that it could not read,** or that came too late. It now ends
+  with the error.
 
 ## 0.10.1-alpha.7
 

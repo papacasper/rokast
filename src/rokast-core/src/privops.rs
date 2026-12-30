@@ -1129,12 +1129,22 @@ impl Session {
         }
     }
 
-    /// Kill the helper. One that pkexec has just started is root's: we may not, and a wait would not end, because it goes
-    /// on until its stdin closes, which is when this session is dropped.
+    /// End the helper, or the program that still asks for the password. SIGTERM first: sudo switches the terminal's echo
+    /// off while it asks, and only on again when it can end by itself. SIGTERM again and again: while sudo checks a
+    /// password it only notes one, forgets it, and asks once more. A helper that pkexec has just started is root's: we may
+    /// not signal it, and a wait would not end, because it goes on until its stdin closes, which is when this session is
+    /// dropped.
     fn end(&mut self) {
-        if self.child.kill().is_ok() {
-            let _ = self.child.wait();
+        for _ in 0..20 {
+            // SAFETY: signalling our own child by its pid; `try_wait` has just said that it is not reaped.
+            if !matches!(self.child.try_wait(), Ok(None))
+                || unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) } != 0
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+        proc::terminate(&mut self.child, Duration::ZERO);
     }
 
     fn fail(&mut self, message: &str) -> AuthFail {
@@ -1343,9 +1353,8 @@ fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>)
         Ok(v) => Ok(v),
         Err(e) => {
             if session.broken {
-                let _ = session.child.kill();
-                let _ = session.child.wait();
-                *guard = None;
+                session.end();
+                *guard = None; // closes its stdin, which ends one that we may not signal
             } else if session.child.try_wait().ok().flatten().is_some() {
                 *guard = None;
             }

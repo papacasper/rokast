@@ -175,12 +175,43 @@ fn a_start_that_cannot_lock_says_so_and_goes_on() {
     assert!(!said.contains("another rokast session"), "{said}");
 }
 
+/// A program with a process group of its own. All of it is ended on every way out of the test.
+struct Group(std::process::Child);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        let _ = Command::new("kill").args(["-KILL", "--", &format!("-{}", self.0.id())]).output();
+        let _ = self.0.wait();
+    }
+}
+
+/// Does `test` come true within 10 s?
+fn soon(mut test: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !test() {
+        if std::time::Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    true
+}
+
 #[test]
 fn a_stop_while_sudo_asks_for_the_password_ends_it() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
     let t = tempfile::tempdir().unwrap();
     let programs = [
-        ("sudo", ": > \"$HOME/asked\"\nexec sleep 20"), // the password never comes
+        // the password never comes. Like the real one while it checks a password, it passes over the first SIGTERM, and it
+        // puts the terminal right at the next, not at SIGKILL
+        (
+            "sudo",
+            r#"trap 'trap ": > \"$HOME/echo-on\"; exit 1" TERM' TERM
+: > "$HOME/asked"
+sleep 20 >/dev/null 2>&1 &
+wait
+wait"#,
+        ),
         ("pkexec", "exit 127"),
         ("ffmpeg", "exit 0"),
         ("xrandr", "echo ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'"),
@@ -191,7 +222,8 @@ fn a_stop_while_sudo_asks_for_the_password_ends_it() {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::write(t.path().join("rokast.conf"), "CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\n").unwrap();
-    let mut p = Command::new(env!("CARGO_BIN_EXE_rokast"))
+    let printed = t.path().join("printed"); // a file: reading a pipe could block
+    let p = Command::new(env!("CARGO_BIN_EXE_rokast"))
         .args(["start", "--mac", "02:00:00:00:00:01"])
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
@@ -199,18 +231,16 @@ fn a_stop_while_sudo_asks_for_the_password_ends_it() {
         .env("XDG_RUNTIME_DIR", t.path())
         .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
         .env("ROKAST_HELPER", "/bin/true") // never reached
-        .stdout(std::process::Stdio::piped())
+        .stdout(std::fs::File::create(&printed).unwrap())
+        .process_group(0)
         .spawn()
         .unwrap();
-    while !t.path().join("asked").exists() {
-        assert!(p.try_wait().unwrap().is_none(), "ended before it asked");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let asked = std::time::Instant::now();
-    assert!(Command::new("kill").args(["-TERM", &p.id().to_string()]).status().unwrap().success());
-    let mut said = String::new();
-    p.stdout.take().unwrap().read_to_string(&mut said).unwrap();
-    assert_eq!(p.wait().unwrap().code(), Some(0), "{said}");
+    let mut p = Group(p);
+    assert!(soon(|| t.path().join("asked").exists()), "it did not ask");
+    assert!(Command::new("kill").args(["-TERM", &p.0.id().to_string()]).status().unwrap().success());
+    assert!(soon(|| p.0.try_wait().unwrap().is_some()), "the stop did not end it");
+    let said = std::fs::read_to_string(&printed).unwrap();
+    assert_eq!(p.0.wait().unwrap().code(), Some(0), "{said}");
     assert!(said.ends_with("\nstopping\nstatus: stopped\n"), "{said}");
-    assert!(asked.elapsed() < std::time::Duration::from_secs(10), "{:?}", asked.elapsed());
+    assert!(t.path().join("echo-on").exists(), "sudo had no chance to switch the terminal's echo on again");
 }
