@@ -227,6 +227,7 @@ pub fn run(
             tv: ([127, 0, 0, 1], 9).into(), // record() puts its own
             log_reports: false,
             key: Default::default(),
+            link: None,
         };
         let ts = own::record(ready, &setup, &n, seconds);
         drop(cast);

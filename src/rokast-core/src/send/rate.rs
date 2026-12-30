@@ -1,5 +1,5 @@
 //! The bitrate, from what the TV reports and from how long sends take. It only goes below what was set (BITRATE) and
-//! back up to it. Without reports, only slow sends move it.
+//! back up to it. Without reports, slow sends and the Wi-Fi link's speed move it.
 
 use std::time::Duration;
 
@@ -17,7 +17,22 @@ const SLOW: Duration = Duration::from_millis(10);
 const FAST: Duration = Duration::from_millis(5);
 const IN_A_ROW: u32 = 10;
 
+/// The video bitrate Windows recommends for a link: 6/10 of what the Wi-Fi card sends at, or 6/20 when the same card is
+/// also in another network on another channel.
+pub fn for_link(tx: u64, shared: bool) -> u64 {
+    tx.saturating_mul(6) / if shared { 20 } else { 10 }
+}
+
+/// The speed the card sends to the TV at, bits per second, from `iw dev <group> station dump`.
+pub fn tx_bitrate(dump: &str) -> Option<u64> {
+    let line = dump.lines().find_map(|l| l.trim().strip_prefix("tx bitrate:"))?;
+    let (mbit, unit) = line.trim().split_once(' ')?;
+    let mbit: f64 = mbit.parse().ok()?;
+    (unit.starts_with("MBit/s") && mbit > 0.0).then_some((mbit * 1e6) as u64)
+}
+
 pub struct Controller {
+    set: u64,
     max: u64,
     now: u64,
     lost: i32,
@@ -27,7 +42,7 @@ pub struct Controller {
 
 impl Controller {
     pub fn new(set: u64) -> Self {
-        Controller { max: set, now: set, lost: 0, clean: 0, quick: 0 }
+        Controller { set, max: set, now: set, lost: 0, clean: 0, quick: 0 }
     }
 
     pub fn bitrate(&self) -> u64 {
@@ -40,6 +55,16 @@ impl Controller {
         (to != self.now).then(|| {
             self.now = to;
             to
+        })
+    }
+
+    /// What the link is good for now: the ceiling until it says otherwise, never above what was set. The new bitrate,
+    /// if this brought it down; going up again is by the steps.
+    pub fn link(&mut self, recommended: u64) -> Option<u64> {
+        self.max = recommended.max(FLOOR).min(self.set);
+        (self.now > self.max).then(|| {
+            self.now = self.max;
+            self.now
         })
     }
 
@@ -108,5 +133,22 @@ mod tests {
         let up: Vec<u64> = (0..100).filter_map(|_| c.sent(MS)).collect();
         assert_eq!(up, [3_000_000, 4_000_000]);
         assert_eq!(Controller::new(1_000_000).sent(30 * MS), None);
+    }
+
+    #[test]
+    fn a_slow_link_lowers_the_ceiling_and_a_fast_one_gives_it_back() {
+        let dump =
+            "Station 00:11:22:33:44:55 (on p2p-wlan0-0)\n\trx bitrate:\t6.0 MBit/s\n\ttx bitrate:\t14.4 MBit/s MCS 1\n";
+        let tx = tx_bitrate(dump).unwrap();
+        assert_eq!(tx, 14_400_000);
+        assert_eq!(tx_bitrate("Station x\n"), None);
+        let mut c = Controller::new(12_000_000);
+        assert_eq!(c.link(for_link(72_000_000, false)), None);
+        assert_eq!(c.link(for_link(tx, false)), Some(8_640_000));
+        assert_eq!((0..50).filter_map(|_| c.sent(MS)).count(), 0);
+        assert_eq!(c.link(for_link(tx, true)), Some(4_320_000));
+        assert_eq!(c.link(for_link(72_000_000, false)), None);
+        assert_eq!((0..10).filter_map(|_| c.sent(MS)).next(), Some(5_320_000));
+        assert_eq!(c.link(1), Some(FLOOR));
     }
 }

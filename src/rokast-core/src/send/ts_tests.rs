@@ -69,6 +69,7 @@ fn the_tables_name_the_wifi_display_pids_and_their_crc_holds() {
         }
         assert_eq!(pat.4[4..6], [0x4B, 0x47]);
         assert!(pmt.4.windows(entry.len()).any(|w| w == entry), "{:x?}", pmt.4);
+        assert_eq!(pmt.4[9..11], [0xF0, 0x00], "the clock's PID");
     }
     assert_eq!(crc32(b"123456789"), 0x0376_E6E7); // CRC-32/MPEG-2 check value
 }
@@ -89,7 +90,11 @@ fn the_clock_is_never_more_than_fifty_ms_apart_and_the_tables_come_back() {
     assert!(clocks.windows(2).all(|w| w[1] - w[0] <= 4500), "{clocks:?}");
     assert!(clocks.len() > 20);
     assert!(split(&out).iter().filter(|p| p.0 == 0).count() >= 9);
-    pes(&out, VIDEO_PID); // the clock packets do not break the continuity counter
+    assert!(split(&out)
+        .iter()
+        .filter(|p| !p.3.is_empty() && p.3[0] & 0x10 != 0)
+        .all(|p| p.0 == PCR_PID && p.4.is_empty()));
+    assert!(split(&out).iter().any(|p| p.0 == VIDEO_PID && p.3.first() == Some(&0x40)), "the keyframe is marked");
 }
 
 #[test]
@@ -105,8 +110,9 @@ fn lpcm_goes_out_in_ten_ms_packets_big_endian() {
     for (i, p) in got.iter().enumerate() {
         assert_eq!(p[3], 0xBD);
         assert_eq!(usize::from(u16::from_be_bytes([p[4], p[5]])), p.len() - 6);
-        assert_eq!(p[14..18], LPCM_HEADER);
-        assert_eq!(p.len() - 18, LPCM_BYTES);
+        assert_eq!((p[8], &p[14..16]), (7, &[0xFF, 0xFF][..]));
+        assert_eq!(p[16..20], LPCM_HEADER);
+        assert_eq!(p.len() - 20, LPCM_BYTES);
         let pts = u64::from(p[9] & 0x0E) << 29
             | u64::from(p[10]) << 22
             | u64::from(p[11] & 0xFE) << 14
@@ -114,7 +120,7 @@ fn lpcm_goes_out_in_ten_ms_packets_big_endian() {
             | u64::from(p[13]) >> 1;
         assert_eq!(pts, 90_000 + CLOCK_LEAD + 900 * i as u64);
     }
-    assert_eq!(got[0][18..22], [1, 0, 3, 2]);
+    assert_eq!(got[0][20..24], [1, 0, 3, 2]);
 }
 
 /// ffmpeg reads what the muxer writes: real H.264 and AAC, muxed here, decoded without a complaint.
@@ -190,4 +196,22 @@ fn ffmpeg_decodes_what_the_muxer_writes() {
     let said = String::from_utf8_lossy(&probe.stdout);
     assert!(said.contains("h264,0x1011,30"), "{said}");
     assert!(said.contains(&format!("aac,0x1100,{next}")), "{said}");
+}
+
+#[test]
+fn a_video_pes_says_its_length_until_it_is_large_and_the_clock_goes_on_alone() {
+    let mut mux = Muxer::new(None);
+    let mut out = Vec::new();
+    mux.idle(0, &mut out);
+    assert!(out.is_empty(), "no clock before the first picture");
+    mux.video(&[&AUD[..], &[1; 100]].concat(), 0, true, 0, &mut out);
+    mux.video(&[&AUD[..], &vec![1; OPEN_LENGTH]].concat(), 3000, false, 3000, &mut out);
+    let got = pes(&out, VIDEO_PID);
+    assert_eq!(usize::from(u16::from_be_bytes([got[0][4], got[0][5]])), got[0].len() - 6);
+    assert_eq!(got[1][4..6], [0, 0]);
+    out.clear();
+    mux.idle(3000 + PCR_IDLE - 1, &mut out);
+    assert!(out.is_empty());
+    mux.idle(3000 + PCR_IDLE, &mut out);
+    assert_eq!((out.len(), split(&out)[0].0), (PACKET, PCR_PID));
 }

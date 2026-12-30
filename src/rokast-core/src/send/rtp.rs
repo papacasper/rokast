@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 pub const PAYLOAD: usize = 7 * ts::PACKET;
 const HEADER: usize = 12;
 const PAYLOAD_TYPE: u8 = 33;
-/// How long a sent packet is kept for a TV that asks for it again. Not confirmed on a TV.
-const KEPT: Duration = Duration::from_secs(1);
+/// How long a sent packet is kept for a TV that asks for it again, as Windows does.
+const KEPT: Duration = Duration::from_secs(20);
 /// Most packets sent again per look, so that a broken or hostile report cannot fill the link.
 const RESENDS: usize = 128;
 /// A sender report this often.
@@ -135,7 +135,7 @@ impl Sender {
         wanted.truncate(RESENDS);
         let mut resent = 0;
         for seq in wanted {
-            if let Some((_, _, packet)) = self.history.iter().find(|(s, _, _)| *s == seq) {
+            if let Some(packet) = self.kept(seq) {
                 resent += usize::from(self.rtp.send_to(packet, self.to).is_ok());
             }
         }
@@ -147,6 +147,16 @@ impl Sender {
             self.report();
         }
         events
+    }
+
+    /// The packet with this sequence number. The history has consecutive numbers, and at a high bitrate more than one
+    /// round of them: then the newest.
+    fn kept(&self, seq: u16) -> Option<&[u8]> {
+        let mut at = usize::from(seq.wrapping_sub(self.history.front()?.0));
+        while at + 0x1_0000 < self.history.len() {
+            at += 0x1_0000;
+        }
+        self.history.get(at).map(|(_, _, packet)| packet.as_slice())
     }
 
     fn report(&self) {

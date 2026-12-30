@@ -282,6 +282,10 @@ impl Link for RealLink<'_> {
             if let Some(start) = &prepared {
                 return begin(start);
             }
+            let freq =
+                |dev: &str| lan::parse_info_freq(&lan::sh(&["iw", "dev", dev, "info"], false, env).unwrap_or_default());
+            // the channel of the Wi-Fi network this computer is on
+            let home = || self.dev.as_deref().and_then(|d| ctrl::wifi_behind(env, d).ok()).and_then(|w| freq(&w));
             // route only now: the laptop keeps its sound until the TV actually plays
             // the own sender makes LPCM and, with an encoder for it, AAC; ffmpeg only AAC
             let ours = own.filter(|r| r.aac || n.audio != "AAC");
@@ -355,6 +359,8 @@ impl Link for RealLink<'_> {
                     tv: std::net::SocketAddr::new(ip.parse().map_err(|e| format!("TV address {ip}: {e}"))?, n.rtp_port),
                     log_reports: rtcp::enabled(env),
                     key: idr.clone(),
+                    link: (!over_lan)
+                        .then(|| (iface.to_string(), lan::channel_mismatch(home(), freq(iface)).is_some())),
                 };
                 say(&format!("sender: rokast's own, {}", ready.encoder));
                 match begin(&Start::Own(ready, Box::new((setup.clone(), sent.clone())), what.clone())) {
@@ -418,10 +424,7 @@ impl Link for RealLink<'_> {
                 return Ok(()); // no second channel to compare
             }
             // the TV picks its group channel each time: say so when it is not the one this computer is on
-            let freq =
-                |dev: &str| lan::parse_info_freq(&lan::sh(&["iw", "dev", dev, "info"], false, env).unwrap_or_default());
-            let home = self.dev.as_deref().and_then(|d| ctrl::wifi_behind(env, d).ok()).and_then(|w| freq(&w));
-            if let Some(note) = lan::channel_mismatch(home, freq(iface)) {
+            if let Some(note) = lan::channel_mismatch(home(), freq(iface)) {
                 say(&format!("note: {note}"));
             }
             Ok(())

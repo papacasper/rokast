@@ -76,3 +76,15 @@ fn a_tv_that_is_not_listening_does_not_stop_the_stream() {
     }
     assert!(sender.poll().is_empty());
 }
+
+#[test]
+fn after_the_sequence_numbers_go_round_the_newest_packet_is_the_one_sent_again() {
+    let (_tv, at) = tv();
+    let mut sender = Sender::new(0, at, 1).unwrap();
+    let now = Instant::now();
+    sender.history = (0..70_000u32).map(|i| (i as u16, now, i.to_be_bytes().to_vec())).collect();
+    assert_eq!(sender.kept(5), Some(&65_541u32.to_be_bytes()[..]));
+    assert_eq!(sender.kept(60_000), Some(&60_000u32.to_be_bytes()[..]));
+    sender.history.truncate(10);
+    assert_eq!(sender.kept(10), None);
+}

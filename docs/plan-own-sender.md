@@ -52,7 +52,7 @@ take:
 | Level | the level declared, no higher than the mode needs; `BITRATE` is held within it | 3.1 |
 | Size and rate | CEA modes offered, `RES` / `FPS` first | 640x480 at 60 |
 | Audio | `wfd_audio_codecs`: AAC if offered and there is an encoder | LPCM 48 kHz stereo |
-| Bitrate | `BITRATE`; the controller only goes down from it and back | `BITRATE` |
+| Bitrate | `BITRATE`; lowered on a slow Wi-Fi Direct link, loss or slow sends, and back | `BITRATE` |
 | Resend, keyframe on request, reports | used when the TV sends them | a keyframe per second, fixed bitrate |
 
 A TV that answers the choice with an error gets the fallback column once, before rokast gives up.
@@ -78,10 +78,14 @@ All six stages are in. What has run, and what has not:
   varied capability strings, and capture to loopback with `nvh264enc`, a test picture and a test tone as LPCM
   (keyframes on request, live bitrate, level). Run these with `cargo test -p rokast-core --features own-sender`.
 - Not run: screen and sound capture (`ximagesrc`, `pulsesrc`, `pipewiresrc` were not installed), AAC (no encoder
-  installed), the VA, x264 and openh264 encoders, and any TV.
+  installed), the VA, x264 and openh264 encoders, following the Wi-Fi link's speed with `iw` (only the reading of its
+  output is tested), and any TV.
 
-Known limits: `VAAPI_DEVICE` is not applied (VA picks its own device); `ROKAST_TIMING` measures the ffmpeg path only;
-Windows also steers the bitrate from the Wi-Fi driver's own estimate of the link, which this has no equivalent of yet.
+Known limits: `VAAPI_DEVICE` is not applied (VA picks its own device); `ROKAST_TIMING` measures the ffmpeg path only.
+
+On Wi-Fi Direct the bitrate is held to 6/10 of the speed the card sends at (6/20 when it is also in another network on
+another channel), as Windows does; over the home network it is not. The keyframe every second is rokast's choice:
+Windows leaves the interval to the encoder.
 
 ## Still needs real hardware
 

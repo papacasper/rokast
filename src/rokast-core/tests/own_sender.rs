@@ -160,6 +160,7 @@ fn a_negotiated_mode_is_recorded_over_loopback() {
         tv: ([127, 0, 0, 1], 9).into(),
         log_reports: false,
         key: Default::default(),
+        link: None,
     };
     let n = Negotiated::new(1280, 720, 30, "high", "3.1", "LPCM", 0);
     let ts = record(Ready { encoder, aac: false }, &setup, &n, 2).unwrap();

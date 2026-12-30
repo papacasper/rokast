@@ -4,7 +4,7 @@
 use super::rate::Controller;
 use super::rtp::{Event, Sender};
 use super::ts::Muxer;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -47,6 +47,8 @@ pub struct Stream<E> {
     packets: Vec<u8>,
     /// Log each receiver report (ROKAST_RTCP_LOG).
     pub log_reports: bool,
+    /// The bitrate the Wi-Fi link is good for (`rate::for_link`), kept up to date from outside; 0: not known.
+    pub link: Arc<AtomicU64>,
 }
 
 impl<E: Encoder> Stream<E> {
@@ -63,6 +65,7 @@ impl<E: Encoder> Stream<E> {
             audio_delay: audio_delay_ms * 90,
             packets: Vec::new(),
             log_reports: false,
+            link: Arc::default(),
         }
     }
 
@@ -80,6 +83,13 @@ impl<E: Encoder> Stream<E> {
         let item = self.encoder.pull()?;
         let clock = self.encoder.clock();
         let mut slowest = None;
+        if item.is_none() {
+            self.packets.clear();
+            self.mux.idle(clock, &mut self.packets);
+            if !self.packets.is_empty() {
+                self.sender.send(&self.packets, clock).map_err(|e| format!("send to the TV: {e}"))?;
+            }
+        }
         if let Some(item) = item {
             self.started.get_or_insert(clock);
             self.packets.clear();
@@ -113,6 +123,10 @@ impl<E: Encoder> Stream<E> {
                 }
                 Event::Resent(n) => log(format!("send: {n} packets sent again")),
             }
+        }
+        let link = self.link.load(Ordering::Relaxed);
+        if link > 0 {
+            new = self.rate.link(link).or(new);
         }
         if let Some(bitrate) = new {
             self.encoder.set_bitrate(bitrate);

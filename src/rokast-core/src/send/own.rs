@@ -38,6 +38,8 @@ pub struct Setup {
     pub log_reports: bool,
     /// Set when the TV asks for a keyframe.
     pub key: Arc<AtomicBool>,
+    /// The Wi-Fi Direct group's interface, to follow its speed, and whether the card is also on another channel.
+    pub link: Option<(String, bool)>,
 }
 
 /// What `check` found on this computer.
@@ -77,9 +79,13 @@ pub use built::{check, start};
 mod built {
     use super::*;
     use crate::send::gst::{self, Capture, Plan};
+    use crate::send::rate::{for_link, tx_bitrate};
     use crate::send::rtp::Sender;
     use crate::send::stream::Stream;
     use crate::send::ts::{Audio, Muxer};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Weak;
+    use std::time::Duration;
 
     /// Whether the own sender can run here, with the `ENCODER` setting `wanted`.
     pub fn check(wanted: &str, wayland: bool) -> Result<Ready, String> {
@@ -111,6 +117,21 @@ mod built {
         }
     }
 
+    /// Once a second, what the link to the TV is good for; ends with the stream.
+    fn follow(iface: String, shared: bool, to: Weak<AtomicU64>) {
+        std::thread::spawn(move || {
+            while let Some(to) = to.upgrade() {
+                let argv = ["iw", "dev", &iface, "station", "dump"];
+                let said = crate::proc::run(&argv, &[], Duration::from_secs(5));
+                if let Some(tx) = said.and_then(|out| tx_bitrate(&out.stdout)) {
+                    to.store(for_link(tx, shared), Ordering::Relaxed);
+                }
+                drop(to);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
+
     pub fn start(ready: Ready, setup: &Setup, n: &Negotiated) -> Result<Running, String> {
         let aac = n.audio == "AAC";
         let plan = Plan {
@@ -132,6 +153,9 @@ mod built {
         let bitrate = gst::within_level(&n.level, setup.bitrate);
         let mut stream = Stream::new(capture, mux, sender, bitrate, setup.audio_delay_ms.into());
         stream.log_reports = setup.log_reports;
+        if let Some((iface, shared)) = setup.link.clone() {
+            follow(iface, shared, Arc::downgrade(&stream.link));
+        }
         Ok(Running::start(stream, setup.key.clone()))
     }
 }

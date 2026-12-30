@@ -5,17 +5,24 @@ pub const PACKET: usize = 188;
 pub const PMT_PID: u16 = 0x0100;
 pub const VIDEO_PID: u16 = 0x1011;
 pub const AUDIO_PID: u16 = 0x1100;
+/// The clock travels alone, in packets with no payload.
+pub const PCR_PID: u16 = 0x1000;
 const STREAM_ID: u16 = 0x4B47;
 /// PAT and PMT again after this long, and before every keyframe.
 const PSI_EVERY: u64 = 9_000; // 100 ms
-/// A packet with only the clock when this long has passed without one (the standard allows 100 ms, Miracast 50).
-const PCR_EVERY: u64 = 3_600; // 40 ms
+/// A clock packet when this long has passed without one, looked at as each picture or piece of sound is muxed. Windows
+/// waits about 50 ms; the standard allows 100.
+const PCR_EVERY: u64 = 2_700; // 30 ms
 /// How far the time stamps are ahead of the capture time: what there is to encode, send, receive and decode a picture
 /// in. Not confirmed on a TV.
 pub const CLOCK_LEAD: u64 = 9_000; // 100 ms
 /// One LPCM packet: 6 units of 80 sample pairs, 16 bit, 48 kHz stereo: 10 ms.
 pub const LPCM_BYTES: usize = 6 * 80 * 4;
 const LPCM_HEADER: [u8; 4] = [0xA0, 0x06, 0x00, 0x11];
+/// From this size on a video PES leaves its length open, as Windows does.
+const OPEN_LENGTH: usize = 65_419;
+/// A clock packet after this long with nothing to mux at all.
+const PCR_IDLE: u64 = 9_000; // 100 ms
 /// Access unit delimiter, which every access unit of H.264 in a transport stream starts with.
 const AUD: [u8; 6] = [0, 0, 0, 1, 0x09, 0xF0];
 
@@ -45,14 +52,15 @@ impl Muxer {
     /// captured.
     pub fn video(&mut self, au: &[u8], pts: u64, key: bool, clock: u64, out: &mut Vec<u8>) {
         self.tables(clock, key, out);
+        self.clock_due(clock, out);
         let has_aud = au.starts_with(&AUD[..5]) || au.starts_with(&AUD[1..5]);
-        let mut pes = pes_head(0xE0, pts + CLOCK_LEAD, None);
+        let len = au.len() + if has_aud { 0 } else { AUD.len() };
+        let mut pes = pes_head(0xE0, pts + CLOCK_LEAD, len);
         if !has_aud {
             pes.extend_from_slice(&AUD);
         }
         pes.extend_from_slice(au);
-        self.last_pcr = Some(clock);
-        self.packets(VIDEO_PID, 2, &pes, Some(clock), key, out);
+        self.packets(VIDEO_PID, 2, &pes, key, out);
     }
 
     /// Append the packets for some audio to `out`; LPCM is kept until there is a packet's worth.
@@ -79,13 +87,10 @@ impl Muxer {
 
     fn audio_pes(&mut self, id: u8, data: &[u8], len: usize, pts: u64, clock: u64, out: &mut Vec<u8>) {
         self.tables(clock, false, out);
-        if self.last_pcr.is_none_or(|t| clock >= t + PCR_EVERY) {
-            self.last_pcr = Some(clock);
-            self.clock_only(clock, out);
-        }
-        let mut pes = pes_head(id, pts + CLOCK_LEAD, Some(len));
+        self.clock_due(clock, out);
+        let mut pes = pes_head(id, pts + CLOCK_LEAD, len);
         pes.extend_from_slice(data);
-        self.packets(AUDIO_PID, 3, &pes, None, false, out);
+        self.packets(AUDIO_PID, 3, &pes, false, out);
     }
 
     fn tables(&mut self, clock: u64, key: bool, out: &mut Vec<u8>) {
@@ -97,7 +102,7 @@ impl Muxer {
         let pat = section(0x00, [hi, lo], &[0, 1, 0xE0 | (PMT_PID >> 8) as u8, PMT_PID as u8]);
         self.table(0, 0, &pat, out);
         let pid = |p: u16| [0xE0 | (p >> 8) as u8, p as u8];
-        let mut body = pid(VIDEO_PID).to_vec(); // the clock travels with the video
+        let mut body = pid(PCR_PID).to_vec();
         body.extend([0xF0, 0]); // no program descriptors
         body.push(0x1B);
         body.extend(pid(VIDEO_PID));
@@ -127,24 +132,33 @@ impl Muxer {
         out.resize(start + PACKET, 0xFF);
     }
 
-    /// A packet on the video PID with the clock and no payload (which does not move the continuity counter).
-    fn clock_only(&self, clock: u64, out: &mut Vec<u8>) {
+    /// Call when there is nothing to mux: the clock goes on without pictures or sound.
+    pub fn idle(&mut self, clock: u64, out: &mut Vec<u8>) {
+        if self.last_pcr.is_some_and(|t| clock >= t + PCR_IDLE) {
+            self.clock_due(clock, out);
+        }
+    }
+
+    fn clock_due(&mut self, clock: u64, out: &mut Vec<u8>) {
+        if self.last_pcr.is_some_and(|t| clock < t + PCR_EVERY) {
+            return;
+        }
+        self.last_pcr = Some(clock);
         let start = out.len();
-        let counter = (self.cc[2] + 15) & 0x0F; // that of the last packet with a payload
-        out.extend([0x47, (VIDEO_PID >> 8) as u8, VIDEO_PID as u8, 0x20 | counter, 183, 0x10]);
+        // no payload, so the continuity counter stays
+        out.extend([0x47, (PCR_PID >> 8) as u8, PCR_PID as u8, 0x20, 183, 0x10]);
         out.extend(pcr(clock));
         out.resize(start + PACKET, 0xFF);
     }
 
-    fn packets(&mut self, pid: u16, counter: usize, pes: &[u8], clock: Option<u64>, key: bool, out: &mut Vec<u8>) {
+    fn packets(&mut self, pid: u16, counter: usize, pes: &[u8], key: bool, out: &mut Vec<u8>) {
         let mut rest = pes;
         let mut first = true;
         while !rest.is_empty() {
             // the adaptation field, without its length byte
             let mut field = Vec::new();
-            if let (true, Some(c)) = (first, clock) {
-                field.push(if key { 0x50 } else { 0x10 }); // PCR, and random access on a keyframe
-                field.extend(pcr(c));
+            if first && key {
+                field.push(0x40); // random access
             }
             let mut used = if field.is_empty() { 0 } else { field.len() + 1 };
             let room = PACKET - 4 - used;
@@ -178,12 +192,17 @@ impl Muxer {
     }
 }
 
-/// The start of a PES packet with its time stamp. `len`: of the payload; None for video, whose length is left open.
-fn pes_head(id: u8, pts: u64, len: Option<usize>) -> Vec<u8> {
-    let len = len.map(|n| n + 8).filter(|n| *n <= 0xFFFF).unwrap_or(0) as u16;
+/// The start of a PES packet with its time stamp. `len`: of the payload.
+fn pes_head(id: u8, pts: u64, len: usize) -> Vec<u8> {
+    let audio = id != 0xE0;
+    // audio has two stuffing bytes after the time stamp, as Windows sends it
+    let stuffing: &[u8] = if audio { &[0xFF, 0xFF] } else { &[] };
+    let len = len + 8 + stuffing.len();
+    let open = len > 0xFFFF || (!audio && len - 8 >= OPEN_LENGTH);
+    let len = if open { 0 } else { len as u16 };
     let mut h = vec![0, 0, 1, id];
     h.extend(len.to_be_bytes());
-    h.extend([0x84, 0x80, 5]); // data aligned; a PTS and nothing else (no B-frames, so no DTS)
+    h.extend([0x84, 0x80, 5 + stuffing.len() as u8]); // data aligned; a PTS (no B-frames, so no DTS)
     let t = pts & 0x1_FFFF_FFFF;
     h.extend([
         0x21 | ((t >> 29) & 0x0E) as u8,
@@ -192,6 +211,7 @@ fn pes_head(id: u8, pts: u64, len: Option<usize>) -> Vec<u8> {
         (t >> 7) as u8,
         0x01 | ((t << 1) & 0xFE) as u8,
     ]);
+    h.extend_from_slice(stuffing);
     h
 }
 
