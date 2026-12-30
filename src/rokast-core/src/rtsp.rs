@@ -20,7 +20,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TICK: Duration = Duration::from_millis(100);
 const REPLY: Duration = Duration::from_secs(10);
-const KEEPALIVE: Duration = Duration::from_secs(20);
+/// Our keepalive (M16): the first one this long after PLAY, then one every `KEEPALIVE`. Both are under the 60 s a
+/// session without `timeout=` lives.
+const FIRST_KEEPALIVE: Duration = Duration::from_secs(55);
+const KEEPALIVE: Duration = Duration::from_secs(50);
 /// Fork: how long a session we end waits for the sink's TEARDOWN (M8) after our TEARDOWN trigger.
 const BYE: Duration = Duration::from_secs(2);
 /// How long a write may wait for the sink. It only waits when the sink has left thousands of our messages unread.
@@ -112,6 +115,7 @@ pub struct Source<'a> {
     pub negotiated: Option<Negotiated>,
     /// Log the TV's keyframe requests (ROKAST_RTCP_LOG); they are answered the same either way.
     pub log_requests: bool,
+    keepalive: (Duration, Duration), // the first, then each next (tests shorten them)
 }
 
 impl<'a> Source<'a> {
@@ -126,6 +130,7 @@ impl<'a> Source<'a> {
             local_ip: String::new(),
             negotiated: None,
             log_requests: false,
+            keepalive: (FIRST_KEEPALIVE, KEEPALIVE),
         }
     }
 
@@ -255,7 +260,7 @@ impl<'a> Source<'a> {
             }
             (self.log)(&format!("wfd: negotiation failed: {}", msg(&e))); // the sink may still go on; else poll ends it
         }
-        let mut keepalive = Instant::now() + KEEPALIVE;
+        let mut keepalive = Instant::now() + self.keepalive.0;
         while !c.teardown {
             if (c.playing || c.paused) && Instant::now() >= keepalive {
                 if let Err(e) =
@@ -272,14 +277,14 @@ impl<'a> Source<'a> {
                     (self.log)(&format!("wfd: {why}"));
                     return Ok(());
                 }
-                keepalive = Instant::now() + KEEPALIVE;
+                keepalive = Instant::now() + self.keepalive.1;
             }
             match self.next(c, TICK, poll) {
                 Ok(Some(m)) if m.is_request() => {
                     let was_playing = c.playing;
                     self.handle(c, &m, sink_ip, on_play)?;
                     if c.playing && !was_playing {
-                        keepalive = Instant::now() + KEEPALIVE;
+                        keepalive = Instant::now() + self.keepalive.0;
                     }
                 }
                 Ok(_) => {} // a late reply, or nothing this tick

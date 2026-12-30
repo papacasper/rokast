@@ -17,7 +17,7 @@ Miracast (Wi-Fi Display, WFD) has three layers:
    M1 (OPTIONS), the sink answers and sends M2. The source then reads the sink's capabilities
    (M3 GET_PARAMETER), picks a format (M4 SET_PARAMETER) and triggers setup (M5). The sink sends
    SETUP (M6) and PLAY (M7). GET_PARAMETER is used as a keep-alive. The reply to SETUP names the session (no
-   `timeout=`, so the 60 s default), the RTP payload size and the stream's `ssrc`.
+   `timeout=`, so the 60 s default; the keepalive comes 55 s after PLAY, then every 50 s), the RTP payload size and the stream's `ssrc`.
 3. **Media.** H.264 video, plus optional AAC/LPCM audio, in MPEG-TS over RTP/UDP, sent to the
    sink's RTP port.
 

@@ -577,3 +577,31 @@ fn the_sinks_rtp_profile_is_echoed() {
     assert_eq!(rtp_profile("RTP/AVP/UDP;unicast;client_port=19000"), "RTP/AVP/UDP");
     assert_eq!(rtp_profile(""), "RTP/AVP/UDP");
 }
+
+#[test]
+fn the_first_keepalive_and_the_ones_after_it() {
+    assert_eq!((FIRST_KEEPALIVE.as_secs(), KEEPALIVE.as_secs()), (55, 50));
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (_, mut r, mut w) = handshake(port);
+        let t0 = Instant::now();
+        let mut at = vec![];
+        while at.len() < 3 {
+            let m = Msg::read(&mut r).unwrap();
+            assert!(m.method() == "GET_PARAMETER" && m.body.is_empty(), "{}", m.start);
+            at.push(t0.elapsed());
+            w.write_all(format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\n", m.cseq()).as_bytes()).unwrap();
+        }
+        at
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    src.keepalive = (Duration::from_millis(900), Duration::from_millis(300));
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    assert_eq!(src.serve(&l, &mut poll, &mut |_, _, _| Ok(())), Ok(()));
+    let at = sink.join().unwrap();
+    assert!(at[0] >= Duration::from_millis(700) && at[1] - at[0] < Duration::from_millis(800), "{at:?}");
+}

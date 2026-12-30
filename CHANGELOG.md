@@ -4,6 +4,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **The keepalive comes less often, at the Windows sender's times:** the first 55 s after the picture starts, then
+  every 50 s (it was every 20 s). A TV that goes away without closing anything is noticed later by this check.
 - **The RTSP answers are filled in as the Windows sender fills them:** a `Date`, no `timeout=` on the session, and on
   SETUP the RTP payload size (`Blocksize`) and the stream's `ssrc`; a sink that asks for `RTP/AVPF` gets it named back
   (rokast still resends nothing). A request naming another session gets `454`, an unknown `Require` gets `551`.
