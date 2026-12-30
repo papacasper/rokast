@@ -300,3 +300,103 @@ fn a_stop_before_the_second_password_question_ends_it() {
 fn a_stop_before_a_question_with_no_check_in_between_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Undo);
 }
+
+/// `rokast start`, whose helper dies at the request `at`. The stop comes `when`: "with" that, or while the start has "asked"
+/// for the password again, or after its answer, before the "next" round. It must end as stopped, and clean up. What it said.
+fn stop_after_the_helper_died(at: &str, when: &str) -> String {
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+    let t = tempfile::tempdir().unwrap();
+    // sudo is the helper as well: it says yes to everything, and one text fits every question. The first one dies. The
+    // second one gets its password at once, or after 1 s if no SIGTERM comes first (with), or never (asked).
+    let sudo = r#"n=1
+while [ -e "$HOME/sudo$n" ]; do n=$((n + 1)); done
+[ $n$WHEN != 2with ] || trap ': > "$HOME/cut-short"; exit 1' TERM
+[ $n$WHEN != 2asked ] || trap 'exit 1' TERM
+: > "$HOME/sudo$n"
+[ $n$WHEN != 2with ] || sleep 1
+[ $n$WHEN != 2asked ] || { sleep 20 >/dev/null 2>&1 & wait; }
+echo '{"ready":true}'
+id=0
+while read -r op; do
+    id=$((id + 1))
+    case "$n$op" in 1*"\"$AT\""*) [ $WHEN != with ] || kill -TERM $PPID; exit ;; esac
+    if [ $WHEN = next ] && [ ! -e "$HOME/stopped" ] && grep -q '^status: retrying' "$HOME/printed"; then
+        : > "$HOME/stopped"
+        kill -TERM $PPID
+    fi
+    [ $n = 1 ] || echo "$op" >> "$HOME/cleaned"
+    printf '%s\n' '{"id":'$id',"ok":true,"code":0,"stdout":"p2p-dev-wlan0 wlan0\n02:00:00:00:00:01\np2p_device_address=02:00:00:00:00:99","stderr":"","error":""}'
+done"#;
+    let programs = [
+        ("sudo", sudo),
+        ("pkexec", "exit 127"),
+        ("ip", "exit 1"),
+        ("iw", "exit 1"),
+        ("nmcli", "exit 1"),
+        ("ffmpeg", "exit 0"),
+        ("xrandr", "echo ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'"),
+    ];
+    for (name, text) in programs {
+        let path = t.path().join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let conf = "LINK=direct\nCAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\n";
+    std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
+    let printed = t.path().join("printed");
+    let p = Command::new(env!("CARGO_BIN_EXE_rokast"))
+        .args(["start", "--mac", "02:00:00:00:00:01"])
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
+        .env("HOME", t.path())
+        .env("XDG_RUNTIME_DIR", t.path())
+        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .env("ROKAST_HELPER", "/bin/true")
+        .env("AT", at)
+        .env("WHEN", when)
+        .stdout(std::fs::File::create(&printed).unwrap())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let mut p = Group(p);
+    assert!(soon(|| t.path().join("sudo2").exists()), "it did not ask again");
+    if when == "asked" {
+        assert!(Command::new("kill").args(["-TERM", &p.0.id().to_string()]).status().unwrap().success());
+    }
+    assert!(soon(|| p.0.try_wait().unwrap().is_some()), "it did not end");
+    let said = std::fs::read_to_string(&printed).unwrap();
+    assert_eq!(p.0.wait().unwrap().code(), Some(0), "{said}");
+    assert!(said.ends_with("\nstopping\nstatus: stopped\n"), "{said}");
+    assert_eq!(said.matches("\nstatus: joining").count(), 1, "it joined again after the stop: {said}");
+    assert!(!t.path().join("cut-short").exists(), "the stop before it ended the question of the clean-up");
+    let cleaned = std::fs::read_to_string(t.path().join("cleaned")).unwrap_or_default();
+    assert!(cleaned.contains("terminate"), "our supplicant was not ended: {cleaned}");
+    said
+}
+
+/// The clean-up asks for the password once more, and gets its answer.
+#[test]
+fn the_clean_up_after_a_stop_may_ask_for_the_password() {
+    stop_after_the_helper_died("p2p_peers", "with");
+}
+
+/// The search ends with an error, and the question comes after it. The error is said, but nothing is tried again.
+#[test]
+fn a_stop_at_a_question_after_an_error_ends_it_and_the_error_is_said() {
+    let said = stop_after_the_helper_died("p2p_peers", "asked");
+    assert!(said.contains("\nerror: sudo wpa_cli") && said.contains("p2p_peers: helper exited"), "{said}");
+    assert!(!said.contains("status: retrying"), "{said}");
+}
+
+/// The search goes on without this answer, so the question comes in the middle of it.
+#[test]
+fn a_stop_at_a_question_in_the_middle_of_a_join_ends_it() {
+    let said = stop_after_the_helper_died("p2p_peer", "asked");
+    assert!(!said.contains("status: retrying") && !said.contains("status: error"), "{said}");
+}
+
+#[test]
+fn a_stop_between_two_rounds_does_not_join_again() {
+    let said = stop_after_the_helper_died("p2p_peers", "next");
+    assert!(said.contains("\nstatus: retrying"), "{said}");
+}
