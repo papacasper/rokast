@@ -75,11 +75,17 @@ Numbers that are not confirmed (history length, step sizes, send-time limits) ar
 All six stages are in. What has run, and what has not:
 
 - Tested: the muxer (decoded by ffmpeg), RTP, resend and RTCP over loopback, the rate controller, negotiation against
-  varied capability strings, and capture to loopback with `nvh264enc`, a test picture and a test tone as LPCM
-  (keyframes on request, live bitrate, level). Run these with `cargo test -p rokast-core --features own-sender`.
-- Not run: screen and sound capture (`ximagesrc`, `pulsesrc`, `pipewiresrc` were not installed), AAC (no encoder
-  installed), the VA, x264 and openh264 encoders, following the Wi-Fi link's speed with `iw` (only the reading of its
-  output is tested), and any TV.
+  varied capability strings, and capture to loopback with `nvh264enc`, `x264enc` and `openh264enc` (keyframes on
+  request, live bitrate, level), with sound as LPCM and as AAC (`avenc_aac`):
+  `cargo test -p rokast-core --features own-sender`.
+- Tested: X11 screen capture (`ximagesrc`, one monitor of two) with a tone recorded through `pulsesrc`, in a scratch
+  Xvfb with `rokast selftest`; picture and sound checked in the decoded stream.
+- Tested: `pipewiresrc` at 30 and at 1 frame a second (`tests/test_pipewire_capture.sh`), and the screen-sharing portal
+  on a headless GNOME (`tests/wayland_desktop.sh gnome` and `gnome extend` with `SENDER=own`, openh264, with and
+  without sound), in a Fedora 43 container.
+- Not run: the VA encoders, `fdkaacenc` and `voaacenc`, KDE (its headless compositor cannot share without a GPU), a
+  desktop on real hardware, following the Wi-Fi link's speed with `iw` (only the reading of its output is tested), and
+  any TV.
 
 Known limits: `VAAPI_DEVICE` is not applied (VA picks its own device); `ROKAST_TIMING` measures the ffmpeg path only.
 
@@ -93,4 +99,5 @@ TVs: Roku TVs and Roku sticks or boxes; Android TV and Google TV sets (only thos
 receiver); Samsung; LG webOS; Sony; Vizio; Fire TV; Microsoft Wireless Display Adapter; ScreenBeam; no-name HDMI
 dongles; projectors.
 
-Encoders: NVIDIA, Intel (VA), AMD (VA), x264 and openh264 in software, each on X11 and on Wayland.
+Encoders: NVIDIA, Intel (VA), AMD (VA), x264 and openh264 in software, each on X11 and on Wayland, with a real
+screen and GPU.

@@ -217,7 +217,8 @@ pub fn run(
         };
         // AAC if there is an encoder for it, else LPCM, which ffprobe lists without a name
         let n = Negotiated { audio: if ready.aac { "AAC" } else { "LPCM" }.into(), ..n };
-        log(&format!("selftest: own sender, {}, {} audio", ready.encoder, n.audio));
+        let coded = monitor.as_ref().map_or("no".into(), |_| n.audio.clone());
+        log(&format!("selftest: own sender, {}, {coded} audio", ready.encoder));
         let setup = own::Setup {
             screen,
             sound: monitor.clone(),
