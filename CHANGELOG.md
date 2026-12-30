@@ -33,6 +33,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **`ROKAST_RTCP_LOG=1` logs what the TV sends back** (receiver reports, requests for packets or a keyframe) and whether
   it declares it can ask for keyframes or send input. Off by default; the only thing it changes on the wire is two more
   names in the capability question. See [troubleshooting](docs/troubleshooting.md#what-the-tv-sends-back).
+- **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the
+  VA-API note gives AMD advice on an AMD GPU; a password prompt that nobody answers is not shown again (`doctor
+  --report` waited for it several times over); and a join whose radio is too busy to scan stops the TV discovery
+  still running (not yet tried on the reported hardware).
 
 ## 0.10.1-alpha.7
 

@@ -186,6 +186,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             _ => c.chk("TV screen", false, "a crashed session left the TV screen in place: run rokast doctor --fix"),
         }
     }
+    if report && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        println!("note  the next checks need the admin password: answer the dialog on the desktop (waits 3 minutes)");
+    }
     if direct || conf["SCREEN"] == "extend" {
         let privs = rokast_core::privops::install_status(env);
         match &privs.helper {

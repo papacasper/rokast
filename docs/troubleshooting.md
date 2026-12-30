@@ -5,6 +5,8 @@
 | Symptom | Fix |
 |---|---|
 | `no wpa_supplicant control socket`, or `offers no Wi-Fi Direct` | check that Wi-Fi is on and managed by NetworkManager (`nmcli device status`), and that `iw list` shows `P2P-client` |
+| `no wpa_supplicant control socket` on Fedora | Fedora starts wpa_supplicant without one. Put `OTHER_ARGS="-s -O /run/wpa_supplicant"` in `/etc/sysconfig/wpa_supplicant`, then `sudo systemctl restart wpa_supplicant NetworkManager` |
+| Fedora: the TV joins but never connects | `firewalld` blocks TCP port 7236. rokast and `rokast doctor` print a rule that opens it on the mirroring interface only |
 | `patched wpa_supplicant missing` | run `scripts/install` (or `scripts/build-supplicant`) |
 | `selftest` FAIL with `h264_vaapi` / `VAAPI` errors | install your GPU's VA-API driver (see [Limitations](compatibility.md)), or set `ENCODER=libx264` |
 | `doctor`: `h264_vaapi CBR encode failed` | the free Intel driver has no CBR. Install `intel-media-va-driver-non-free` (Debian/Ubuntu; the upstream project is intel-media-driver). Until then rokast uses CQP, or libx264 if that also fails |

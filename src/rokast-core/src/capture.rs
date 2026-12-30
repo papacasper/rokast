@@ -237,13 +237,31 @@ fn last_ffmpeg_line(stderr: &str) -> String {
     line.chars().take(240).collect()
 }
 
+/// What to install for h264_vaapi CBR on an Intel GPU, and on an AMD one.
+const INTEL_ADVICE: &str = "The free Intel VA-API driver often supports only CQP; \
+    install the non-free intel-media-driver (Debian/Ubuntu package intel-media-va-driver-non-free) for CBR.";
+const AMD_ADVICE: &str = "Some distros build Mesa without H.264 encoding for AMD: on Fedora install \
+    mesa-va-drivers-freeworld from RPM Fusion (Debian/Ubuntu: mesa-va-drivers).";
+
+/// The advice for the GPU whose PCI vendor id (as sysfs writes it) is `vendor`; Intel's when it can't be told.
+fn advice_for(vendor: &str) -> &'static str {
+    if vendor.trim() == "0x1002" {
+        AMD_ADVICE
+    } else {
+        INTEL_ADVICE
+    }
+}
+
+/// The VA-API advice for the GPU behind `device` (/dev/dri/renderD128).
+pub fn vaapi_advice(device: &str) -> &'static str {
+    let node = device.rsplit('/').next().unwrap_or_default();
+    advice_for(&std::fs::read_to_string(format!("/sys/class/drm/{node}/device/vendor")).unwrap_or_default())
+}
+
 /// Shown when CBR cannot be used. Names the non-free Intel driver: the free one reports CQP only on UHD 620.
 pub fn vaapi_cbr_note(cbr_error: &str, using: &str) -> String {
     let err = if cbr_error.is_empty() { "encode failed" } else { cbr_error };
-    format!(
-        "h264_vaapi CBR encode failed ({err}). The free Intel VA-API driver often supports only CQP; \
-         install the non-free intel-media-driver (Debian/Ubuntu package intel-media-va-driver-non-free) for CBR. {using}"
-    )
+    format!("h264_vaapi CBR encode failed ({err}). {INTEL_ADVICE} {using}")
 }
 
 /// `wanted` is `auto` (or empty) or one of ENCODERS; any other name is an error. `probe(encoder, rc, device)` encodes a
@@ -358,7 +376,9 @@ fn run_probe(encoder: &str, rc: RateControl, device: &str) -> Probe {
 /// `vaapi_device` is the VAAPI_DEVICE setting: `auto` tries every render node (see `vaapi_devices`).
 pub fn pick_encoder(wanted: &str, vaapi_device: &str) -> Result<EncoderChoice, String> {
     let devices = if matches!(wanted, "" | "auto" | "h264_vaapi") { vaapi_devices(vaapi_device) } else { Vec::new() };
-    choose_encoder(wanted, &devices, run_probe)
+    let advice = vaapi_advice(devices.first().map_or(VAAPI_DEVICE, String::as_str));
+    let fix = |note: String| note.replace(INTEL_ADVICE, advice);
+    choose_encoder(wanted, &devices, run_probe).map(|c| EncoderChoice { note: c.note.map(fix), ..c }).map_err(fix)
 }
 
 /// Milliseconds as ffmpeg expression seconds (`0.150`).
@@ -891,3 +911,17 @@ const PMT_PID: &str = "256";
 #[cfg(test)]
 #[path = "capture_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod advice_tests {
+    use super::*;
+
+    #[test]
+    fn an_amd_gpu_is_not_told_to_install_the_intel_driver() {
+        assert_eq!(advice_for("0x1002\n"), AMD_ADVICE);
+        for other in ["0x8086\n", ""] {
+            assert_eq!(advice_for(other), INTEL_ADVICE);
+        }
+        assert!(vaapi_cbr_note("x", "y").contains(INTEL_ADVICE)); // what pick_encoder swaps
+    }
+}
