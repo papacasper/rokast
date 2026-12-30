@@ -7,7 +7,8 @@
 use crate::capture::RTP_PAYLOAD;
 use crate::pyfmt::repr;
 use crate::stop::Fail;
-use crate::wfd::{choose_codec, format_video_param, level_name, parse_codecs, parse_params, Msg, Negotiated};
+use crate::wfd::{format_video_param, level_name, parse_params, Msg, Negotiated, Video};
+use crate::wfd::{select_audio, select_video, SAFE};
 use crate::wfd::{CRLF, PUBLIC};
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
@@ -115,6 +116,8 @@ pub struct Source<'a> {
     pub negotiated: Option<Negotiated>,
     /// Log the TV's keyframe requests (ROKAST_RTCP_LOG); they are answered the same either way.
     pub log_requests: bool,
+    /// Whether there is an AAC encoder; without one a sink that offers LPCM gets LPCM.
+    pub aac: bool,
     keepalive: (Duration, Duration), // the first, then each next (tests shorten them)
 }
 
@@ -130,6 +133,7 @@ impl<'a> Source<'a> {
             local_ip: String::new(),
             negotiated: None,
             log_requests: false,
+            aac: true,
             keepalive: (FIRST_KEEPALIVE, KEEPALIVE),
         }
     }
@@ -565,11 +569,12 @@ impl<'a> Source<'a> {
             }
         }
         let formats = caps.get("wfd_video_formats").map(String::as_str).unwrap_or("");
-        let (bit, (w, h, fps), prof, level) =
-            choose_codec(&parse_codecs(formats).map_err(|e| e.0)?, &self.prefs).map_err(|e| e.0)?;
+        let (video, guessed) = select_video(formats, &self.prefs).map_err(|e| e.0)?;
+        if guessed {
+            (self.log)("wfd: the TV names no video format we can read; sending the one every TV must take");
+        }
         let codecs = caps.get("wfd_audio_codecs").map(String::as_str).unwrap_or("");
-        let audio = if codecs.contains("AAC") { "AAC" } else { "LPCM" };
-        let audio_param = if audio == "AAC" { "AAC 00000001 00" } else { "LPCM 00000002 00" };
+        let audio = select_audio(codecs, self.aac);
         let ports = caps.get("wfd_client_rtp_ports").map(String::as_str).unwrap_or("");
         let port = ports
             .split_whitespace()
@@ -577,12 +582,40 @@ impl<'a> Source<'a> {
             .windows(2)
             .find_map(|p| p[0].parse::<u16>().ok().filter(|n| *n != 0 && p[1].parse::<u32>().is_ok()))
             .unwrap_or(1028);
+        let profile = rtp_profile(ports);
+        let mut said = self.offer(c, video, audio, port, profile, sink_ip, poll, on_play); // M4
+        let safe = (SAFE, "LPCM");
+        if matches!(&said, Err(Fail::Err(e)) if e.starts_with("SET_PARAMETER ->")) && (video, audio) != safe {
+            (self.log)("wfd: the TV refused that; offering what every TV must take");
+            let audio = select_audio(codecs, false);
+            said = self.offer(c, SAFE, audio, port, profile, sink_ip, poll, on_play);
+        }
+        let said = said?;
+        let trigger = "wfd_trigger_method: SETUP\r\n";
+        self.request(c, "SET_PARAMETER", wfd1, &[], trigger, sink_ip, poll, on_play)?; // M5
+        (self.log)(&said);
+        Ok(())
+    }
+
+    /// M4: tell the sink what it is getting. The line to log once it has been told to set up.
+    #[allow(clippy::too_many_arguments)]
+    fn offer(
+        &mut self,
+        c: &mut Conn,
+        (bit, (w, h, fps), prof, level): Video,
+        audio: &str,
+        port: u16,
+        profile: &str,
+        sink_ip: &str,
+        poll: &mut Poll,
+        on_play: &mut OnPlay,
+    ) -> Result<String, Fail> {
+        let audio_param = if audio == "AAC" { "AAC 00000001 00" } else { "LPCM 00000002 00" };
         let vp = format_video_param(bit, prof, level);
-        let profile = if prof == 1 { "baseline" } else { "high" };
-        let mut n = Negotiated::new(w, h, fps, profile, level_name(level).unwrap_or("4.0"), audio, port);
+        let kind = if prof == 1 { "baseline" } else { "high" };
+        let mut n = Negotiated::new(w, h, fps, kind, level_name(level).unwrap_or("4.0"), audio, port);
         n.video_param = vp.clone();
         n.ssrc = self.ssrc;
-        let profile = rtp_profile(ports);
         let body = format!(
             "wfd_video_formats: {vp}\r\nwfd_audio_codecs: {audio_param}\r\n\
              wfd_presentation_URL: rtsp://{}/wfd1.0/streamid=0 none\r\n\
@@ -591,11 +624,8 @@ impl<'a> Source<'a> {
         );
         let said = format!("wfd: negotiated {w}x{h}@{fps} {} L{} {audio}", n.profile, n.level);
         self.negotiated = Some(n);
-        self.request(c, "SET_PARAMETER", wfd1, &[], &body, sink_ip, poll, on_play)?; // M4
-        let trigger = "wfd_trigger_method: SETUP\r\n";
-        self.request(c, "SET_PARAMETER", wfd1, &[], trigger, sink_ip, poll, on_play)?; // M5
-        (self.log)(&said);
-        Ok(())
+        self.request(c, "SET_PARAMETER", "rtsp://localhost/wfd1.0", &[], &body, sink_ip, poll, on_play)?;
+        Ok(said)
     }
 }
 

@@ -643,3 +643,74 @@ fn the_extra_capabilities_are_asked_only_for_the_log() {
         assert_eq!(said.contains("wfd: the TV says wfd_uibc_capability: nothing (not answered)"), on, "{said}");
     }
 }
+
+/// A sink that declares `caps` and refuses the first `refuse` M4s; returns the M4s it got and what was settled on.
+fn settle(caps: &'static str, refuse: usize, aac: bool) -> (Vec<String>, Option<Negotiated>) {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut w = s;
+        let m1 = Msg::read(&mut r).unwrap();
+        write!(w, "RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\nOPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", m1.cseq()).unwrap();
+        let mut offered = Vec::new();
+        while let Ok(m) = Msg::read(&mut r) {
+            let (mut status, mut body) = ("200 OK", "");
+            match m.method() {
+                "GET_PARAMETER" => body = caps,
+                "SET_PARAMETER" if m.body.contains("wfd_trigger_method") => break,
+                "SET_PARAMETER" => {
+                    offered.push(m.body.clone());
+                    if offered.len() <= refuse {
+                        status = "303 See Other";
+                    }
+                }
+                _ => continue,
+            }
+            let head = format!("RTSP/1.0 {status}\r\nCSeq: {}\r\nContent-Length: {}", m.cseq(), body.len());
+            write!(w, "{head}\r\n\r\n{body}").unwrap();
+        }
+        offered
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    src.aac = aac;
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(5) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    let _ = src.serve(&l, &mut poll, &mut |_: &Negotiated, _: &str, _: u16| Ok(()));
+    (sink.join().unwrap(), src.negotiated)
+}
+
+#[test]
+fn a_sink_that_declares_next_to_nothing_gets_what_every_sink_must_take() {
+    let (offered, n) = settle("wfd_client_rtp_ports: RTP/AVP/UDP;unicast 19000 0 mode=play\r\n", 0, true);
+    let n = n.unwrap();
+    assert_eq!((n.width, n.height, n.fps, n.profile.as_str(), n.audio.as_str()), (640, 480, 60, "baseline", "LPCM"));
+    assert!(offered[0].contains("wfd_video_formats: 00 00 01 01 00000001 "), "{}", offered[0]);
+    assert!(offered[0].contains("wfd_audio_codecs: LPCM 00000002 00"), "{}", offered[0]);
+}
+
+#[test]
+fn a_refused_choice_is_followed_by_the_safe_one_once() {
+    let caps = "wfd_video_formats: 00 00 02 10 0001ffff 00000000 00000000 00 0000 0000 00 none none\r\n\
+                wfd_audio_codecs: LPCM 00000002 00, AAC 00000001 00\r\n";
+    let (offered, n) = settle(caps, 1, true);
+    let n = n.unwrap();
+    assert_eq!((offered.len(), n.width, n.profile.as_str(), n.audio.as_str()), (2, 640, "baseline", "LPCM"));
+    assert!(offered[0].contains("AAC 00000001 00"), "{}", offered[0]);
+    let (offered, _) = settle(caps, 9, true);
+    assert_eq!(offered.len(), 2, "no third try");
+}
+
+#[test]
+fn a_high_profile_60_fps_sink_and_one_with_lpcm_only() {
+    let caps = "wfd_video_formats: 00 00 02 10 00000100 00000000 00000000 00 0000 0000 00 none none\r\n\
+                wfd_audio_codecs: LPCM 00000002 00\r\n";
+    let n = settle(caps, 0, true).1.unwrap();
+    assert_eq!(
+        (n.width, n.fps, n.profile.as_str(), n.level.as_str(), n.audio.as_str()),
+        (1920, 60, "high", "4.2", "LPCM")
+    );
+}

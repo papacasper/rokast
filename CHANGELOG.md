@@ -24,6 +24,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   pictures when the link is slow; they cost some CPU and bandwidth.
 - **A keyframe every second of time, not every 30 (or 60) pictures.** A TV that lost picture waited several seconds
   for the next one when few pictures were being sent. rokast still cannot send one the moment the TV asks.
+- **TVs that declare little or refuse rokast's choice** now get the picture every Wi-Fi Display TV must take
+  (640x480 at 60, Constrained Baseline), and a TV with only 25, 50 or 24 Hz sizes gets one of those.
 - **`ROKAST_RTCP_LOG=1` logs what the TV sends back** (receiver reports, requests for packets or a keyframe) and whether
   it declares it can ask for keyframes or send input. Off by default; the only thing it changes on the wire is two more
   names in the capability question. See [troubleshooting](docs/troubleshooting.md#what-the-tv-sends-back).
