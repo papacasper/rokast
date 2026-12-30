@@ -73,7 +73,7 @@ const XRANDR: &str =
 fn test_rtp_output_and_profile() {
     let o = Opts { monitor: Some("m.monitor".into()), ..Opts::default() };
     let cmd = build_cmd(&neg(1920, 1080, 30, "baseline"), Some("192.168.49.2"), Some(22222), &o);
-    assert_eq!(cmd.last().unwrap(), "rtp://192.168.49.2:19000?localport=22222&pkt_size=1316&buffer_size=65536");
+    assert_eq!(cmd.last().unwrap(), "rtp://192.168.49.2:19000?localport=22222&pkt_size=1328&buffer_size=65536");
     assert_eq!(at(&cmd, "-profile:v"), "baseline");
     assert!(cmd.iter().any(|a| a == "pulse"));
     assert!(!cmd.iter().any(|a| a == "-itsoffset"));
@@ -531,4 +531,50 @@ fn restarts_are_counted_per_window() {
 fn x11_capture_is_not_started_again() {
     let mut c = Capture::start(sh("exit 3".into()), ":0", &Env::new(), None).unwrap();
     assert_eq!(next_check(&mut c), Err(ffmpeg_lost("exit status: 3")));
+}
+
+/// What leaves on the wire: build_cmd's own encoder and muxer options, run on test sources against a local socket.
+#[test]
+fn rtp_datagrams_carry_seven_ts_packets_with_the_wifi_display_pids() {
+    use std::net::UdpSocket;
+    let have = std::process::Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output();
+    if !have.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264")) {
+        eprintln!("skipped: no ffmpeg with libx264");
+        return;
+    }
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let port = sock.local_addr().unwrap().port();
+    let n = Negotiated::new(640, 480, 30, "baseline", "3.1", "AAC", port);
+    let o = Opts { encoder: "libx264".into(), monitor: Some("m".into()), source: "raw".into(), ..Opts::default() };
+    let cmd = build_cmd(&n, Some("127.0.0.1"), Some(0), &o);
+    let from = cmd.iter().position(|a| a == "-map").unwrap();
+    let mut args: Vec<String> =
+        "-nostdin -loglevel error -re -f lavfi -i testsrc2=s=640x480:r=30 -re -f lavfi -i sine=r=48000 -t 2"
+            .split(' ')
+            .map(String::from)
+            .collect();
+    args.extend(cmd[from..].iter().map(|a| a.replace("localport=0&", "")));
+    let mut child = std::process::Command::new("ffmpeg").args(&args).spawn().unwrap();
+    let mut buf = [0; 2048];
+    let (mut pids, mut tsid, mut pmt_pid) = (std::collections::BTreeSet::new(), 0, 0);
+    for _ in 0..150 {
+        let len = sock.recv(&mut buf).expect("RTP from ffmpeg");
+        assert_eq!(len, 12 + 7 * 188);
+        assert_eq!(buf[1] & 0x7f, 33); // MPEG-TS
+        for t in buf[12..len].chunks(188) {
+            assert_eq!(t[0], 0x47);
+            let pid = (u16::from(t[1] & 0x1f) << 8) | u16::from(t[2]);
+            pids.insert(pid);
+            if pid == 0 && t[1] & 0x40 != 0 && t[3] & 0x30 == 0x10 {
+                let pat = &t[5 + usize::from(t[4])..];
+                tsid = u16::from_be_bytes([pat[3], pat[4]]);
+                pmt_pid = u16::from_be_bytes([pat[10], pat[11]]) & 0x1fff;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((tsid, pmt_pid), (0x4b47, 0x0100));
+    assert!(pids.contains(&0x1011) && pids.contains(&0x1100), "{pids:?}");
 }

@@ -136,7 +136,9 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    asked for one, so it gets the next timed one, within a second even when few pictures are being sent.
    The muxer keeps ffmpeg's default interleaving: the sound's timestamps trail the picture's by about 110 ms, and a
    smaller cap (tried: 100 ms) sent packets out of order and the rtp muxer aborted. NVENC runs with `-delay 0
-   -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. h264_vaapi
+   -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. Each datagram
+   carries seven TS packets (1316 bytes after the 12 of RTP), with the ids of the Wi-Fi Display streams: transport
+   stream 0x4B47, PMT 0x0100, video (and PCR) 0x1011, sound 0x1100. h264_vaapi
    is probed with those CBR settings; a driver that only has CQP (the free Intel build) is used in CQP, or libx264 if
    VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`);
    `ROKAST_RTCP_LOG=1` logs what the TV sends back (`rtcp.rs`), which nothing here acts on. Older tools get

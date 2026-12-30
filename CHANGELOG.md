@@ -4,6 +4,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **The stream is packed as the Wi-Fi Display streams are:** seven MPEG-TS packets in each datagram (it was six,
+  because the 12 bytes of RTP counted against the 1316), video on PID 0x1011, sound on 0x1100, PMT on 0x0100,
+  transport stream id 0x4B47. The MPEG-TS options given for the network stream had never reached the muxer.
 - **The default bitrate is 12 Mbit/s, up from 8.** It does not adapt to the link: if the picture stutters on your Wi-Fi,
   set `BITRATE=8M` or lower. A `BITRATE` you set (file, environment or the app) is kept; a `rokast.conf` copied from the
   earlier example says `8M` and stays there.

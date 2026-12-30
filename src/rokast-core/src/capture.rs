@@ -845,8 +845,14 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     // monitor), so a smaller cap lets a video packet out before older audio, and the rtp muxer then aborts on
     // non-monotonic dts ("Conversion failed!" after ~30 s, picture frozen). ffmpeg's default holds instead.
     add(&["-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1"]);
-    add(&["-mpegts_flags", "+resend_headers", "-pat_period", "0.2"]);
+    // The PIDs Wi-Fi Display gives the streams: video 0x1011 (the PCR travels on it), sound 0x1100.
+    add(&["-streamid", "0:4113"]);
+    if monitor.is_some() {
+        add(&["-streamid", "1:4352"]);
+    }
     if let Some(out) = o.out.as_deref().filter(|s| !s.is_empty()) {
+        add(&["-mpegts_flags", "+resend_headers", "-pat_period", "0.2"]);
+        add(&["-mpegts_transport_stream_id", TS_ID, "-mpegts_pmt_start_pid", PMT_PID]);
         if let Some(s) = o.seconds.filter(|s| *s > 0) {
             add(&["-t", &s.to_string()]);
         }
@@ -854,14 +860,25 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     } else {
         let ip = sink_ip.unwrap_or("None");
         let lp = server_port.map(|p| p.to_string()).unwrap_or_else(|| "None".into());
+        // the MPEG-TS muxer inside rtp_mpegts takes its options only this way
+        let ts = format!("mpegts_transport_stream_id={TS_ID}:mpegts_pmt_start_pid={PMT_PID}");
+        add(&["-mpegts_muxer_options", &ts]);
+        // 12 bytes of RTP header and seven TS packets of 188
+        let pkt = 12 + RTP_PAYLOAD;
         add(&[
             "-f",
             "rtp_mpegts",
-            &format!("rtp://{ip}:{}?localport={lp}&pkt_size=1316&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port),
+            &format!("rtp://{ip}:{}?localport={lp}&pkt_size={pkt}&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port),
         ]);
     }
     cmd
 }
+
+/// The RTP payload of one datagram: seven MPEG-TS packets.
+pub const RTP_PAYLOAD: u32 = 7 * 188;
+/// transport_stream_id 0x4B47 and the PMT's PID 0x0100, as Wi-Fi Display streams carry them.
+const TS_ID: &str = "19271";
+const PMT_PID: &str = "256";
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]
