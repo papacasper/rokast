@@ -197,12 +197,13 @@ fn soon(mut test: impl FnMut() -> bool) -> bool {
     true
 }
 
-/// When the stop comes: while sudo asks, just before that (while pkexec finds no agent), or before the second question,
-/// after sudo gave up on the first. Undo: before the second question too, but that one is for the TV screen an earlier
-/// session left behind, and no check of the stop lies between the two.
+/// When the stop comes: while sudo asks, or asks again (it gave up on the first question), just before that (while pkexec
+/// finds no agent), or before the second question, after sudo gave up on the first. Undo: before the second question too,
+/// but that one is for the TV screen an earlier session left behind, and no check of the stop lies between the two.
 #[derive(PartialEq)]
 enum StopComes {
     Asked,
+    Again,
     Before,
     Between,
     Undo,
@@ -212,14 +213,14 @@ enum StopComes {
 fn stop_at_the_password(link: &str, args: &[&str], when: StopComes) {
     use std::os::unix::{fs::PermissionsExt, process::CommandExt};
     let t = tempfile::tempdir().unwrap();
-    let asked = when == StopComes::Asked;
+    let asked = matches!(when, StopComes::Asked | StopComes::Again);
     let between = matches!(when, StopComes::Between | StopComes::Undo);
     let programs = [
         // the password never comes. Like the real one while it checks a password, it passes over the first SIGTERM, and it
         // puts the terminal right at the next, not at SIGKILL
         (
             "sudo",
-            r#"[ -n "$STOP_BETWEEN" ] && [ ! -e "$HOME/first" ] && { : > "$HOME/first"; exit 1; }
+            r#"[ -n "$FIRST_FAILS" ] && [ ! -e "$HOME/first" ] && { : > "$HOME/first"; exit 1; }
 trap 'trap ": > \"$HOME/echo-on\"; exit 1" TERM' TERM
 : > "$HOME/asked"
 sleep 20 >/dev/null 2>&1 &
@@ -256,6 +257,7 @@ wait"#,
         .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
         .env("ROKAST_HELPER", "/bin/true") // never reached
         .env("STOP_BETWEEN", if between { "1" } else { "" })
+        .env("FIRST_FAILS", if between || when == StopComes::Again { "1" } else { "" })
         .stdout(std::fs::File::create(&printed).unwrap())
         .process_group(0)
         .spawn()
@@ -267,6 +269,7 @@ wait"#,
     let said = std::fs::read_to_string(&printed).unwrap();
     assert_eq!(p.0.wait().unwrap().code(), Some(0), "{said}");
     assert!(said.ends_with("\nstopping\nstatus: stopped\n"), "{said}");
+    assert!(!said.contains("\nerror: "), "{said}");
     assert!(!asked || t.path().join("echo-on").exists(), "sudo had no chance to switch the terminal's echo on again");
     assert!(asked || !t.path().join("asked").exists(), "it asked for the password after the stop");
 }
@@ -284,6 +287,12 @@ fn a_stop_at_the_password_of_the_search_is_no_error() {
 #[test]
 fn a_stop_at_the_password_after_the_home_network_does_not_ask_again() {
     stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
+}
+
+#[test]
+fn a_stop_at_the_second_password_question_ends_it() {
+    stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Again);
+    stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Again);
 }
 
 #[test]
