@@ -19,6 +19,7 @@ pub mod paths;
 pub mod privops;
 pub mod proc;
 pub mod pyfmt;
+pub mod rtcp;
 pub mod rtsp;
 pub mod selftest;
 pub mod selfupdate;

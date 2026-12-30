@@ -14,7 +14,7 @@ use rokast_core::session::{self, Link};
 use rokast_core::stop::{self, Fail};
 use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
-use rokast_core::{ctrl, lan, p2p::Roku, update};
+use rokast_core::{ctrl, lan, p2p::Roku, rtcp, update};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::process::exit;
@@ -153,6 +153,7 @@ impl Link for RealLink<'_> {
         let mut deadline: Option<Instant> = None;
         // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
         let ff: RefCell<Option<(Capture, String)>> = RefCell::new(None);
+        let rtcp_log: RefCell<Option<rtcp::Watch>> = RefCell::new(None); // ROKAST_RTCP_LOG
         let lost = Cell::new(false);
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
@@ -188,6 +189,9 @@ impl Link for RealLink<'_> {
                         lost.set(true); // session.rs joins the TV again
                         return Err(e.into());
                     }
+                }
+                if let Some(watch) = rtcp_log.borrow_mut().as_mut() {
+                    watch.poll(capture.ffmpeg_pid(), &say);
                 }
             }
             if let Some(rx) = &lease {
@@ -237,6 +241,9 @@ impl Link for RealLink<'_> {
             Ok(())
         };
         let mut on_play = |n: &Negotiated, ip: &str, port: u16| -> Result<(), String> {
+            if rtcp::enabled(env) {
+                *rtcp_log.borrow_mut() = ip.parse().ok().map(|tv| rtcp::Watch::new(tv, port));
+            }
             if let Some(stream) = &prepared {
                 return begin(stream);
             }
@@ -351,6 +358,7 @@ impl Link for RealLink<'_> {
         };
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
+        src.log_requests = rtcp::enabled(env);
         let only = over_lan.then_some(self.target.ip.as_str()); // others on the home network can reach the port too
         let res = src.accept(&l, only, &came, &mut poll).and_then(|sink| {
             if over_lan {

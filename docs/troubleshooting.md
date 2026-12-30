@@ -36,6 +36,14 @@ Seen a few times with the second screen on; the cause is not known yet. To get o
 
 Please report it, with what you were doing and the output of `rokast doctor --report`.
 
+## What the TV sends back
+
+`ROKAST_RTCP_LOG=1 rokast start` logs what the TV sends to the stream's UDP ports: receiver reports (packets lost,
+jitter), requests to send packets again (NACK) or for a keyframe, and `wfd_idr_request`. rokast acts on none of it,
+and sends the TV nothing different; it says whether a TV reports anything at all. After 20 seconds with nothing it
+says that too. A firewall here may drop what the TV sends from a port rokast has not sent to. Needs Linux 5.6 or
+newer.
+
 ## Where the delay is
 
 The time from a mouse move to the TV is the sum of capture, encode, the Wi-Fi send, and the TV's own buffer.

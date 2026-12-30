@@ -458,6 +458,11 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// The ffmpeg that runs now (another one after a restart).
+    pub fn ffmpeg_pid(&mut self) -> u32 {
+        self.pipeline.ffmpeg().id()
+    }
+
     pub fn start(
         cmd: Vec<String>,
         display: &str,
@@ -663,7 +668,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     // A keyframe every second of time, not every `fps` pictures: a still screen sends fewer of those, and nothing
     // here can ask a running ffmpeg for one when the TV asks. -g is only the backstop behind it.
     let gop = (n.fps * 2).to_string(); // 1s GOP, and no B-frames below: a shorter GOP does not cut steady-state delay
-                                 // (the decoder shows each frame as it arrives) and spends bits on a weak link
+                                       // (the decoder shows each frame as it arrives) and spends bits on a weak link
     let display = o.display.split('.').next().unwrap_or(""); // ":0.0" (inherited $DISPLAY) -> ":0"
     let vaapi = o.encoder == "h264_vaapi";
     let mut cmd: Vec<String> = Vec::new();

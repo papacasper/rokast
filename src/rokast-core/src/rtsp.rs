@@ -107,6 +107,8 @@ pub struct Source<'a> {
     pub server_port: u16,
     pub local_ip: String,
     pub negotiated: Option<Negotiated>,
+    /// Log the TV's keyframe requests (ROKAST_RTCP_LOG); they are answered the same either way.
+    pub log_requests: bool,
 }
 
 impl<'a> Source<'a> {
@@ -119,6 +121,7 @@ impl<'a> Source<'a> {
             server_port: random_in(20000, 30000) as u16,
             local_ip: String::new(),
             negotiated: None,
+            log_requests: false,
         }
     }
 
@@ -481,7 +484,13 @@ impl<'a> Source<'a> {
                 self.respond(c, m, &[("Session", self.session.clone())])?;
                 c.teardown = true;
             }
-            _ => self.respond(c, m, &[])?, // GET/SET_PARAMETER (keepalive, IDR request)
+            _ => {
+                // GET/SET_PARAMETER (keepalive, IDR request)
+                if self.log_requests && m.body.contains("wfd_idr_request") {
+                    (self.log)("wfd: the TV asks for a keyframe (wfd_idr_request); the next timed one answers it");
+                }
+                self.respond(c, m, &[])?
+            }
         }
         Ok(())
     }
