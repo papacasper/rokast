@@ -526,3 +526,54 @@ fn what_the_sink_says_is_logged_without_control_characters() {
     assert!(said.contains("OPTIONS -> RTSP/1.0 400 [2J2JNoooo") && said.len() < 200, "{said}");
     assert!(!said.contains(char::is_control), "{said:?}");
 }
+
+#[test]
+fn date_header() {
+    assert_eq!(http_date(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+}
+
+#[test]
+fn replies_carry_what_the_windows_sender_puts_in_them() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (seen, mut r, mut w) = handshake(port);
+        let mut ask = |t: &str| {
+            w.write_all(t.as_bytes()).unwrap();
+            Msg::read(&mut r).unwrap()
+        };
+        let wrong = ask("TEARDOWN rtsp://x RTSP/1.0\r\nCSeq: 4\r\nSession: 1\r\n\r\n");
+        let unknown = ask("OPTIONS * RTSP/1.0\r\nCSeq: 5\r\nRequire: org.wfa.wfd1.0, com.example.x\r\n\r\n");
+        let keep = ask("GET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: 6\r\n\r\n");
+        (seen, wrong, unknown, keep)
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    let mut ssrc = 0;
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    let mut on_play = |n: &Negotiated, _: &str, _: u16| {
+        ssrc = n.ssrc;
+        Ok(())
+    };
+    assert_eq!(src.serve(&l, &mut poll, &mut on_play), Ok(()));
+    let (seen, wrong, unknown, keep) = sink.join().unwrap();
+    let setup = &seen.setup_resp.headers;
+    assert!(!setup["session"].contains(';'), "{}", setup["session"]);
+    assert_eq!(setup["blocksize"], "1316");
+    assert!(setup["transport"].starts_with("RTP/AVP/UDP;unicast;client_port=19000;server_port="));
+    assert!(ssrc != 0 && setup["transport"].ends_with(&format!(";ssrc={ssrc:08x}")), "{}", setup["transport"]);
+    assert!(setup["date"].ends_with(" GMT"));
+    assert!(wrong.start.starts_with("RTSP/1.0 454"), "{}", wrong.start);
+    assert!(unknown.start.starts_with("RTSP/1.0 551"), "{}", unknown.start);
+    assert_eq!(unknown.headers["unsupported"], "com.example.x");
+    assert_eq!(keep.headers["session"], setup["session"]);
+}
+
+#[test]
+fn the_sinks_rtp_profile_is_echoed() {
+    assert_eq!(rtp_profile("RTP/AVPF/UDP;unicast 19000 0 mode=play"), "RTP/AVPF/UDP");
+    assert_eq!(rtp_profile("RTP/AVP/UDP;unicast;client_port=19000"), "RTP/AVP/UDP");
+    assert_eq!(rtp_profile(""), "RTP/AVP/UDP");
+}

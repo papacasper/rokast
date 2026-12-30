@@ -4,6 +4,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **The RTSP answers are filled in as the Windows sender fills them:** a `Date`, no `timeout=` on the session, and on
+  SETUP the RTP payload size (`Blocksize`) and the stream's `ssrc`; a sink that asks for `RTP/AVPF` gets it named back
+  (rokast still resends nothing). A request naming another session gets `454`, an unknown `Require` gets `551`.
 - **The stream is packed as the Wi-Fi Display streams are:** seven MPEG-TS packets in each datagram (it was six,
   because the 12 bytes of RTP counted against the 1316), video on PID 0x1011, sound on 0x1100, PMT on 0x0100,
   transport stream id 0x4B47. The MPEG-TS options given for the network stream had never reached the muxer.

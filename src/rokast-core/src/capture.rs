@@ -865,6 +865,9 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         add(&["-mpegts_muxer_options", &ts]);
         // 12 bytes of RTP header and seven TS packets of 188
         let pkt = 12 + RTP_PAYLOAD;
+        if n.ssrc != 0 {
+            add(&["-rtp_muxer_options", &format!("ssrc={}", n.ssrc)]);
+        }
         add(&[
             "-f",
             "rtp_mpegts",

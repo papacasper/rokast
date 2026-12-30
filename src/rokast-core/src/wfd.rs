@@ -9,7 +9,7 @@ pub const CRLF: &str = "\r\n";
 /// The most we take in one message, its lines and its body; a TV sends a few hundred bytes.
 const MAX_HEAD: u64 = 16 << 10;
 const MAX_BODY: usize = 64 << 10;
-pub const PUBLIC: &str = "org.wfa.wfd1.0, GET_PARAMETER, SET_PARAMETER, SETUP, PLAY, PAUSE, TEARDOWN";
+pub const PUBLIC: &str = "org.wfa.wfd1.0, SETUP, TEARDOWN, PLAY, PAUSE, GET_PARAMETER, SET_PARAMETER";
 pub const DEFAULT_PREF: [&str; 4] = ["1080p30", "720p60", "720p30", "480p60"];
 
 pub type Res = (u32, u32, u32);
@@ -74,6 +74,8 @@ pub struct Negotiated {
     pub audio: String,   // "AAC" | "LPCM"
     pub rtp_port: u16,
     pub video_param: String, // exact wfd_video_formats string we sent in M4
+    #[serde(skip)]
+    pub ssrc: u32, // of the RTP stream, as told in the reply to SETUP; 0: the muxer picks
 }
 
 impl Negotiated {
@@ -87,6 +89,7 @@ impl Negotiated {
             audio: audio.into(),
             rtp_port,
             video_param: String::new(),
+            ssrc: 0,
         }
     }
 }
