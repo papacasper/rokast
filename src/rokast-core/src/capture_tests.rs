@@ -78,7 +78,10 @@ fn test_rtp_output_and_profile() {
     assert!(cmd.iter().any(|a| a == "pulse"));
     assert!(!cmd.iter().any(|a| a == "-itsoffset"));
     assert_eq!(at(&cmd, "-g"), "60"); // the backstop; a keyframe is due every second of time, however few pictures
-    assert_eq!(at(&cmd, "-force_key_frames"), "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))");
+    assert_eq!(
+        at(&cmd, "-force_key_frames"),
+        "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+if(eq(n_forced,1),0.5,1)))"
+    );
     assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
     // sound earlier: the picture is stamped later (the sound cannot be stamped before it was recorded)
     let early = Opts { audio_delay_ms: -250, ..o.clone() };

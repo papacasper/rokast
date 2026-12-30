@@ -19,8 +19,9 @@ pub const VAAPI_CQP_QP: u8 = 23;
 /// Kernel UDP send buffer for the RTP socket. The default is ~200 KB, which at 4 Mbit/s is several hundred
 /// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
 pub const RTP_BUFFER_BYTES: u32 = 65_536;
-/// ffmpeg's `-force_key_frames`: a keyframe whenever a second has passed since the last forced one.
-const KEYFRAME_EVERY: &str = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))";
+/// ffmpeg's `-force_key_frames`: a keyframe whenever a second has passed since the last forced one; the second one
+/// comes half a second after the first, for a TV still setting up when the stream began.
+const KEYFRAME_EVERY: &str = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+if(eq(n_forced,1),0.5,1)))";
 
 /// `renderD128` style names from a `/dev/dri` listing -> full paths, in number order.
 pub fn render_nodes<S: AsRef<str>>(names: &[S]) -> Vec<String> {

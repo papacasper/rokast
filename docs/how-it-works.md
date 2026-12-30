@@ -134,7 +134,7 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    B-frames, and it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
    The keyframe is timed (`-force_key_frames`, IDR), not counted in pictures, with `-g` at two seconds' worth behind
    it: a TV that asks for a keyframe (`wfd_idr_request`) is only answered "OK", because a running ffmpeg cannot be
-   asked for one, so it gets the next timed one, within a second even when few pictures are being sent.
+   asked for one, so it gets the next timed one, within a second even when few pictures are being sent. The second keyframe comes half a second after the first.
    The muxer keeps ffmpeg's default interleaving: the sound's timestamps trail the picture's by about 110 ms, and a
    smaller cap (tried: 100 ms) sent packets out of order and the rtp muxer aborted. NVENC runs with `-delay 0
    -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. Each datagram

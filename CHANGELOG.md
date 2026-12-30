@@ -4,6 +4,7 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **A second keyframe half a second after the picture starts**, for a TV that was not ready for the first one.
 - **A TV that offers both H.264 profiles now gets Constrained High instead of Constrained Baseline**, with CABAC (also
   from libx264): a better picture for the same bitrate. Every codec entry a TV lists is read, not only the first.
 - **The keepalive comes less often, at the Windows sender's times:** the first 55 s after the picture starts, then
