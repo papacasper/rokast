@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
+  `--add-interface` and `--add-port` in one call, so port 7236 stayed closed. The new command makes a zone
+  `rokast-mirror`, and it changes nothing when a zone of that name is there already.
+
 ## 0.10.1-alpha.8
 
 - **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the
