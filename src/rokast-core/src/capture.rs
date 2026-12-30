@@ -470,9 +470,9 @@ impl Restarts {
 /// How often the size of the shared stream is read.
 const SIZE_EVERY: Duration = Duration::from_millis(400);
 
-/// Tells when the shared stream has a new size for good: two readings in a row that agree and differ from the size the
-/// running capture was started with (a resize animation passes through many sizes). A size that was away and is back
-/// counts too: gst can have stopped at the one in between.
+/// Tells when the capture has to be started again for the size of the shared stream. A new size counts when two readings
+/// agree on it, with no other size between them (a resize animation passes through many sizes). The known size counts
+/// again after one reading of another: gst can have stopped at that one. A reading without an answer changes nothing.
 #[derive(Default)]
 struct SizeWatch {
     current: Option<(u32, u32)>, // None: the next reading is it
@@ -546,9 +546,10 @@ impl Capture {
     /// waits for the answer.
     ///
     /// The capture may have ended by itself because the shared window is changing its size right now. A new gst that
-    /// starts in the middle of that can get no picture at all, so two readings have to agree first (not for ever). They
-    /// can agree on a size from the middle of the change, because the stream follows the window only while something
-    /// reads it. So the known size is forgotten: the first reading after the new start is not a reason for a second one.
+    /// starts in the middle of that can get no picture at all, so two readings have to agree first (not for ever, and
+    /// not when there is no answer). They can agree on a size from the middle of the change, because the stream follows
+    /// the window only while something reads it. So the known size is forgotten: the first reading after the new start is
+    /// not a reason for a second one.
     fn due(&mut self) -> Option<String> {
         if !self.reading {
             let at_once = self.ended.as_ref().is_some_and(|e| e.reads == 0);
