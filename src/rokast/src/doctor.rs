@@ -224,8 +224,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
                 c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, "");
                 if let Some(f) = firewall::active() {
                     let iface = rokast_core::link::group_iface_of(&ctl.wifi);
-                    let rule = f.rule(firewall::From::Iface(&iface));
-                    println!("note  {} is on: if the TV joins but never connects, let it in with: {rule}", f.name());
+                    let from = firewall::From::Iface(&iface);
+                    let (note, rule) = (f.note(from), f.rule(from));
+                    println!(
+                        "note  {} is on: if the TV joins but never connects, let it in with{note}: {rule}",
+                        f.name()
+                    );
                 }
             }
             Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
