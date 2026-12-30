@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **A still Wayland screen is sent at about 24 pictures a second (at 30 fps) instead of 4 to 10.** When the desktop
+  sends nothing new, the last picture is repeated after one frame period and 8 ms. The repeats still give way to new
+  pictures when the link is slow; they cost some CPU and bandwidth.
+
 ## 0.10.1-alpha.7
 
 - **Fix: on X11 with fractional scaling, mirroring could fail with "Capture area ... outside the screen size"** (GitHub

@@ -443,10 +443,12 @@ pub fn gst_cmd(
     if fd >= 0 {
         v.push(format!("fd={fd}")); // the portal's PipeWire remote; without one (Muffin) the user's own PipeWire
     }
-    // keepalive: PipeWire only delivers frames on damage; resend the last one so a static screen keeps flowing
+    // keepalive: PipeWire only delivers frames on damage; after one frame period and 8 ms without one, resend the
+    // last, so a static screen keeps flowing at close to the full rate (41 ms at 30 fps, 24 at 60)
+    let keepalive = format!("keepalive-time={}", 1000 / fps.max(1) + 8);
     #[rustfmt::skip]
     v.extend([
-        format!("path={node}"), "do-timestamp=true".into(), "keepalive-time=100".into(), "always-copy=true".into(),
+        format!("path={node}"), "do-timestamp=true".into(), keepalive, "always-copy=true".into(),
         "!".into(), source_caps(&size, fps), "!".into(),
     ]);
     v.extend(queue("qcap", 2, true));
@@ -487,6 +489,14 @@ mod tests {
         assert!(cmd[q..q + 6].contains(&"name=qcap".to_string()));
         assert!(cmd.iter().any(|a| a == "name=qout"));
         assert!(cmd.iter().any(|a| a == "max-size-buffers=1"));
+    }
+
+    #[test]
+    fn a_still_screen_is_repeated_after_a_frame_and_8_ms() {
+        for (fps, ms) in [(24, 49), (30, 41), (60, 24)] {
+            let cmd = gst_cmd(7, 42, 1920, 1080, fps, None, true);
+            assert!(cmd.contains(&format!("keepalive-time={ms}")), "{fps} fps: {cmd:?}");
+        }
     }
 
     #[test]

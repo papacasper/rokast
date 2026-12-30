@@ -121,8 +121,10 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    conversion falls behind, so PipeWire is not blocked (a blocked consumer makes the compositor keep extra buffers).
    The queue in front of the pipe holds 1. ffmpeg stamps frames on arrival and makes no copies of its own
    (`-fps_mode vfr`, on X11 too): at a constant rate it filled the time in which a slow link took nothing with copies,
-   and the TV fell further and further behind. When the desktop sends nothing new,
-   only `keepalive-time` repeats the picture of a still Wayland screen, 4 to 10 times a second.
+   and the TV fell further and further behind. A desktop sends nothing new while the
+   screen is still; `keepalive-time` then repeats the last picture after one frame period and 8 ms (41 ms at 30 fps,
+   about 24 pictures a second). The repeats are made before the leaky queue, so a slow link drops them like any other
+   picture.
    `rokast selftest` therefore wants 2 a second on average on Wayland, with pictures up to at least 80 % of the
    test's length, and 80 % of the full rate on X11.
    The video input queue is 2 packets, not the default 8. Wayland frames are already the negotiated
@@ -133,8 +135,7 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    smaller cap (tried: 100 ms) sent packets out of order and the rtp muxer aborted. NVENC runs with `-delay 0
    -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. h264_vaapi
    is probed with those CBR settings; a driver that only has CQP (the free Intel build) is used in CQP, or libx264 if
-   VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`). `keepalive-time`
-   makes PipeWire repeat the last frame on a static screen, so the TV keeps getting a steady stream. Older tools get
+   VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`). Older tools get
    the same chain with other spellings, asked of the tools themselves at start (`capture::has_fps_mode`,
    `wayland::has_videoconvertscale`): ffmpeg before 5.1 has `-vsync vfr` for `-fps_mode vfr`, and GStreamer before
    1.22 has `videoconvert ! videoscale` for `videoconvertscale` (Ubuntu 22.04: ffmpeg 4.4, GStreamer 1.20). `rokast

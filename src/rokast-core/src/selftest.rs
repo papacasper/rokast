@@ -20,7 +20,7 @@ pub const MODES: [(&str, (u32, u32, u32)); 5] = [
 /// Share of fps * seconds that must arrive (x11grab/portal can drop a few at start).
 pub const MIN_FRAMES: f64 = 0.8;
 /// The same on Wayland, in pictures a second. A desktop sends nothing new while the screen is still, and then only
-/// `keepalive-time` repeats the picture: 4 to 7 times a second on a headless GNOME.
+/// `keepalive-time` repeats the picture (`wayland::gst_cmd`); how often that is in practice is the desktop's.
 pub const MIN_WAYLAND_FPS: u32 = 2;
 
 /// What a Roku would most likely negotiate: the first known entry of RES ("1080p30,720p60,..."), High profile,
