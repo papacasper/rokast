@@ -125,6 +125,27 @@ pub fn parse_video_formats(s: &str) -> Result<Caps, Error> {
     Ok(Caps { profile: h(2)?, level: h(3)?, cea: h(4)?, vesa: h(5)?, hh: h(6)? })
 }
 
+/// Every H.264 codec entry of the sink's wfd_video_formats: the first as above, then one more after each comma,
+/// starting with its profile. An entry that cannot be read is left out.
+pub fn parse_codecs(s: &str) -> Result<Vec<Caps>, Error> {
+    let mut entries = s.split(',');
+    let mut codecs = vec![parse_video_formats(entries.next().unwrap_or(""))?];
+    codecs.extend(entries.filter_map(|e| parse_video_formats(&format!("00 00 {}", e.trim())).ok()));
+    Ok(codecs)
+}
+
+/// The same choice over several codec entries: the size first, then Constrained High over Constrained Baseline, then
+/// the higher level.
+pub fn choose_codec<S: AsRef<str>>(codecs: &[Caps], prefs: &[S]) -> Result<(u32, Res, u32, u32), Error> {
+    let any = codecs.iter().fold(0, |m, c| m | c.cea);
+    let all = Caps { cea: any, ..codecs.first().copied().ok_or_else(|| Error("no video codec".into()))? };
+    let (bit, ..) = choose_video(&all, prefs)?;
+    let best = (codecs.iter().filter(|c| c.cea & (1 << bit) != 0))
+        .max_by_key(|c| (c.profile & 0x02, c.level))
+        .expect("the bit came from one of them");
+    choose_video(&Caps { cea: 1 << bit, ..*best }, prefs)
+}
+
 /// Pick (bit, (w,h,fps), profile_bit, level_bit) from sink caps.
 pub fn choose_video<S: AsRef<str>>(caps: &Caps, prefs: &[S]) -> Result<(u32, Res, u32, u32), Error> {
     let mut order: Vec<u32> = prefs.iter().filter_map(|p| pref_bit(p.as_ref())).collect();
@@ -144,8 +165,8 @@ pub fn choose_video<S: AsRef<str>>(caps: &Caps, prefs: &[S]) -> Result<(u32, Res
             } else {
                 0x01
             };
-            // constrained baseline if offered (most compatible), else high
-            let prof = if caps.profile & 0x01 != 0 { 0x01 } else { 0x02 };
+            // Constrained High if offered (better picture for the same bits), else Constrained Baseline
+            let prof = if caps.profile & 0x02 != 0 { 0x02 } else { 0x01 };
             return Ok((bit, res, prof, level));
         }
     }
@@ -257,6 +278,17 @@ mod tests {
     }
 
     #[test]
+    fn constrained_high_is_preferred_and_the_size_comes_first() {
+        let two = "00 00 01 02 000000a0 00000000 00000000 00 0000 0000 00 none none, \
+                   02 04 00000020 00000000 00000000 00 0000 0000 00 none none";
+        let codecs = parse_codecs(two).unwrap();
+        assert_eq!(codecs.len(), 2);
+        assert_eq!(choose_codec(&codecs, &["720p30"]).unwrap(), (5, (1280, 720, 30), 2, 4));
+        assert_eq!(choose_codec(&codecs, &["1080p30"]).unwrap(), (7, (1920, 1080, 30), 1, 2));
+        // only baseline has it
+    }
+
+    #[test]
     fn unparseable_and_unusable() {
         assert_eq!(parse_video_formats("none").unwrap_err().0, "unparseable wfd_video_formats: 'none'");
         let caps = Caps { profile: 1, level: 4, cea: 1 << 2, vesa: 0, hh: 0 };
@@ -267,7 +299,7 @@ mod tests {
     fn video_param_and_levels() {
         assert_eq!(format_video_param(7, 1, 4), "00 00 01 04 00000080 00000000 00000000 00 0000 0000 00 none none");
         let caps = parse_video_formats(ROKU).unwrap();
-        assert_eq!(choose_video(&caps, &["1080p60"]).unwrap(), (8, (1920, 1080, 60), 1, 0x10));
+        assert_eq!(choose_video(&caps, &["1080p60"]).unwrap(), (8, (1920, 1080, 60), 2, 0x10));
         assert_eq!(level_name(0x10), Some("4.2"));
     }
 

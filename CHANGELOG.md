@@ -4,6 +4,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **A TV that offers both H.264 profiles now gets Constrained High instead of Constrained Baseline**, with CABAC (also
+  from libx264): a better picture for the same bitrate. Every codec entry a TV lists is read, not only the first.
 - **The keepalive comes less often, at the Windows sender's times:** the first 55 s after the picture starts, then
   every 50 s (it was every 20 s). A TV that goes away without closing anything is noticed later by this check.
 - **The RTSP answers are filled in as the Windows sender fills them:** a `Date`, no `timeout=` on the session, and on

@@ -7,7 +7,7 @@
 use crate::capture::RTP_PAYLOAD;
 use crate::pyfmt::repr;
 use crate::stop::Fail;
-use crate::wfd::{choose_video, format_video_param, level_name, parse_params, parse_video_formats, Msg, Negotiated};
+use crate::wfd::{choose_codec, format_video_param, level_name, parse_codecs, parse_params, Msg, Negotiated};
 use crate::wfd::{CRLF, PUBLIC};
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
@@ -557,7 +557,7 @@ impl<'a> Source<'a> {
         (self.log)(&format!("wfd: sink caps {{{}}}", shown.join(", ")));
         let formats = caps.get("wfd_video_formats").map(String::as_str).unwrap_or("");
         let (bit, (w, h, fps), prof, level) =
-            choose_video(&parse_video_formats(formats).map_err(|e| e.0)?, &self.prefs).map_err(|e| e.0)?;
+            choose_codec(&parse_codecs(formats).map_err(|e| e.0)?, &self.prefs).map_err(|e| e.0)?;
         let codecs = caps.get("wfd_audio_codecs").map(String::as_str).unwrap_or("");
         let audio = if codecs.contains("AAC") { "AAC" } else { "LPCM" };
         let audio_param = if audio == "AAC" { "AAC 00000001 00" } else { "LPCM 00000002 00" };

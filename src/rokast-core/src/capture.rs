@@ -810,6 +810,10 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             "1",
         ]),
     }
+    // the ultrafast preset turns CABAC off; only Constrained Baseline has to be without it
+    if n.profile != "baseline" && !matches!(o.encoder.as_str(), "h264_nvenc" | "h264_vaapi" | "libopenh264") {
+        add(&["-coder", "1"]);
+    }
     // On the output, so the encoder (not the raw/x11 input) is marked low-delay: no reordered frames.
     add(&["-flags", "low_delay"]);
     let level = level_flag(&n.level);

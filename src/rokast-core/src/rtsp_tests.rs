@@ -84,19 +84,19 @@ fn test_full_handshake_and_play() {
     let seen = sink.join().unwrap();
     let (n, ip, sp) = played.into_inner().expect("PLAY reached on_play");
     assert_eq!((n.width, n.height, n.fps), (1920, 1080, 30));
-    assert_eq!(n.profile, "baseline"); // sink offers CBP -> most compatible
+    assert_eq!(n.profile, "high"); // sink offers both -> Constrained High
     assert_eq!(n.audio, "AAC");
     assert_eq!(n.rtp_port, 19000);
     assert_eq!((ip.as_str(), sp), ("127.0.0.1", src.server_port));
     let m4 = &seen.set[0];
     assert!(m4.contains("wfd_presentation_URL: rtsp://127.0.0.1/wfd1.0/streamid=0 none"), "{m4}");
-    assert!(m4.contains("wfd_video_formats: 00 00 01 04 00000080"), "{m4}"); // CBP, L4.0, only bit7 (1080p30)
+    assert!(m4.contains("wfd_video_formats: 00 00 02 04 00000080"), "{m4}"); // CHP, L4.0, only bit7 (1080p30)
     assert!(seen.setup_resp.headers["transport"].contains(&format!("server_port={}", src.server_port)));
     assert!(seen.play_resp.start.starts_with("RTSP/1.0 200"));
     let logs = logs.into_inner();
     assert_eq!(logs[0], "wfd: sink 127.0.0.1 connected");
     assert!(logs[1].starts_with("wfd: sink caps {'wfd_video_formats': '00 00 03 10"), "{}", logs[1]);
-    assert_eq!(logs[2], "wfd: negotiated 1920x1080@30 baseline L4.0 AAC");
+    assert_eq!(logs[2], "wfd: negotiated 1920x1080@30 high L4.0 AAC");
     assert_eq!(logs.last().unwrap(), "wfd: sink closed the connection");
 }
 
