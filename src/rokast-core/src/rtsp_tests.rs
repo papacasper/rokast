@@ -605,3 +605,41 @@ fn the_first_keepalive_and_the_ones_after_it() {
     let at = sink.join().unwrap();
     assert!(at[0] >= Duration::from_millis(700) && at[1] - at[0] < Duration::from_millis(800), "{at:?}");
 }
+
+#[test]
+fn the_extra_capabilities_are_asked_only_for_the_log() {
+    for on in [false, true] {
+        let l = listen(0, None, "127.0.0.1").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let sink = std::thread::spawn(move || {
+            let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let m1 = Msg::read(&mut r).unwrap();
+            write!(w, "RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\nOPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", m1.cseq()).unwrap();
+            loop {
+                let m = Msg::read(&mut r).unwrap();
+                if m.method() == "GET_PARAMETER" {
+                    let body = format!("{CAPS}wfd_idr_request_capability: 1\r\n");
+                    let head = format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Length: {}", m.cseq(), body.len());
+                    write!(w, "{head}\r\n\r\n{body}").unwrap();
+                    return m.body; // then the sink goes away
+                }
+            }
+        });
+        let logs = RefCell::new(vec![]);
+        let log = |m: &str| logs.borrow_mut().push(m.to_string());
+        let mut src = Source::new(vec!["1080p30".into()], &log);
+        src.log_requests = on;
+        let t0 = Instant::now();
+        let mut poll =
+            |_: bool| if t0.elapsed() > Duration::from_secs(5) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+        let _ = src.serve(&l, &mut poll, &mut |_: &Negotiated, _: &str, _: u16| Ok(()));
+        let asked = sink.join().unwrap();
+        assert_eq!(asked.contains("wfd_idr_request_capability"), on, "{asked}");
+        assert_eq!(asked.contains("wfd_uibc_capability"), on, "{asked}");
+        let said = logs.borrow().join("\n");
+        assert_eq!(said.contains("wfd: the TV says wfd_idr_request_capability: '1'"), on, "{said}");
+        assert_eq!(said.contains("wfd: the TV says wfd_uibc_capability: nothing (not answered)"), on, "{said}");
+    }
+}

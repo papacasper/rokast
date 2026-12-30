@@ -24,8 +24,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   pictures when the link is slow; they cost some CPU and bandwidth.
 - **A keyframe every second of time, not every 30 (or 60) pictures.** A TV that lost picture waited several seconds
   for the next one when few pictures were being sent. rokast still cannot send one the moment the TV asks.
-- **`ROKAST_RTCP_LOG=1` logs what the TV sends back** (receiver reports, requests for packets or a keyframe). Off by
-  default, and it changes nothing that is sent. See [troubleshooting](docs/troubleshooting.md#what-the-tv-sends-back).
+- **`ROKAST_RTCP_LOG=1` logs what the TV sends back** (receiver reports, requests for packets or a keyframe) and whether
+  it declares it can ask for keyframes or send input. Off by default; the only thing it changes on the wire is two more
+  names in the capability question. See [troubleshooting](docs/troubleshooting.md#what-the-tv-sends-back).
 
 ## 0.10.1-alpha.7
 

@@ -142,7 +142,8 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    stream 0x4B47, PMT 0x0100, video (and PCR) 0x1011, sound 0x1100. h264_vaapi
    is probed with those CBR settings; a driver that only has CQP (the free Intel build) is used in CQP, or libx264 if
    VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`);
-   `ROKAST_RTCP_LOG=1` logs what the TV sends back (`rtcp.rs`), which nothing here acts on. Older tools get
+   `ROKAST_RTCP_LOG=1` logs what the TV sends back (`rtcp.rs`) and asks in M3 whether it can be asked for keyframes or send input, which nothing here
+   acts on. Older tools get
    the same chain with other spellings, asked of the tools themselves at start (`capture::has_fps_mode`,
    `wayland::has_videoconvertscale`): ffmpeg before 5.1 has `-vsync vfr` for `-fps_mode vfr`, and GStreamer before
    1.22 has `videoconvert ! videoscale` for `videoconvertscale` (Ubuntu 22.04: ffmpeg 4.4, GStreamer 1.20). `rokast

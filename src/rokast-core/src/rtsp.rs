@@ -547,14 +547,23 @@ impl<'a> Source<'a> {
                 }
             }
         }
-        let ask = "wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\n";
-        let resp = self.request(c, "GET_PARAMETER", wfd1, &[], ask, sink_ip, poll, on_play)?; // M3
+        let mut ask = "wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\n".to_string();
+        if self.log_requests {
+            ask.extend(ASKED_FOR_THE_LOG.map(|name| format!("{name}\r\n")));
+        }
+        let resp = self.request(c, "GET_PARAMETER", wfd1, &[], &ask, sink_ip, poll, on_play)?; // M3
         let caps = parse_params(&resp.body);
         let shown: Vec<String> = (resp.body.lines().filter_map(|l| l.split_once(':')))
             .filter(|(k, _)| caps.contains_key(k.trim()))
             .map(|(k, _)| format!("{}: {}", repr(k.trim()), repr(&caps[k.trim()]))) // in the sink's order, like a dict
             .collect();
         (self.log)(&format!("wfd: sink caps {{{}}}", shown.join(", ")));
+        if self.log_requests {
+            for name in ASKED_FOR_THE_LOG {
+                let said = caps.get(name).map_or("nothing (not answered)".to_string(), |v| repr(v));
+                (self.log)(&format!("wfd: the TV says {name}: {said}"));
+            }
+        }
         let formats = caps.get("wfd_video_formats").map(String::as_str).unwrap_or("");
         let (bit, (w, h, fps), prof, level) =
             choose_codec(&parse_codecs(formats).map_err(|e| e.0)?, &self.prefs).map_err(|e| e.0)?;
@@ -589,6 +598,9 @@ impl<'a> Source<'a> {
         Ok(())
     }
 }
+
+/// Extensions rokast does not use, asked in M3 only with ROKAST_RTCP_LOG on, to learn whether a TV declares them.
+const ASKED_FOR_THE_LOG: [&str; 2] = ["wfd_idr_request_capability", "wfd_uibc_capability"];
 
 /// The sink's RTP profile, from its Transport header or wfd_client_rtp_ports.
 fn rtp_profile(said: &str) -> &'static str {
