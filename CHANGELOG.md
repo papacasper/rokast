@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **The default bitrate is 12 Mbit/s, up from 8.** It does not adapt to the link: if the picture stutters on your Wi-Fi,
+  set `BITRATE=8M` or lower. A `BITRATE` you set (file, environment or the app) is kept; a `rokast.conf` copied from the
+  earlier example says `8M` and stays there.
+
 - **A still Wayland screen is sent at about 24 pictures a second (at 30 fps) instead of 4 to 10.** When the desktop
   sends nothing new, the last picture is repeated after one frame period and 8 ms. The repeats still give way to new
   pictures when the link is slow; they cost some CPU and bandwidth.

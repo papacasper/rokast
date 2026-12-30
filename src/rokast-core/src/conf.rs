@@ -10,7 +10,7 @@ pub const DEFAULTS: [(&str, &str); 20] = [
     ("TARGET", ""),
     ("TV_MAC", ""),
     ("LINK", "direct"),
-    ("BITRATE", "8M"),
+    ("BITRATE", "12M"),
     ("ENCODER", "auto"),
     ("VAAPI_DEVICE", "auto"),
     ("AUDIO", "tv"),

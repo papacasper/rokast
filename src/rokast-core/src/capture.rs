@@ -594,7 +594,7 @@ impl Default for Opts {
         Opts {
             display: ":0".into(),
             encoder: "h264_nvenc".into(),
-            bitrate: "8M".into(),
+            bitrate: "12M".into(),
             audio: true,
             monitor: None,
             audio_delay_ms: 0,

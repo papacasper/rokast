@@ -38,7 +38,8 @@ Put these in front of `rokast start`. They can be combined.
 | Send no sound | `AUDIO=off rokast start "Living Room"` |
 | Send one app's sound only | `AUDIO=app:Firefox rokast start "Living Room"` |
 | Smoother motion | `FPS=60 rokast start "Living Room"` |
-| Sharper picture (more Wi-Fi use) | `BITRATE=12M rokast start "Living Room"` |
+| Sharper picture (more Wi-Fi use) | `BITRATE=20M rokast start "Living Room"` |
+| Picture stutters on weak Wi-Fi | `BITRATE=6M rokast start "Living Room"` |
 | Fix sound that arrives late | `AUDIO_DELAY=-200 rokast start "Living Room"` |
 | Pick which monitor to mirror (X11) | `MONITOR=<name> rokast start "Living Room"` |
 

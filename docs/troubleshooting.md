@@ -8,6 +8,7 @@
 | `patched wpa_supplicant missing` | run `scripts/install` (or `scripts/build-supplicant`) |
 | `selftest` FAIL with `h264_vaapi` / `VAAPI` errors | install your GPU's VA-API driver (see [Limitations](compatibility.md)), or set `ENCODER=libx264` |
 | `doctor`: `h264_vaapi CBR encode failed` | the free Intel driver has no CBR. Install `intel-media-va-driver-non-free` (Debian/Ubuntu; the upstream project is intel-media-driver). Until then rokast uses CQP, or libx264 if that also fails |
+| Picture stutters, freezes or falls behind | The stream does not adapt to the link. Lower it from the default `12M`: `BITRATE=8M rokast start`, or less on weak or 2.4 GHz Wi-Fi (the app: the bitrate list). To keep it, set `BITRATE` in `rokast.conf` ([Usage](usage.md#configuration-configrokastrokastconf)) |
 | Picture lags (mouse feels late) | `ROKAST_TIMING=1 rokast start` prints where the time goes (see [Where the delay is](#where-the-delay-is)). `rokast doctor` warns when this computer and the TV's Wi-Fi Direct group are on different channels |
 | `doctor`: supplicant built from an older patch | an upgrade changed the patch; run `scripts/build-supplicant` |
 | `could not join the TV's Wi-Fi Direct group` | TV screen mirroring mode must be Prompt/Always allow; stand closer; retry |
