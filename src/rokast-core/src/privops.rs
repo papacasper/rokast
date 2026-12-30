@@ -17,6 +17,7 @@
 
 use crate::paths;
 use crate::proc;
+use crate::stop;
 use crate::{p2p, Env};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -1098,7 +1099,8 @@ struct AuthFail {
 }
 
 impl Session {
-    fn read_line(&mut self, deadline: Instant) -> Result<String, AuthFail> {
+    /// With `until_stop` it also gives up when rokast is told to stop (not in the clean-up, see `stop::clean_up`).
+    fn read_line(&mut self, deadline: Instant, until_stop: bool) -> Result<String, AuthFail> {
         loop {
             if let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
                 let line: Vec<u8> = self.pending.drain(..=i).collect();
@@ -1114,16 +1116,35 @@ impl Session {
                 Ok(0) => return Err(self.fail_closed()),
                 Ok(n) => self.pending.extend_from_slice(&tmp[..n]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
-                    if Instant::now() >= deadline {
-                        let _ = self.child.kill();
-                        let _ = self.child.wait();
-                        return Err(self.fail("helper: timed out waiting for authentication"));
+                    let stopped = until_stop && stop::no_question();
+                    if stopped || Instant::now() >= deadline {
+                        self.end();
+                        let why = if stopped { "stopped while" } else { "timed out" };
+                        return Err(self.fail(&format!("helper: {why} waiting for authentication")));
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => return Err(self.fail(&e.to_string())),
             }
         }
+    }
+
+    /// End the helper, or the program that still asks for the password. SIGTERM first: sudo switches the terminal's echo
+    /// off while it asks, and only on again when it can end by itself. SIGTERM again and again: while sudo checks a
+    /// password it only notes one, forgets it, and asks once more. A helper that pkexec has just started is root's: we may
+    /// not signal it, and a wait would not end, because it goes on until its stdin closes, which is when this session is
+    /// dropped.
+    fn end(&mut self) {
+        for _ in 0..20 {
+            // SAFETY: signalling our own child by its pid; `try_wait` has just said that it is not reaped.
+            if !matches!(self.child.try_wait(), Ok(None))
+                || unsafe { libc::kill(self.child.id() as libc::pid_t, libc::SIGTERM) } != 0
+            {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        proc::terminate(&mut self.child, Duration::ZERO);
     }
 
     fn fail(&mut self, message: &str) -> AuthFail {
@@ -1161,7 +1182,7 @@ impl Session {
             self.broken = true;
             return Err(format!("helper: {e}"));
         }
-        let raw = match self.read_line(Instant::now() + timeout + Duration::from_secs(2)) {
+        let raw = match self.read_line(Instant::now() + timeout + Duration::from_secs(2), false) {
             Ok(raw) => raw,
             Err(e) => {
                 self.broken = true; // timed out or cut off: the next line read could be this request's late answer
@@ -1188,6 +1209,10 @@ impl Session {
 
 fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, AuthFail> {
     let started = Instant::now();
+    if stop::no_question() {
+        let message = "helper: stopped before asking for the password".into();
+        return Err(AuthFail { code: None, message, elapsed: Duration::ZERO });
+    }
     let mut cmd = Command::new(if prefix.is_empty() { bin.as_os_str() } else { std::ffi::OsStr::new(&prefix[0]) });
     if !prefix.is_empty() {
         cmd.args(&prefix[1..]);
@@ -1229,11 +1254,10 @@ fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, Au
         Session { child, stdin, stdout, pending: Vec::new(), stderr, stderr_done, next_id: 1, broken: false };
     // The dialog can stay open while the user types. The loop returns as soon as the process exits, so a
     // missing agent does not wait this long.
-    match session.read_line(Instant::now() + Duration::from_secs(180)) {
+    match session.read_line(Instant::now() + Duration::from_secs(180), true) {
         Ok(line) if line.contains(r#""ready":true"#) => Ok(session),
         other => {
-            let _ = session.child.kill();
-            let _ = session.child.wait();
+            session.end();
             Err(match other {
                 Ok(_) => session.fail("helper: unexpected greeting"),
                 Err(mut e) => {
@@ -1332,7 +1356,10 @@ fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>)
             return Err(e.clone());
         }
         *guard = Some(spawn_helper(env).inspect_err(|e| {
-            let _ = REFUSED.set(e.clone());
+            // outside the clean-up, a failure while a stop is pending isn't remembered: the clean-up may ask, once
+            if !stop::no_question() {
+                let _ = REFUSED.set(e.clone());
+            }
         })?);
     }
     let session = guard.as_mut().unwrap();
@@ -1340,9 +1367,8 @@ fn with_session<T>(env: &Env, f: impl FnOnce(&mut Session) -> Result<T, String>)
         Ok(v) => Ok(v),
         Err(e) => {
             if session.broken {
-                let _ = session.child.kill();
-                let _ = session.child.wait();
-                *guard = None;
+                session.end();
+                *guard = None; // closes its stdin, which ends one that we may not signal
             } else if session.child.try_wait().ok().flatten().is_some() {
                 *guard = None;
             }

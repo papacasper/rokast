@@ -7,6 +7,11 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
   `--add-interface` and `--add-port` in one call, so port 7236 stayed closed. The new command makes a zone
   `rokast-mirror`, and it changes nothing when a zone of that name is there already.
+- **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
+  minutes. A stop now ends the start's question. A later one of the clean-up still waits for an answer, up to 3
+  minutes, and a second stop doesn't end it.
+- **Fix: rokast hung after an answer of its privileged helper that it could not read,** or that came too late. It now ends
+  with the error.
 
 ## 0.10.1-alpha.8
 

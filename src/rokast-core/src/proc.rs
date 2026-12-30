@@ -29,7 +29,8 @@ pub fn which(name: &str, env: &Env) -> Option<PathBuf> {
         .find(|p| p.is_file() && crate::paths::is_executable(p))
 }
 
-/// Wait for `child` at most `timeout`; None (and the child killed) if it ran over.
+/// Wait for `child` at most `timeout`; None (and the child killed) if it ran over. One that we may not kill is left
+/// running: a wait for it might not end.
 pub fn wait_for(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
     let end = Instant::now() + timeout;
     loop {
@@ -37,8 +38,9 @@ pub fn wait_for(child: &mut Child, timeout: Duration) -> Option<ExitStatus> {
             Ok(Some(st)) => return Some(st),
             Ok(None) if Instant::now() < end => std::thread::sleep(Duration::from_millis(20)),
             _ => {
-                let _ = child.kill();
-                let _ = child.wait();
+                if child.kill().is_ok() {
+                    let _ = child.wait();
+                }
                 return None;
             }
         }
@@ -75,17 +77,17 @@ pub fn run(argv: &[&str], envs: &[(&str, &str)], timeout: Duration) -> Option<Ou
     Some(Output { status: status?, stdout, stderr })
 }
 
-/// SIGTERM `child`, then SIGKILL if it is still there after `grace` (ffmpeg at the end of a session).
+/// SIGTERM `child`, then SIGKILL if it is still there after `grace` (ffmpeg at the end of a session). One that we may not
+/// signal is left alone, without a wait.
 pub fn terminate(child: &mut Child, grace: Duration) {
     if !matches!(child.try_wait(), Ok(None)) {
         return;
     }
     // SAFETY: signalling our own child, not yet reaped, by its pid.
-    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
-    if wait_for(child, grace).is_none() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) } != 0 {
+        return;
     }
+    wait_for(child, grace);
 }
 
 /// The pids of this user's processes whose program (the file name of argv[0]) is `name`.

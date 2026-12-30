@@ -53,11 +53,17 @@ pub(crate) fn plug(env: &Env) -> Result<(), String> {
     link::sudo_write(&c.dir.join("status").to_string_lossy(), "detect", env)
 }
 
-/// Unplug its screen. Nothing to do when the module is not loaded.
+/// Unplug its screen. Nothing to do when the module is not loaded, or when the screen is unplugged already, as after a
+/// `plug` that was refused: then nobody has to ask for the password.
 pub(crate) fn unplug(env: &Env) -> Result<(), String> {
-    match connector(Path::new(SYSFS)) {
-        Some(c) => link::sudo_write(&c.dir.join("status").to_string_lossy(), "off", env),
-        None => Ok(()),
+    unplug_in(Path::new(SYSFS), |status| link::sudo_write(&status.to_string_lossy(), "off", env))
+}
+
+/// Only "disconnected" is unplugged. X would find an "unknown" screen (loaded, not looked at yet) connected.
+fn unplug_in(sysfs: &Path, off: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    match connector(sysfs).map(|c| c.dir.join("status")) {
+        Some(s) if !fs::read_to_string(&s).is_ok_and(|t| t.trim() == "disconnected") => off(&s),
+        _ => Ok(()),
     }
 }
 
@@ -163,5 +169,14 @@ Provider 1: id: 0x357 cap: 0x2, Sink Output crtcs: 1 outputs: 1 name:modesetting
         let c = connector(&sys).unwrap();
         assert_eq!((c.id, c.connected), (Some(52), false));
         assert!(c.dir.ends_with("card0-Virtual-9"));
+
+        // the undo asks for the password only when there is a screen to unplug
+        let refuse = |_: &Path| Err("refused".to_string());
+        assert_eq!(unplug_in(&sys, refuse), Ok(()), "unplugged already");
+        for status in ["connected\n", "unknown\n"] {
+            fs::write(c.dir.join("status"), status).unwrap();
+            assert_eq!(unplug_in(&sys, refuse), Err("refused".into()), "{status}");
+        }
+        assert_eq!(unplug_in(t.path(), refuse), Ok(()), "not loaded");
     }
 }
