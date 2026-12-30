@@ -19,6 +19,8 @@ pub const VAAPI_CQP_QP: u8 = 23;
 /// Kernel UDP send buffer for the RTP socket. The default is ~200 KB, which at 4 Mbit/s is several hundred
 /// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
 pub const RTP_BUFFER_BYTES: u32 = 65_536;
+/// ffmpeg's `-force_key_frames`: a keyframe whenever a second has passed since the last forced one.
+const KEYFRAME_EVERY: &str = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+1))";
 
 /// `renderD128` style names from a `/dev/dri` listing -> full paths, in number order.
 pub fn render_nodes<S: AsRef<str>>(names: &[S]) -> Vec<String> {
@@ -658,7 +660,9 @@ fn level_flag(level: &str) -> &str {
 
 /// Negotiated + target -> ffmpeg argv.
 pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>, o: &Opts) -> Vec<String> {
-    let gop = n.fps.to_string(); // 1s GOP, and no B-frames below: a shorter GOP does not cut steady-state delay
+    // A keyframe every second of time, not every `fps` pictures: a still screen sends fewer of those, and nothing
+    // here can ask a running ffmpeg for one when the TV asks. -g is only the backstop behind it.
+    let gop = (n.fps * 2).to_string(); // 1s GOP, and no B-frames below: a shorter GOP does not cut steady-state delay
                                  // (the decoder shows each frame as it arrives) and spends bits on a weak link
     let display = o.display.split('.').next().unwrap_or(""); // ":0.0" (inherited $DISPLAY) -> ":0"
     let vaapi = o.encoder == "h264_vaapi";
@@ -797,6 +801,8 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             "0",
             "-x264-params",
             "aud=1",
+            "-forced-idr", // the timed keyframes (-force_key_frames) as IDR, not just I
+            "1",
         ]),
     }
     // On the output, so the encoder (not the raw/x11 input) is marked low-delay: no reordered frames.
@@ -813,7 +819,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     } else {
         add(&["-profile:v", if baseline { "baseline" } else { "high" }, "-level", level]);
     }
-    add(&["-g", &gop, "-keyint_min", &gop]);
+    add(&["-g", &gop, "-keyint_min", &gop, "-force_key_frames", KEYFRAME_EVERY]);
     if monitor.is_some() {
         add(&["-map", "1:a"]);
         if n.audio == "AAC" {

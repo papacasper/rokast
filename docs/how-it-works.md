@@ -129,8 +129,11 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    test's length, and 80 % of the full rate on X11.
    The video input queue is 2 packets, not the default 8. Wayland frames are already the negotiated
    size, so ffmpeg does not scale them a second time. The encode and RTP side is the same low-delay setup on X11:
-   no B-frames, no lookahead, a 1 second GOP (shorter does not cut steady-state delay when there are no B-frames, and
-   it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
+   no B-frames, no lookahead, a keyframe every second (shorter does not cut steady-state delay when there are no
+   B-frames, and it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
+   The keyframe is timed (`-force_key_frames`, IDR), not counted in pictures, with `-g` at two seconds' worth behind
+   it: a TV that asks for a keyframe (`wfd_idr_request`) is only answered "OK", because a running ffmpeg cannot be
+   asked for one, so it gets the next timed one, within a second even when few pictures are being sent.
    The muxer keeps ffmpeg's default interleaving: the sound's timestamps trail the picture's by about 110 ms, and a
    smaller cap (tried: 100 ms) sent packets out of order and the rtp muxer aborted. NVENC runs with `-delay 0
    -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. h264_vaapi
