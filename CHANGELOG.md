@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.10.1-alpha.8
 
 - **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the
   VA-API note gives AMD advice on an AMD GPU; a password prompt that nobody answers is not shown again (`doctor
