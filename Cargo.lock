@@ -773,7 +773,7 @@ dependencies = [
 
 [[package]]
 name = "rokast"
-version = "0.10.1-alpha.7"
+version = "0.10.1-alpha.8"
 dependencies = [
  "rokast-core",
  "serde_json",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "rokast-core"
-version = "0.10.1-alpha.7"
+version = "0.10.1-alpha.8"
 dependencies = [
  "flate2",
  "libc",
