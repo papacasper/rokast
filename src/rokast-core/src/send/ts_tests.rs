@@ -2,7 +2,9 @@ use super::*;
 use std::process::Command;
 
 /// (pid, starts a PES or section, continuity counter, the adaptation field, the payload) of each packet.
-fn split(ts: &[u8]) -> Vec<(u16, bool, u8, Vec<u8>, Vec<u8>)> {
+type Packet = (u16, bool, u8, Vec<u8>, Vec<u8>);
+
+fn split(ts: &[u8]) -> Vec<Packet> {
     assert_eq!(ts.len() % PACKET, 0);
     ts.chunks(PACKET)
         .map(|p| {
