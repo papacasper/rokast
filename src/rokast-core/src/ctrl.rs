@@ -58,7 +58,9 @@ fn no_ctrl_socket() -> String {
         "no wpa_supplicant control socket in {CTRL}: Wi-Fi is off or NetworkManager doesn't manage it (nmcli radio \
          wifi; nmcli device status), wpa_supplicant isn't running (NetworkManager has to use it, not iwd), or it was \
          started without a socket. For the last, add -O DIR={CTRL} to its ExecStart (sudo systemctl edit \
-         wpa_supplicant), then reboot"
+         wpa_supplicant), then reboot. On Fedora, instead put \
+         OTHER_ARGS=\"-s -O {CTRL}\" in /etc/sysconfig/wpa_supplicant, then: sudo systemctl restart wpa_supplicant \
+         NetworkManager"
     )
 }
 

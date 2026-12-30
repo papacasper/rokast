@@ -30,6 +30,10 @@ const REFIND: Duration = Duration::from_secs(5);
 /// group is on another channel (5180 MHz, for example) and is missed by that one scan is never seen by it again.
 const RESCAN: Duration = Duration::from_secs(8);
 const RESCAN_MAX: u32 = 3;
+/// How long a join gets before its log is read for scans the radio refused.
+const SCAN_CHECK: Duration = Duration::from_secs(6);
+/// What our supplicant logs when the driver is too busy to scan (issue #74: ath12k, the whole first attempt).
+const SCAN_BUSY: &str = "Scan trigger failed: ret=-16";
 /// Extra time for a join caught mid-way (2026-10-14: Living Room's WPS was ready only on the 2nd scan, ~15 s after
 /// the push, and the 4-way handshake finished 0.2 s after the old deadline, on every attempt).
 const JOIN_GRACE: Duration = Duration::from_secs(10);
@@ -486,7 +490,16 @@ fn attempt(
         probe_for(r, iface, ssid)?;
     }
     a.insert("pbc".into(), json!(log.t()));
-    r.wait_state(iface, "COMPLETED", timeout)
+    let t0 = Instant::now();
+    if r.wait_state(iface, "COMPLETED", timeout.min(SCAN_CHECK))? {
+        return Ok(true);
+    }
+    // only then, so a join that works is left alone: whatever discovery still runs on the P2P device is stopped
+    if r.own_log().contains(SCAN_BUSY) {
+        let _ = writeln!(std::io::stderr(), "p2p: the radio is too busy to scan, stopping discovery");
+        let _ = r.wpa(dev, &["p2p_stop_find"], false);
+    }
+    r.wait_state(iface, "COMPLETED", timeout.saturating_sub(t0.elapsed()))
 }
 
 fn details(label: &str, at: Option<PathBuf>) -> String {

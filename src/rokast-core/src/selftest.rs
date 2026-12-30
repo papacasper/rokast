@@ -233,9 +233,10 @@ pub fn run(
     if code != "0" {
         log(&format!("selftest: FAIL ffmpeg exited with {code} (its messages are above)"));
         if encoder.starts_with("h264_vaapi") {
-            log("selftest: hint: VAAPI needs your GPU's VA-API driver. On Intel the free build often cannot do \
-                 CBR; install the non-free intel-media-driver (Debian/Ubuntu: intel-media-va-driver-non-free). \
-                 ENCODER=libx264 works everywhere");
+            let advice = capture::vaapi_advice(choice.device.as_deref().unwrap_or(capture::VAAPI_DEVICE));
+            log(&format!(
+                "selftest: hint: VAAPI needs your GPU's VA-API driver. {advice} ENCODER=libx264 works everywhere"
+            ));
         }
         return Ok(false);
     }
