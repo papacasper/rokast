@@ -12,10 +12,10 @@
    # (older releases: dhcpcd5; newer: dhcpcd-base)
    # Fedora
    sudo dnf install git gcc make pkgconf ffmpeg iw dhcpcd wpa_supplicant libnl3-devel openssl-devel
-   # Wayland sessions additionally need GStreamer with PipeWire:
-   #   Arch/Manjaro:  sudo pacman -S --needed gstreamer gst-plugins-base gst-plugin-pipewire
-   #   Debian/Ubuntu: sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire
-   #   Fedora:        sudo dnf install gstreamer1 gstreamer1-plugins-base pipewire-gstreamer
+   # Wayland sessions additionally need GStreamer with PipeWire, and pw-dump to notice that a shared window changed size:
+   #   Arch/Manjaro:  sudo pacman -S --needed gstreamer gst-plugins-base gst-plugin-pipewire pipewire
+   #   Debian/Ubuntu: sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-base gstreamer1.0-pipewire pipewire-bin
+   #   Fedora:        sudo dnf install gstreamer1 gstreamer1-plugins-base pipewire-gstreamer pipewire-utils
    # plus your desktop's portal backend (usually already installed: xdg-desktop-portal-gnome / -kde / -wlr / -hyprland)
    # A git clone also needs Rust 1.92 or newer (cargo, from https://rustup.rs or your distro; the `cargo` package of
    # Debian 13 and Ubuntu 24.04 is older, see "Desktop app") and the GTK 4 dev files for the app (libgtk-4-dev /

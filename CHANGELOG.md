@@ -12,6 +12,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   minutes, and a second stop doesn't end it.
 - **Fix: rokast hung after an answer of its privileged helper that it could not read,** or that came too late. It now ends
   with the error.
+- **Fix: the picture on the TV could freeze when a shared window changed size on Wayland** (GitHub issue #22). rokast now
+  reads the size of the shared window with `pw-dump` (part of PipeWire's tools) and restarts the capture when the window
+  has a new size. The connection to the TV stays.
 
 ## 0.10.1-alpha.8
 
