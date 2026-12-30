@@ -5,7 +5,7 @@ use super::stream::Running;
 use crate::capture::Monitor;
 use crate::wfd::Negotiated;
 use std::net::SocketAddr;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -83,7 +83,7 @@ mod built {
     use crate::send::rtp::Sender;
     use crate::send::stream::Stream;
     use crate::send::ts::{Audio, Muxer};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::AtomicU64;
     use std::sync::Weak;
     use std::time::Duration;
 
@@ -167,14 +167,27 @@ pub fn record(ready: Ready, setup: &Setup, n: &Negotiated, seconds: u32) -> Resu
     let tv = std::net::UdpSocket::bind("127.0.0.1:0").map_err(said)?;
     tv.set_read_timeout(Some(Duration::from_millis(500))).map_err(said)?;
     let setup = Setup { tv: tv.local_addr().map_err(said)?, port: 0, ..setup.clone() };
+    // until the stream has ended and nothing more comes: a PipeWire source may take a while to give its first frame
+    let done = std::sync::Arc::new(AtomicBool::new(false));
+    let ended = done.clone();
     let receiver = std::thread::spawn(move || {
         let (mut got, mut buf) = (Vec::new(), [0; 2048]);
-        while let Ok((len, _)) = tv.recv_from(&mut buf) {
-            got.extend_from_slice(buf.get(12..len).unwrap_or(&[]));
+        loop {
+            match tv.recv_from(&mut buf) {
+                Ok((len, _)) => got.extend_from_slice(buf.get(12..len).unwrap_or(&[])),
+                Err(_) if ended.load(Ordering::Relaxed) => return got,
+                Err(_) => {}
+            }
         }
-        got
     });
-    let mut running = start(ready, &setup, n)?;
+    let started = start(ready, &setup, n);
+    let mut running = match started {
+        Ok(running) => running,
+        Err(why) => {
+            done.store(true, Ordering::Relaxed);
+            return Err(why);
+        }
+    };
     let t0 = Instant::now();
     let failed = loop {
         if let Err(e) = running.check(&|_| {}) {
@@ -186,6 +199,7 @@ pub fn record(ready: Ready, setup: &Setup, n: &Negotiated, seconds: u32) -> Resu
         std::thread::sleep(Duration::from_millis(100));
     };
     drop(running);
+    done.store(true, Ordering::Relaxed);
     let got = receiver.join().map_err(|_| "loopback: the receiver stopped")?;
     failed.map_or(Ok(got), Err)
 }

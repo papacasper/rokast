@@ -9,6 +9,8 @@ use rokast_core::send::stream::{Encoder, Stream};
 use rokast_core::send::ts::{Audio, Muxer};
 use rokast_core::wfd::Negotiated;
 use std::net::UdpSocket;
+use std::os::fd::IntoRawFd;
+use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -176,4 +178,60 @@ fn negotiated_mode(encoder: &'static str) {
     let ts = record(Ready { encoder, aac: false }, &setup, &n, 2).unwrap();
     assert!(ts.len() > 100_000, "{}", ts.len());
     assert!(ts.chunks(188).all(|p| p.len() == 188 && p[0] == 0x47));
+}
+
+/// A PipeWire stream as the portal hands it over (a connection and a node): run by tests/test_pipewire_capture.sh,
+/// which publishes colour bars and names the node here.
+#[test]
+fn a_pipewire_stream_is_captured() {
+    let Some(node) = std::env::var("ROKAST_TEST_PIPEWIRE_NODE").ok().and_then(|n| n.parse().ok()) else {
+        eprintln!("skipped: tests/test_pipewire_capture.sh runs this");
+        return;
+    };
+    let socket = std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap()).join("pipewire-0");
+    for encoder in encoders() {
+        // the pipeline takes the descriptor over, as it does the portal's
+        let fd = UnixStream::connect(&socket).unwrap().into_raw_fd();
+        let setup = Setup {
+            screen: Screen::Wayland { fd, node, virt: None },
+            sound: None,
+            audio_delay_ms: 0,
+            bitrate: 4_000_000,
+            port: 0,
+            tv: ([127, 0, 0, 1], 9).into(),
+            log_reports: false,
+            key: Default::default(),
+            link: None,
+        };
+        let n = Negotiated::new(1280, 720, 30, "high", "3.1", "LPCM", 0);
+        let ts = record(Ready { encoder, aac: false }, &setup, &n, 4).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("out.ts");
+        std::fs::write(&file, &ts).unwrap();
+        let probe = Command::new("ffprobe")
+            .args(["-v", "error", "-count_frames", "-show_entries", "stream=nb_read_frames,width,height"])
+            .args(["-of", "csv=p=0"])
+            .arg(&file)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&probe.stdout);
+        eprintln!("{encoder}: {} bytes, {said}{}", ts.len(), String::from_utf8_lossy(&probe.stderr));
+        // 30 a second however often the screen changes, less the time it takes to start
+        let frames: u32 = said.trim().split(',').filter_map(|v| v.parse().ok()).nth(2).unwrap_or(0);
+        assert!(said.starts_with("1280,720,") && frames > 90, "{said}");
+        let picture = Command::new("ffmpeg")
+            .args(["-v", "error", "-ss", "2", "-i"])
+            .arg(&file)
+            .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
+            .output()
+            .unwrap()
+            .stdout;
+        let bars: Vec<String> = (0..7)
+            .map(|i| {
+                let at = (300 * 1280 + (2 * i + 1) * 1280 / 14) * 3;
+                picture[at..at + 3].iter().map(|&v| if v > 128 { '1' } else { '0' }).collect()
+            })
+            .collect();
+        assert_eq!(bars, ["111", "110", "011", "010", "101", "100", "001"]);
+    }
 }
