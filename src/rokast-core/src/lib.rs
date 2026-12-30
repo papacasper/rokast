@@ -23,6 +23,7 @@ pub mod rtcp;
 pub mod rtsp;
 pub mod selftest;
 pub mod selfupdate;
+pub mod send;
 pub mod session;
 pub mod stop;
 pub mod timing;
