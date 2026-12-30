@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 
 pub type Conf = BTreeMap<String, String>;
 
-pub const DEFAULTS: [(&str, &str); 20] = [
+pub const DEFAULTS: [(&str, &str); 21] = [
     ("TARGET", ""),
     ("TV_MAC", ""),
     ("LINK", "direct"),
     ("BITRATE", "12M"),
+    ("SENDER", "ffmpeg"),
     ("ENCODER", "auto"),
     ("VAAPI_DEVICE", "auto"),
     ("AUDIO", "tv"),
@@ -90,13 +91,18 @@ pub fn audio_delay(value: &str) -> Result<i32, String> {
 /// BITRATE as ffmpeg reads it: 8M, 6000k or 8000000, from 100k to 100M. ffmpeg itself takes 0 and 200M, and says no to
 /// a word only when the stream starts.
 pub fn check_bitrate(value: &str) -> Result<(), String> {
+    bitrate(value).map(drop)
+}
+
+/// The same, in bits per second.
+pub fn bitrate(value: &str) -> Result<u64, String> {
     let v: String = value.split_whitespace().collect(); // ffmpeg reads "8 M" as 8M
     let (number, unit) = match v.strip_suffix(['k', 'K']) {
         Some(n) => (n, 1e3),
         None => v.strip_suffix('M').map_or((v.as_str(), 1.0), |n| (n, 1e6)),
     };
-    match number.parse::<f64>() {
-        Ok(n) if (1e5..=1e8).contains(&(n * unit)) => Ok(()),
+    match number.parse::<f64>().map(|n| n * unit) {
+        Ok(bits) if (1e5..=1e8).contains(&bits) => Ok(bits as u64),
         _ => Err(format!("BITRATE must be a rate like 8M or 6000k, from 100k to 100M (got {})", repr(value))),
     }
 }

@@ -45,6 +45,8 @@ pub struct Stream<E> {
     /// Added to the sound's time stamps (AUDIO_DELAY).
     audio_delay: i64,
     packets: Vec<u8>,
+    /// Log each receiver report (ROKAST_RTCP_LOG).
+    pub log_reports: bool,
 }
 
 impl<E: Encoder> Stream<E> {
@@ -60,10 +62,10 @@ impl<E: Encoder> Stream<E> {
             last_key: None,
             audio_delay: audio_delay_ms * 90,
             packets: Vec::new(),
+            log_reports: false,
         }
     }
 
-    #[cfg(all(test, feature = "own-sender"))]
     pub fn encoder_mut(&mut self) -> &mut E {
         &mut self.encoder
     }
@@ -94,8 +96,21 @@ impl<E: Encoder> Stream<E> {
         let mut new = slowest.and_then(|took| self.rate.sent(took));
         for event in self.sender.poll() {
             match event {
-                Event::Keyframe => self.want_key = true,
-                Event::Report { highest, lost } => new = self.rate.report(self.sender.highest(), highest, lost).or(new),
+                Event::Keyframe => {
+                    if self.log_reports {
+                        log("rtcp: the TV asks for a keyframe".into());
+                    }
+                    self.want_key = true;
+                }
+                Event::Report { highest, lost } => {
+                    if self.log_reports {
+                        log(format!(
+                            "rtcp: the TV reports: received up to {highest}, sent {}, lost {lost}",
+                            self.sender.highest()
+                        ));
+                    }
+                    new = self.rate.report(self.sender.highest(), highest, lost).or(new);
+                }
                 Event::Resent(n) => log(format!("send: {n} packets sent again")),
             }
         }

@@ -392,6 +392,25 @@ fn source_caps(size: &str, fps: u32) -> String {
     format!("{};{}", ask(",pixel-aspect-ratio=1/1"), ask(""))
 }
 
+/// pipewiresrc's settings.
+fn pipewire_args(fd: i32, node: u32, fps: u32) -> Vec<String> {
+    let mut v = Vec::new();
+    if fd >= 0 {
+        v.push(format!("fd={fd}")); // the portal's PipeWire remote; without one (Muffin) the user's own PipeWire
+    }
+    // keepalive: PipeWire only delivers frames on damage; after one frame period and 8 ms without one, resend the
+    // last, so a static screen keeps flowing at close to the full rate (41 ms at 30 fps, 24 at 60)
+    let keepalive = format!("keepalive-time={}", 1000 / fps.max(1) + 8);
+    v.extend([format!("path={node}"), "do-timestamp=true".into(), keepalive, "always-copy=true".into()]);
+    v
+}
+
+/// The same source for a pipeline in this process, in gst-launch words.
+pub fn source_words(fd: i32, node: u32, fps: u32, virt: Option<(u32, u32)>) -> String {
+    let size = virt.map(|(w, h)| format!(",width={w},height={h}")).unwrap_or_default();
+    format!("pipewiresrc {} ! capsfilter caps=\"{}\"", pipewire_args(fd, node, fps).join(" "), source_caps(&size, fps))
+}
+
 /// PipeWire stream -> raw I420 frames of exactly width x height on stdout, at most `fps` of them a second: one per
 /// screen update, as it happens. ffmpeg stamps them on arrival and sends them as they come (capture.rs). Nothing
 /// here retimes frames: a videorate here picked frames by arrival time in a thread that was also converting them,
@@ -440,17 +459,8 @@ pub fn gst_cmd(
     let mut v: Vec<String> = vec![
         "gst-launch-1.0".into(), "-q".into(), "pipewiresrc".into(),
     ];
-    if fd >= 0 {
-        v.push(format!("fd={fd}")); // the portal's PipeWire remote; without one (Muffin) the user's own PipeWire
-    }
-    // keepalive: PipeWire only delivers frames on damage; after one frame period and 8 ms without one, resend the
-    // last, so a static screen keeps flowing at close to the full rate (41 ms at 30 fps, 24 at 60)
-    let keepalive = format!("keepalive-time={}", 1000 / fps.max(1) + 8);
-    #[rustfmt::skip]
-    v.extend([
-        format!("path={node}"), "do-timestamp=true".into(), keepalive, "always-copy=true".into(),
-        "!".into(), source_caps(&size, fps), "!".into(),
-    ]);
+    v.extend(pipewire_args(fd, node, fps));
+    v.extend(["!".into(), source_caps(&size, fps), "!".into()]);
     v.extend(queue("qcap", 2, true));
     if convertscale {
         v.extend(["!", "videoconvertscale", "add-borders=true", "n-threads=4", "!"].map(String::from));
@@ -489,6 +499,13 @@ mod tests {
         assert!(cmd[q..q + 6].contains(&"name=qcap".to_string()));
         assert!(cmd.iter().any(|a| a == "name=qout"));
         assert!(cmd.iter().any(|a| a == "max-size-buffers=1"));
+    }
+
+    #[test]
+    fn the_in_process_source_has_the_same_settings() {
+        let words = source_words(7, 42, 30, None);
+        assert!(words.starts_with("pipewiresrc fd=7 path=42 do-timestamp=true keepalive-time=41 always-copy=true !"));
+        assert!(words.contains("capsfilter caps=\"video/x-raw,max-framerate=30/1,pixel-aspect-ratio=1/1;"));
     }
 
     #[test]

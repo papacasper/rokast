@@ -2,7 +2,7 @@
 
 Today rokast hands the whole stream to the `ffmpeg` command: capture, encode, MPEG-TS and RTP. Nothing can reach it
 while it runs, so rokast cannot send a keyframe when the TV asks, change the bitrate, or send a lost packet again. It
-also cannot make Wi-Fi Display's LPCM audio, which every TV must play: the ffmpeg fallback muxes it as private data.
+also cannot make Wi-Fi Display's LPCM audio, which every TV must play: with ffmpeg, a TV that takes only LPCM gets no sound.
 
 The new sender keeps all of that in rokast. The ffmpeg path stays the default until the new one has worked on real TVs.
 
@@ -18,8 +18,10 @@ The new sender keeps all of that in rokast. The ffmpeg path stays the default un
 | MPEG-TS muxer: H.264, AAC (ADTS), LPCM | `send/ts.rs` | nothing new |
 | RTP packets, sent-packet history, resend on NACK, reading RTCP | `send/rtp.rs` | nothing new |
 | Bitrate controller | `send/rate.rs` | nothing new |
-| What to send, from what the TV declares | `wfd.rs`, `send/select.rs` | nothing new |
+| What to send, from what the TV declares | `wfd.rs`, `rtsp.rs` | nothing new |
 | Capture and encode, in process | `send/gst.rs` | GStreamer, cargo feature `own-sender` |
+| The running stream: keyframes, bitrate, reports | `send/stream.rs` | nothing new |
+| `SENDER=own`, for `rokast start` and `selftest` | `send/own.rs` | |
 
 Capture and encode use GStreamer because rokast already uses it on Wayland and it covers every encoder: `nvh264enc`
 (NVIDIA), `vah264enc` / `vah264lpenc` (Intel, AMD), `x264enc` or `openh264enc` (software). In process (`appsrc`,
@@ -47,7 +49,7 @@ take:
 | Choice | From | Fallback |
 |---|---|---|
 | H.264 profile | `wfd_video_formats` profile bits: Constrained High if offered | Constrained Baseline |
-| Level | the level declared, no higher than the mode needs | 3.1 |
+| Level | the level declared, no higher than the mode needs; `BITRATE` is held within it | 3.1 |
 | Size and rate | CEA modes offered, `RES` / `FPS` first | 640x480 at 60 |
 | Audio | `wfd_audio_codecs`: AAC if offered and there is an encoder | LPCM 48 kHz stereo |
 | Bitrate | `BITRATE`; the controller only goes down from it and back | `BITRATE` |
@@ -67,6 +69,19 @@ Each stage is one commit with its tests; the clean-room note is re-read before e
 6. `SENDER=own` wired into `rokast start` and `selftest`, with the fallback to ffmpeg.
 
 Numbers that are not confirmed (history length, step sizes, send-time limits) are constants at the top of their file.
+
+## State
+
+All six stages are in. What has run, and what has not:
+
+- Tested: the muxer (decoded by ffmpeg), RTP, resend and RTCP over loopback, the rate controller, negotiation against
+  varied capability strings, and capture to loopback with `nvh264enc`, a test picture and a test tone as LPCM
+  (keyframes on request, live bitrate, level). Run these with `cargo test -p rokast-core --features own-sender`.
+- Not run: screen and sound capture (`ximagesrc`, `pulsesrc`, `pipewiresrc` were not installed), AAC (no encoder
+  installed), the VA, x264 and openh264 encoders, and any TV.
+
+Known limits: `VAAPI_DEVICE` is not applied (VA picks its own device); `ROKAST_TIMING` measures the ffmpeg path only;
+Windows also steers the bitrate from the Wi-Fi driver's own estimate of the link, which this has no equivalent of yet.
 
 ## Still needs real hardware
 

@@ -33,7 +33,7 @@ pub struct Plan {
     pub bitrate: u64,
 }
 
-fn have(element: &str) -> bool {
+pub fn have(element: &str) -> bool {
     gst::ElementFactory::find(element).is_some()
 }
 
@@ -147,6 +147,8 @@ impl Capture {
         let level = plan.level.clone();
         let capture = Capture { encoder: element("enc")?, name: encoder, level, video, audio, pipeline };
         capture.pipeline.set_state(gst::State::Playing).map_err(|_| capture.failure("it does not start"))?;
+        // a source that cannot be opened says so within this
+        capture.pipeline.state(gst::ClockTime::from_seconds(3)).0.map_err(|_| capture.failure("it does not start"))?;
         Ok(capture)
     }
 
@@ -212,7 +214,3 @@ impl Drop for Capture {
         let _ = self.pipeline.set_state(gst::State::Null);
     }
 }
-
-#[cfg(test)]
-#[path = "gst_tests.rs"]
-mod tests;

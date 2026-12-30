@@ -10,6 +10,7 @@ use rokast_core::fit::{self, Fitter};
 use rokast_core::link::{self, Radio, Wpa};
 use rokast_core::over_lan::{self, Announced, Door, Heard};
 use rokast_core::rtsp::{self, Source};
+use rokast_core::send::{own, stream::Running};
 use rokast_core::session::{self, Link};
 use rokast_core::stop::{self, Fail};
 use rokast_core::wayland::ScreenCast;
@@ -36,6 +37,19 @@ fn say(m: &str) {
 /// Over the home network: how long the TV may take to connect after it was told, and to play.
 const LAN_WAIT: Duration = Duration::from_secs(30);
 
+/// What is sending: ffmpeg, or rokast itself (SENDER=own).
+enum Sending {
+    Ffmpeg(Capture),
+    Own(Running),
+}
+
+/// What it takes to start sending, and the "streaming" detail that goes with it.
+enum Start {
+    /// ffmpeg's command, and gst's on Wayland.
+    Ffmpeg(Vec<String>, Option<(Vec<String>, i32)>, String),
+    Own(own::Ready, Box<(own::Setup, Negotiated)>, String),
+}
+
 /// How the session gets to the TV.
 #[derive(Clone, Copy, PartialEq)]
 enum Way {
@@ -57,10 +71,11 @@ struct RealLink<'a> {
     rc: capture::RateControl,
     vaapi_device: String, // the render node the encoder probe used
     cast: Option<&'a ScreenCast>,
-    router: Router,     // its Drop restores the sound in any exit path
-    fitter: Fitter,     // and this one the screen mode
-    extender: Extender, // and this one the TV screen (SCREEN=extend)
-    lost: bool,         // the last stream lost ffmpeg while the TV played (session.rs joins again)
+    own: Option<own::Ready>, // SENDER=own, and it can run here
+    router: Router,          // its Drop restores the sound in any exit path
+    fitter: Fitter,          // and this one the screen mode
+    extender: Extender,      // and this one the TV screen (SCREEN=extend)
+    lost: bool,              // the last stream lost ffmpeg while the TV played (session.rs joins again)
 }
 
 impl RealLink<'_> {
@@ -152,7 +167,8 @@ impl Link for RealLink<'_> {
         let mut lease: Option<Receiver<_>> = Some(rx);
         let mut deadline: Option<Instant> = None;
         // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
-        let ff: RefCell<Option<(Capture, String)>> = RefCell::new(None);
+        let ff: RefCell<Option<(Sending, String)>> = RefCell::new(None);
+        let own_failed = Cell::new(false); // then ffmpeg, also for this PLAY's successors
         let rtcp_log: RefCell<Option<rtcp::Watch>> = RefCell::new(None); // ROKAST_RTCP_LOG
         let lost = Cell::new(false);
         let mut poll = |playing: bool| -> Result<(), Fail> {
@@ -178,20 +194,32 @@ impl Link for RealLink<'_> {
                 say("wfd: the TV paused: nothing is sent until it plays again");
                 status("waiting", "");
             }
-            if let Some((capture, streaming)) = ff.borrow_mut().as_mut() {
-                match capture.check() {
-                    Ok(None) => {}
-                    Ok(Some(why)) => {
-                        status("restarting", &format!("the screen capture: {why}"));
-                        status("streaming", streaming);
+            if let Some((sending, streaming)) = ff.borrow_mut().as_mut() {
+                match sending {
+                    Sending::Ffmpeg(capture) => {
+                        match capture.check() {
+                            Ok(None) => {}
+                            Ok(Some(why)) => {
+                                status("restarting", &format!("the screen capture: {why}"));
+                                status("streaming", streaming);
+                            }
+                            Err(e) => {
+                                lost.set(true); // session.rs joins the TV again
+                                return Err(e.into());
+                            }
+                        }
+                        if let Some(watch) = rtcp_log.borrow_mut().as_mut() {
+                            watch.poll(capture.ffmpeg_pid(), &say);
+                        }
                     }
-                    Err(e) => {
-                        lost.set(true); // session.rs joins the TV again
-                        return Err(e.into());
+                    Sending::Own(running) => {
+                        if let Err(e) = running.check(&say) {
+                            say(&format!("sender: {e}; ffmpeg from now on"));
+                            own_failed.set(true);
+                            lost.set(true);
+                            return Err(e.into());
+                        }
                     }
-                }
-                if let Some(watch) = rtcp_log.borrow_mut().as_mut() {
-                    watch.poll(capture.ffmpeg_pid(), &say);
                 }
             }
             if let Some(rx) = &lease {
@@ -227,28 +255,40 @@ impl Link for RealLink<'_> {
         let (conf, geometry, env, cast) = (self.conf, self.geometry.clone(), &self.radio.env, self.cast);
         let (router, fitter, extender) = (&mut self.router, &mut self.fitter, &mut self.extender);
         let tv = self.target.clone();
-        // ffmpeg's command (and gst's, on Wayland) and the status line, kept for a PLAY after a PAUSE: the screen and
-        // sound are set up once
-        type Stream = (Vec<String>, Option<(Vec<String>, i32)>, String);
-        let mut prepared: Option<Stream> = None;
-        let begin = |(cmd, feeder, what): &Stream| -> Result<(), String> {
+        // what starts the sending, kept for a PLAY after a PAUSE: the screen and sound are set up once
+        let mut prepared: Option<Start> = None;
+        let own = self.own;
+        let key = std::sync::Arc::<std::sync::atomic::AtomicBool>::default(); // the TV asks for a keyframe
+        let begin = |start: &Start| -> Result<(), String> {
             // one stream at a time: the old one holds the port the new one sends from
             drop(ff.borrow_mut().take());
-            let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone())
-                .map_err(|e| format!("ffmpeg: {e}"))?;
-            *ff.borrow_mut() = Some((capture, what.clone()));
+            let (sending, what) = match start {
+                Start::Ffmpeg(cmd, feeder, what) => {
+                    let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone())
+                        .map_err(|e| format!("ffmpeg: {e}"))?;
+                    (Sending::Ffmpeg(capture), what)
+                }
+                Start::Own(ready, plan, what) => (Sending::Own(own::start(*ready, &plan.0, &plan.1)?), what),
+            };
+            *ff.borrow_mut() = Some((sending, what.clone()));
             status("streaming", what);
             Ok(())
         };
+        let idr = key.clone();
         let mut on_play = |n: &Negotiated, ip: &str, port: u16| -> Result<(), String> {
-            if rtcp::enabled(env) {
+            if rtcp::enabled(env) && own.is_none() {
                 *rtcp_log.borrow_mut() = ip.parse().ok().map(|tv| rtcp::Watch::new(tv, port));
             }
-            if let Some(stream) = &prepared {
-                return begin(stream);
+            if let Some(start) = &prepared {
+                return begin(start);
             }
             // route only now: the laptop keeps its sound until the TV actually plays
-            let source = if n.audio == "AAC" { router.route()? } else { None };
+            // the own sender makes LPCM and, with an encoder for it, AAC; ffmpeg only AAC
+            let ours = own.filter(|r| r.aac || n.audio != "AAC");
+            let source = if n.audio == "AAC" || ours.is_some() { router.route()? } else { None };
+            if n.audio != "AAC" && ours.is_none() {
+                say("audio: the TV takes only LPCM, which needs SENDER=own: no sound");
+            }
             if let Some(s) = &source {
                 say(&format!("audio: AUDIO={} recording {s}", router.kind));
             }
@@ -298,44 +338,74 @@ impl Link for RealLink<'_> {
                 }
             }
             let geometry = capture::on_screen(geometry, &conf["DISPLAY"], env);
-            let opts = Opts {
-                display: conf["DISPLAY"].clone(),
-                encoder: conf["ENCODER"].clone(),
-                bitrate: conf["BITRATE"].clone(),
-                audio,
-                monitor: source,
-                audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"]).unwrap_or(0),
-                source: if cast.is_some() { "raw" } else { "x11" }.into(),
-                old_ffmpeg: !capture::has_fps_mode(),
-                input_queue: capture::input_queue_ok(),
-                out: None,
-                seconds: None,
-                geometry,
-                rc: self.rc,
-                vaapi_device: self.vaapi_device.clone(),
-                timing: rokast_core::timing::enabled(&self.radio.env),
-            };
-            let cmd = capture::build_cmd(&sent, Some(ip), Some(port), &opts);
-            let feeder = cast.map(|c| {
-                let convertscale = rokast_core::wayland::has_videoconvertscale();
-                let gst = rokast_core::wayland::gst_cmd(
-                    c.raw_fd(),
-                    c.node,
-                    n.width,
-                    n.height,
-                    sent.fps,
-                    c.virt,
-                    convertscale,
-                );
-                (gst, c.raw_fd())
-            });
-            if let Some((argv, _)) = &feeder {
-                say(&format!("gst: {}", argv.join(" ")));
+            let a = if source.is_some() { n.audio.as_str() } else { "no audio" };
+            let what = format!("{}x{}@{} {a}", n.width, n.height, sent.fps);
+            let audio_delay_ms = conf::audio_delay(&conf["AUDIO_DELAY"]).unwrap_or(0);
+            if let Some(ready) = ours {
+                let screen = match cast {
+                    Some(c) => own::Screen::Wayland { fd: c.raw_fd(), node: c.node, virt: c.virt },
+                    None => own::Screen::X11 { display: conf["DISPLAY"].clone(), monitor: geometry.clone() },
+                };
+                let setup = own::Setup {
+                    screen,
+                    sound: source.clone(),
+                    audio_delay_ms,
+                    bitrate: conf::bitrate(&conf["BITRATE"])?,
+                    port,
+                    tv: std::net::SocketAddr::new(ip.parse().map_err(|e| format!("TV address {ip}: {e}"))?, n.rtp_port),
+                    log_reports: rtcp::enabled(env),
+                    key: idr.clone(),
+                };
+                say(&format!("sender: rokast's own, {}", ready.encoder));
+                match begin(&Start::Own(ready, Box::new((setup.clone(), sent.clone())), what.clone())) {
+                    Ok(()) => {
+                        prepared = Some(Start::Own(ready, Box::new((setup, sent.clone())), what.clone()));
+                        *played = true;
+                    }
+                    Err(e) => say(&format!("sender: {e}; using ffmpeg")),
+                }
             }
-            say(&format!("ffmpeg: {}", cmd.join(" ")));
-            *played = true;
-            let a = if audio { n.audio.as_str() } else { "no audio" };
-            begin(prepared.insert((cmd, feeder, format!("{}x{}@{} {a}", n.width, n.height, sent.fps))))?;
+            if prepared.is_none() {
+                // ffmpeg makes no LPCM
+                let audio = audio && n.audio == "AAC";
+                let opts = Opts {
+                    display: conf["DISPLAY"].clone(),
+                    encoder: conf["ENCODER"].clone(),
+                    bitrate: conf["BITRATE"].clone(),
+                    audio,
+                    monitor: source.filter(|_| audio),
+                    audio_delay_ms,
+                    source: if cast.is_some() { "raw" } else { "x11" }.into(),
+                    old_ffmpeg: !capture::has_fps_mode(),
+                    input_queue: capture::input_queue_ok(),
+                    out: None,
+                    seconds: None,
+                    geometry,
+                    rc: self.rc,
+                    vaapi_device: self.vaapi_device.clone(),
+                    timing: rokast_core::timing::enabled(&self.radio.env),
+                };
+                let cmd = capture::build_cmd(&sent, Some(ip), Some(port), &opts);
+                let feeder = cast.map(|c| {
+                    let convertscale = rokast_core::wayland::has_videoconvertscale();
+                    let gst = rokast_core::wayland::gst_cmd(
+                        c.raw_fd(),
+                        c.node,
+                        n.width,
+                        n.height,
+                        sent.fps,
+                        c.virt,
+                        convertscale,
+                    );
+                    (gst, c.raw_fd())
+                });
+                if let Some((argv, _)) = &feeder {
+                    say(&format!("gst: {}", argv.join(" ")));
+                }
+                say(&format!("ffmpeg: {}", cmd.join(" ")));
+                *played = true;
+                begin(prepared.insert(Start::Ffmpeg(cmd, feeder, what)))?;
+            }
             // it played: remember it, so it can be mirrored to again by name, off the LAN, without typing its MAC
             let known = rokast_core::known::path_beside(&conf["_file"]);
             match rokast_core::known::remember(&known, &tv) {
@@ -359,6 +429,8 @@ impl Link for RealLink<'_> {
         let prefs = conf["RES"].split(',').map(|p| p.trim().to_string()).collect();
         let mut src = Source::new(prefs, &say);
         src.log_requests = rtcp::enabled(env);
+        src.aac = own.is_none_or(|r| r.aac);
+        src.idr = key;
         let only = over_lan.then_some(self.target.ip.as_str()); // others on the home network can reach the port too
         let res = src.accept(&l, only, &came, &mut poll).and_then(|sink| {
             if over_lan {
@@ -369,6 +441,9 @@ impl Link for RealLink<'_> {
         self.unheard = over_lan && !came.get();
         drop(ff); // stops the capture
         self.lost = lost.get();
+        if own_failed.get() {
+            self.own = None;
+        }
         self.router.restore(); // before a retry joins again, and so the laptop has its sound back at once
         self.fitter.restore();
         self.extender.restore();
@@ -444,6 +519,16 @@ fn steps(
         over_lan::route(&target.ip, &ctx.env)?; // a second round would not find it either
     }
     stop::check()?;
+    let own = match own::chosen(&conf["SENDER"])? {
+        true => match own::check(&conf["ENCODER"], mode == "wayland") {
+            Ok(ready) => Some(ready),
+            Err(why) => {
+                say(&format!("sender: not rokast's own ({why}); using ffmpeg"));
+                None
+            }
+        },
+        false => None,
+    };
     let enc = capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"])?; // probe before joining: the TV's RTSP window is short
     if let Some(note) = &enc.note {
         say(note);
@@ -525,6 +610,7 @@ fn steps(
         rc: enc.rc,
         vaapi_device: enc.device.clone().unwrap_or_else(|| capture::VAAPI_DEVICE.into()),
         cast: cast.as_ref(),
+        own,
         router,
         fitter,
         extender,

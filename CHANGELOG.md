@@ -4,6 +4,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Experimental: rokast's own sender (`SENDER=own`)**, for builds with `--features own-sender` (GStreamer). It
+  captures and encodes in rokast's own process, so it can make a keyframe when the TV asks, lower and raise the bitrate
+  while it runs, send lost packets again, and send LPCM sound to a TV that takes no AAC. Not yet tried on a TV; ffmpeg
+  stays the default and takes over when the own sender cannot run. See `docs/plan-own-sender.md`.
 - **A second keyframe half a second after the picture starts**, for a TV that was not ready for the first one.
 - **A TV that offers both H.264 profiles now gets Constrained High instead of Constrained Baseline**, with CABAC (also
   from libx264): a better picture for the same bitrate. Every codec entry a TV lists is read, not only the first.

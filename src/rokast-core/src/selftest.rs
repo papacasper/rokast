@@ -3,6 +3,7 @@
 use crate::capture::{self, Opts};
 use crate::conf::{self, Conf};
 use crate::pyfmt::{py_str, repr};
+use crate::send::own;
 use crate::wfd::Negotiated;
 use crate::{proc, wayland, Env};
 use serde_json::Value;
@@ -152,6 +153,16 @@ pub fn run(
         return Err("ffprobe not found (it comes with ffmpeg)".into());
     }
     let n = negotiated(&conf["RES"])?;
+    let own = match own::chosen(&conf["SENDER"])? {
+        true => match own::check(&conf["ENCODER"], mode == "wayland") {
+            Ok(ready) => Some(ready),
+            Err(why) => {
+                log(&format!("selftest: not the own sender ({why}); using ffmpeg"));
+                None
+            }
+        },
+        false => None,
+    };
     let choice = capture::pick_encoder(&conf["ENCODER"], &conf["VAAPI_DEVICE"])?;
     if let Some(note) = &choice.note {
         log(note);
@@ -199,6 +210,37 @@ pub fn run(
         None => capture::monitor_geometry(&capture::x11_monitors(&conf["DISPLAY"], env), &conf["MONITOR"])?,
     };
     let geometry = capture::on_screen(geometry, &conf["DISPLAY"], env);
+    if let Some(ready) = own {
+        let screen = match &cast {
+            Some(c) => own::Screen::Wayland { fd: c.raw_fd(), node: c.node, virt: c.virt },
+            None => own::Screen::X11 { display: conf["DISPLAY"].clone(), monitor: geometry },
+        };
+        // AAC if there is an encoder for it, else LPCM, which ffprobe lists without a name
+        let n = Negotiated { audio: if ready.aac { "AAC" } else { "LPCM" }.into(), ..n };
+        log(&format!("selftest: own sender, {}, {} audio", ready.encoder, n.audio));
+        let setup = own::Setup {
+            screen,
+            sound: monitor.clone(),
+            audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"])?,
+            bitrate: conf::bitrate(&conf["BITRATE"])?,
+            port: 0,
+            tv: ([127, 0, 0, 1], 9).into(), // record() puts its own
+            log_reports: false,
+            key: Default::default(),
+        };
+        let ts = own::record(ready, &setup, &n, seconds);
+        drop(cast);
+        let ts = match ts {
+            Ok(ts) => ts,
+            Err(why) => {
+                log(&format!("selftest: FAIL {why}"));
+                return Ok(false);
+            }
+        };
+        fs::write(&out, ts).map_err(|e| format!("{out}: {e}"))?;
+        let audio = monitor.as_ref().map(|_| n.audio.as_str());
+        return judge(&out, &n, seconds, audio, mode == "wayland", log);
+    }
     let opts = Opts {
         display: conf["DISPLAY"].clone(),
         encoder: encoder.clone(),
@@ -239,7 +281,19 @@ pub fn run(
         }
         return Ok(false);
     }
-    let pc = probe_cmd(&out);
+    judge(&out, &n, seconds, monitor.as_ref().map(|_| "AAC"), mode == "wayland", log)
+}
+
+/// Look at what was written with ffprobe and say whether it passes. `audio`: the sound that should be in it.
+fn judge(
+    out: &str,
+    n: &Negotiated,
+    seconds: u32,
+    audio: Option<&str>,
+    wayland: bool,
+    log: &dyn Fn(&str),
+) -> Result<bool, String> {
+    let pc = probe_cmd(out);
     let argv: Vec<&str> = pc.iter().map(String::as_str).collect();
     let r = proc::run(&argv, &[], Duration::from_secs(60)).ok_or("ffprobe did not finish")?;
     if !r.ok() {
@@ -247,7 +301,11 @@ pub fn run(
         return Ok(false);
     }
     let probe: Value = serde_json::from_str(&r.stdout).map_err(|e| e.to_string())?;
-    let problems = check(&probe, &n, seconds, monitor.is_some(), mode == "wayland");
+    let mut problems = check(&probe, n, seconds, audio == Some("AAC"), wayland);
+    // ffprobe does not know Wi-Fi Display's LPCM: all it can show is that there is a second stream
+    if audio == Some("LPCM") && streams(&probe).len() < 2 {
+        problems.push("no audio stream".into());
+    }
     for p in &problems {
         log(&format!("selftest: FAIL {p}"));
     }

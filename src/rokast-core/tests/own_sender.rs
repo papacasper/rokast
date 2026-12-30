@@ -1,8 +1,13 @@
-//! A test picture and tone through the real encoder of this machine, over loopback, decoded by ffmpeg.
-use super::*;
-use crate::send::rtp::Sender;
-use crate::send::stream::Stream;
-use crate::send::ts::{Audio, Muxer};
+//! The own sender with this machine's encoder: a test picture and tone over loopback, decoded by ffmpeg. A test binary
+//! of its own, so that the encoding does not slow the unit tests that keep time.
+#![cfg(feature = "own-sender")]
+
+use rokast_core::send::gst::{has_aac, pick_encoder, Capture, Plan};
+use rokast_core::send::own::{record, Ready, Screen, Setup};
+use rokast_core::send::rtp::Sender;
+use rokast_core::send::stream::{Encoder, Stream};
+use rokast_core::send::ts::{Audio, Muxer};
+use rokast_core::wfd::Negotiated;
 use std::net::UdpSocket;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -137,4 +142,27 @@ fn the_bitrate_changes_while_it_runs_and_the_level_stays_within_the_negotiated_o
     eprintln!("{encoder}: {rate} bit/s, level_idc {level}");
     assert!((1..=31).contains(&level), "{level}");
     assert!(rate < 17_000_000, "{rate}");
+}
+
+/// From the negotiated mode to a transport stream, without a screen to capture.
+#[test]
+fn a_negotiated_mode_is_recorded_over_loopback() {
+    let Ok(encoder) = pick_encoder("auto") else {
+        eprintln!("skipped: no GStreamer H.264 encoder");
+        return;
+    };
+    let setup = Setup {
+        screen: Screen::Source("videotestsrc is-live=true".into()),
+        sound: None,
+        audio_delay_ms: 0,
+        bitrate: 4_000_000,
+        port: 0,
+        tv: ([127, 0, 0, 1], 9).into(),
+        log_reports: false,
+        key: Default::default(),
+    };
+    let n = Negotiated::new(1280, 720, 30, "high", "3.1", "LPCM", 0);
+    let ts = record(Ready { encoder, aac: false }, &setup, &n, 2).unwrap();
+    assert!(ts.len() > 100_000, "{}", ts.len());
+    assert!(ts.chunks(188).all(|p| p.len() == 188 && p[0] == 0x47));
 }

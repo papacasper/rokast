@@ -47,6 +47,7 @@ file.
 | `NAME` | this computer's name | Name the TV shows for this computer (max 32 bytes) |
 | `RES` | `1080p30,720p60,720p30` | Preference order; the best mode the TV supports is used |
 | `BITRATE` | `12M` | Video bitrate, from `100k` to `100M`. It does not adapt to the link: if the picture stutters or falls behind, set `8M` (the earlier default) or lower |
+| `SENDER` | `ffmpeg` | Experimental: `own` uses rokast's own sender, which can send a keyframe when the TV asks, change the bitrate while it runs, send lost packets again and send LPCM sound. Needs a build with `--features own-sender`; otherwise `ffmpeg` is used ([plan](plan-own-sender.md)) |
 | `ENCODER` | `auto` | `auto`, `h264_nvenc`, `h264_vaapi`, `libx264` or `libopenh264` (Fedora's `ffmpeg-free`) |
 | `VAAPI_DEVICE` | `auto` | GPU for `h264_vaapi`: `auto` tries each `/dev/dri/renderD*` and uses the first that encodes (`rokast doctor` names it); or one node, e.g. `/dev/dri/renderD129` |
 | `AUDIO` | `tv` | Where the sound goes (see [Sound](#sound)): `tv` (only the TV; `1` means the same), `both` (TV and this computer), `off`, `app:<name>` (one app only), `device:<output>` (what plays on that output) |

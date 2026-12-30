@@ -16,7 +16,9 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::FromRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TICK: Duration = Duration::from_millis(100);
@@ -116,6 +118,8 @@ pub struct Source<'a> {
     pub negotiated: Option<Negotiated>,
     /// Log the TV's keyframe requests (ROKAST_RTCP_LOG); they are answered the same either way.
     pub log_requests: bool,
+    /// Set when the TV asks for a keyframe, for a sender that can make one.
+    pub idr: Arc<AtomicBool>,
     /// Whether there is an AAC encoder; without one a sink that offers LPCM gets LPCM.
     pub aac: bool,
     keepalive: (Duration, Duration), // the first, then each next (tests shorten them)
@@ -133,6 +137,7 @@ impl<'a> Source<'a> {
             local_ip: String::new(),
             negotiated: None,
             log_requests: false,
+            idr: Arc::default(),
             aac: true,
             keepalive: (FIRST_KEEPALIVE, KEEPALIVE),
         }
@@ -527,8 +532,11 @@ impl<'a> Source<'a> {
             }
             _ => {
                 // GET/SET_PARAMETER (keepalive, IDR request)
+                if m.body.contains("wfd_idr_request") {
+                    self.idr.store(true, Ordering::Relaxed);
+                }
                 if self.log_requests && m.body.contains("wfd_idr_request") {
-                    (self.log)("wfd: the TV asks for a keyframe (wfd_idr_request); the next timed one answers it");
+                    (self.log)("wfd: the TV asks for a keyframe (wfd_idr_request)");
                 }
                 let session = [("Session", self.session.clone())];
                 self.respond(c, m, if c.set_up { &session } else { &[] })?
