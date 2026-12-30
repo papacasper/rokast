@@ -560,6 +560,22 @@ fn a_new_size_starts_a_running_capture_again() {
     }
 }
 
+/// The window has another size for a moment and then the old one again: gst can stand after that as well.
+#[test]
+fn a_size_that_goes_back_starts_a_running_capture_again_once() {
+    let gst = sh("exec sleep 60".into());
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
+    let mut sizes = [(1280, 720), (1000, 600), (1280, 720), (1280, 720), (1280, 720)].into_iter();
+    c.read_size = Box::new(move || Poll::Ready(sizes.next()));
+    let mut read = || {
+        c.size_read = Instant::now() - SIZE_EVERY;
+        c.check()
+    };
+    assert_eq!((read(), read()), (Ok(None), Ok(None)), "one reading of the other size");
+    assert_eq!(read(), Ok(Some("the shared window is now 1280x720".into())));
+    assert_eq!((read(), read()), (Ok(None), Ok(None)));
+}
+
 /// The new size that ended gst is not a reason for a second restart.
 #[test]
 fn a_capture_that_ended_for_a_new_size_is_started_again_once() {
@@ -653,7 +669,8 @@ fn size_watch_waits_for_a_settled_new_size() {
     assert_eq!(w.changed(None), None);
     assert_eq!(w.changed(big), big, "twice the same");
     assert_eq!(w.changed(small), None);
-    assert_eq!(w.changed(big), None, "went back before it settled");
+    assert_eq!(w.changed(big), big, "went back before it settled");
+    assert_eq!(w.changed(big), None, "said once");
     assert_eq!(w.changed(small), None);
     assert_eq!(w.changed(small), small);
 }

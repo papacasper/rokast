@@ -471,7 +471,8 @@ impl Restarts {
 const SIZE_EVERY: Duration = Duration::from_millis(400);
 
 /// Tells when the shared stream has a new size for good: two readings in a row that agree and differ from the size the
-/// running capture was started with (a resize animation passes through many sizes).
+/// running capture was started with (a resize animation passes through many sizes). A size that was away and is back
+/// counts too: gst can have stopped at the one in between.
 #[derive(Default)]
 struct SizeWatch {
     current: Option<(u32, u32)>, // None: the next reading is it
@@ -484,7 +485,7 @@ impl SizeWatch {
         let now = now?;
         let current = *self.current.get_or_insert(now);
         if now == current {
-            self.pending = None;
+            return self.pending.take().map(|_| now);
         } else if self.pending.replace(now) == Some(now) {
             *self = SizeWatch { current: Some(now), pending: None };
             return Some(now);
