@@ -7,6 +7,7 @@ pub mod conf;
 pub mod ctrl;
 pub mod edid;
 pub mod extend;
+pub mod firewall;
 pub mod fit;
 pub mod joinlog;
 pub mod known;
@@ -25,6 +26,7 @@ pub mod session;
 pub mod stop;
 pub mod timing;
 pub mod update;
+mod virt;
 pub mod wayland;
 pub mod wfd;
 

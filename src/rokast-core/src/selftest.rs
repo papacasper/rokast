@@ -19,6 +19,9 @@ pub const MODES: [(&str, (u32, u32, u32)); 5] = [
 ];
 /// Share of fps * seconds that must arrive (x11grab/portal can drop a few at start).
 pub const MIN_FRAMES: f64 = 0.8;
+/// The same on Wayland, in pictures a second. A desktop sends nothing new while the screen is still, and then only
+/// `keepalive-time` repeats the picture: 4 to 7 times a second on a headless GNOME.
+pub const MIN_WAYLAND_FPS: u32 = 2;
 
 /// What a Roku would most likely negotiate: the first known entry of RES ("1080p30,720p60,..."), High profile,
 /// level 4.2 for 1080p60 else 4.0.
@@ -36,7 +39,7 @@ pub fn negotiated(res: &str) -> Result<Negotiated, String> {
 pub fn probe_cmd(path: &str) -> Vec<String> {
     ["ffprobe", "-v", "error", "-count_frames", "-show_entries"]
         .into_iter()
-        .chain(["stream=codec_type,codec_name,width,height,nb_read_frames", "-of", "json", path])
+        .chain(["stream=codec_type,codec_name,width,height,start_time,duration,nb_read_frames", "-of", "json", path])
         .map(String::from)
         .collect()
 }
@@ -50,7 +53,7 @@ fn of_type(s: &Value, t: &str) -> bool {
 }
 
 /// ffprobe JSON + expectations -> list of problems (empty = pass).
-pub fn check(probe: &Value, n: &Negotiated, seconds: u32, audio: bool) -> Vec<String> {
+pub fn check(probe: &Value, n: &Negotiated, seconds: u32, audio: bool, wayland: bool) -> Vec<String> {
     let st = streams(probe);
     let Some(v) = st.iter().find(|s| of_type(s, "video")) else {
         return vec!["no video stream in the output".into()];
@@ -69,9 +72,22 @@ pub fn check(probe: &Value, n: &Negotiated, seconds: u32, audio: bool) -> Vec<St
         Some(Value::Number(x)) => x.as_i64().unwrap_or(0),
         _ => 0,
     };
-    let want = (f64::from(n.fps * seconds) * MIN_FRAMES) as i64;
-    if frames < want {
-        problems.push(format!("only {frames} frames in {seconds}s, expected at least {want} ({} fps)", n.fps));
+    if wayland {
+        let want = i64::from(MIN_WAYLAND_FPS * seconds);
+        if frames < want {
+            problems.push(format!("only {frames} frames in {seconds}s, expected at least {want} (still screen)"));
+        }
+        // the count alone would pass a capture that sends the full rate and then stops
+        let time = |k: &str| v.get(k).and_then(Value::as_str).and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+        let end = time("start_time") + time("duration");
+        if end < f64::from(seconds) * MIN_FRAMES {
+            problems.push(format!("the picture stopped after {end:.1}s of {seconds}s"));
+        }
+    } else {
+        let want = (f64::from(n.fps * seconds) * MIN_FRAMES) as i64;
+        if frames < want {
+            problems.push(format!("only {frames} frames in {seconds}s, expected at least {want} ({} fps)", n.fps));
+        }
     }
     if audio && !st.iter().any(|s| of_type(s, "audio")) {
         problems
@@ -182,6 +198,7 @@ pub fn run(
         Some(_) => None,
         None => capture::monitor_geometry(&capture::x11_monitors(&conf["DISPLAY"], env), &conf["MONITOR"])?,
     };
+    let geometry = capture::on_screen(geometry, &conf["DISPLAY"], env);
     let opts = Opts {
         display: conf["DISPLAY"].clone(),
         encoder: encoder.clone(),
@@ -190,7 +207,7 @@ pub fn run(
         monitor: monitor.clone(),
         audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"])?,
         source: if cast.is_some() { "raw" } else { "x11" }.into(),
-        old_ffmpeg: cast.is_some() && !capture::has_fps_mode(),
+        old_ffmpeg: !capture::has_fps_mode(),
         input_queue: capture::input_queue_ok(),
         out: Some(out.clone()),
         seconds: Some(seconds),
@@ -230,7 +247,7 @@ pub fn run(
         return Ok(false);
     }
     let probe: Value = serde_json::from_str(&r.stdout).map_err(|e| e.to_string())?;
-    let problems = check(&probe, &n, seconds, monitor.is_some());
+    let problems = check(&probe, &n, seconds, monitor.is_some(), mode == "wayland");
     for p in &problems {
         log(&format!("selftest: FAIL {p}"));
     }
@@ -310,20 +327,39 @@ mod tests {
     #[test]
     fn test_good_file_passes() {
         let n = negotiated("1080p30").unwrap();
-        assert!(check(&good(), &n, 5, true).is_empty());
-        assert!(check(&probe(120, 1920, 1080, "h264", true), &n, 5, true).is_empty());
+        assert!(check(&good(), &n, 5, true, false).is_empty());
+        assert!(check(&probe(120, 1920, 1080, "h264", true), &n, 5, true, false).is_empty());
         // 80% of 150
     }
 
     #[test]
     fn test_each_problem_is_reported() {
         let n = negotiated("1080p30").unwrap();
-        assert_eq!(check(&json!({"streams": []}), &n, 5, false), ["no video stream in the output"]);
-        assert!(check(&probe(119, 1920, 1080, "h264", true), &n, 5, true)[0].contains("frames"));
-        assert!(check(&probe(150, 1280, 720, "h264", true), &n, 5, true)[0].contains("1280x720"));
-        assert!(check(&probe(150, 1920, 1080, "hevc", true), &n, 5, true)[0].contains("hevc"));
-        assert!(check(&probe(150, 1920, 1080, "h264", false), &n, 5, true)[0].contains("audio"));
-        assert!(check(&probe(150, 1920, 1080, "h264", false), &n, 5, false).is_empty());
+        assert_eq!(check(&json!({"streams": []}), &n, 5, false, false), ["no video stream in the output"]);
+        assert!(check(&probe(119, 1920, 1080, "h264", true), &n, 5, true, false)[0].contains("frames"));
+        assert!(check(&probe(150, 1280, 720, "h264", true), &n, 5, true, false)[0].contains("1280x720"));
+        assert!(check(&probe(150, 1920, 1080, "hevc", true), &n, 5, true, false)[0].contains("hevc"));
+        assert!(check(&probe(150, 1920, 1080, "h264", false), &n, 5, true, false)[0].contains("audio"));
+        assert!(check(&probe(150, 1920, 1080, "h264", false), &n, 5, false, false).is_empty());
+    }
+
+    #[test]
+    fn a_still_wayland_screen_passes_and_a_broken_capture_fails() {
+        let n = negotiated("720p30").unwrap();
+        let sent = |frames: u32, end: f64| {
+            let mut p = probe(frames, 1280, 720, "h264", false);
+            p["streams"][0]["start_time"] = json!("0.100000");
+            p["streams"][0]["duration"] = json!(format!("{:.6}", end - 0.1));
+            check(&p, &n, 3, false, true)
+        };
+        assert!(sent(22, 2.9).is_empty(), "a still GNOME screen");
+        assert!(sent(90, 3.0).is_empty(), "a screen that moves");
+        assert!(sent(3, 3.0)[0].contains("only 3 frames"), "a picture a second");
+        assert_eq!(sent(30, 1.0), ["the picture stopped after 1.0s of 3s"]);
+        // no times from ffprobe: not a pass
+        assert_eq!(check(&probe(90, 1280, 720, "h264", false), &n, 3, false, true).len(), 1);
+        // X11 is grabbed at the full rate, changed or not
+        assert!(check(&probe(22, 1280, 720, "h264", false), &n, 3, false, false)[0].contains("at least 72"));
     }
 
     #[test]

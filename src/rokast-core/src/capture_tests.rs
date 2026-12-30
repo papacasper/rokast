@@ -226,7 +226,7 @@ fn test_raw_stdin_input_for_wayland() {
     let i = idx(&cmd, "rawvideo");
     let want = ["rawvideo", "-pix_fmt", "yuv420p", "-video_size", "1280x720", "-framerate", "60", "-i", "pipe:0"];
     assert_eq!(&cmd[i..i + 9], want);
-    // frames arrive as the screen updates: stamped on arrival, made constant-rate on the way out
+    // frames arrive as the screen updates: stamped on arrival
     assert_eq!(cmd[i - 3..i], ["-use_wallclock_as_timestamps", "1", "-f"]);
     // already exactly 1280x720 from GStreamer: no second scale
     assert!(!cmd.iter().any(|a| a == "-vf"));
@@ -234,10 +234,19 @@ fn test_raw_stdin_input_for_wayland() {
     let cmd = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &timed);
     assert_eq!(at(&cmd, "-loglevel"), "info");
     assert!(cmd.iter().any(|a| a == "-debug_ts"));
-    assert_eq!(at(&cmd, "-fps_mode:v"), "cfr");
-    assert_eq!(at(&cmd, "-r:v"), "60");
     let x11 = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &Opts::default());
-    assert!(!x11.iter().any(|a| a == "-fps_mode:v" || a == "-use_wallclock_as_timestamps"));
+    assert!(!x11.iter().any(|a| a == "-use_wallclock_as_timestamps"));
+}
+
+#[test]
+fn ffmpeg_makes_no_copies_of_the_screen() {
+    // at a constant rate it fills the time in which the link took nothing, and the TV falls behind
+    for source in ["raw", "x11"] {
+        let o = Opts { source: source.into(), ..Opts::default() };
+        let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &o);
+        assert_eq!(at(&cmd, "-fps_mode:v"), "vfr", "{source}");
+        assert!(!cmd.iter().any(|a| a == "-r:v"), "ffmpeg refuses a rate together with vfr");
+    }
 }
 
 #[test]
@@ -245,8 +254,7 @@ fn test_old_ffmpeg_uses_vsync_not_fps_mode() {
     let o = Opts { source: "raw".into(), old_ffmpeg: true, ..Opts::default() };
     let cmd = build_cmd(&neg(1280, 720, 60, "high"), Some("192.168.49.2"), Some(22222), &o);
     assert!(!cmd.iter().any(|a| a.starts_with("-fps_mode")), "ffmpeg before 5.1 rejects -fps_mode");
-    assert_eq!(at(&cmd, "-vsync"), "cfr");
-    assert_eq!(at(&cmd, "-r:v"), "60");
+    assert_eq!(at(&cmd, "-vsync"), "vfr");
 }
 
 #[test]
@@ -295,6 +303,26 @@ fn test_x11grab_captures_only_that_monitor() {
     let i = idx(&cmd, "-video_size");
     assert_eq!(&cmd[i..i + 4], ["-video_size", "2560x1440", "-i", ":0.0+1920,0"]);
     assert!(at(&cmd, "-vf").contains("scale=1920:1080:force_original_aspect_ratio=decrease"));
+}
+
+#[test]
+fn test_capture_stays_on_the_x_screen() {
+    let mon = |width, height, x| Monitor { name: "eDP-1".into(), width, height, x, y: 0, primary: true };
+    // fractional scaling (#72): the monitor is listed one pixel larger than the screen
+    let listed = parse_monitors("Monitors: 1\n 0: +*eDP-1 1229/309x692/174+0+0  eDP-1\n").remove(0);
+    let g = clamp(listed.clone(), Some((1228, 691)));
+    assert_eq!(g, mon(1228, 691, 0));
+    let o = Opts { display: ":0.0".into(), geometry: Some(g), ..Opts::default() };
+    let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("1.2.3.4"), Some(1), &o);
+    assert_eq!(at(&cmd, "-video_size"), "1228x691");
+    // a second monitor that ends one pixel past the edge: only its width changes
+    assert_eq!(clamp(mon(1281, 720, 1920), Some((3200, 1200))), mon(1280, 720, 1920));
+    // the screen's size is unknown: as listed
+    assert_eq!(clamp(listed.clone(), None), listed);
+    // it fits, also beside a TV screen that SCREEN=extend added
+    assert_eq!(clamp(mon(1920, 1080, 1920), Some((3840, 1080))), mon(1920, 1080, 1920));
+    // not on the screen at all: nothing to cut to, ffmpeg says what is wrong
+    assert_eq!(clamp(mon(1920, 1080, 1920), Some((1920, 1080))), mon(1920, 1080, 1920));
 }
 
 #[test]

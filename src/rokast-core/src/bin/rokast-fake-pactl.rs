@@ -49,6 +49,26 @@ fn title(s: &str) -> String {
         .collect()
 }
 
+/// A module's arguments as PulseAudio reads them (modargs.c): KEY=VALUE pairs with spaces between them; a value with a
+/// space in it has to be in quotes from its first character on. None if they are not that.
+fn module_args(s: &str) -> Option<Vec<(String, String)>> {
+    let mut out = Vec::new();
+    let mut rest = s.trim_start();
+    while !rest.is_empty() {
+        let (key, value) = rest.split_once('=')?;
+        if key.contains(char::is_whitespace) {
+            return None;
+        }
+        let (value, after) = match value.chars().next() {
+            Some(q @ ('\'' | '"')) => value[1..].split_once(q)?,
+            _ => value.split_once(char::is_whitespace).unwrap_or((value, "")),
+        };
+        out.push((key.into(), value.into()));
+        rest = after.trim_start();
+    }
+    Some(out)
+}
+
 /// None while the file is being replaced (a reader can catch it half written).
 fn try_load(p: &str) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(p).ok()?).ok()
@@ -145,8 +165,9 @@ fn main() {
             v["pinned"] = json!(to != "@DEFAULT_SINK@");
             save(&p, &s);
         }
-        ["load-module", ..] => {
-            let name = a.iter().find_map(|x| x.strip_prefix("sink_name=")).expect("sink_name=");
+        ["load-module", _, ref args @ ..] => {
+            let Some(args) = module_args(&args.join(" ")) else { fail("Failure: Module initialization failed") };
+            let (_, name) = args.iter().find(|(k, _)| k == "sink_name").expect("sink_name=");
             let next = s["next"].as_i64().unwrap_or(0) + 1;
             s["next"] = json!(next);
             obj(&mut s, "sinks").insert(next.to_string(), json!(name));

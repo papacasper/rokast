@@ -13,7 +13,7 @@
 //! The helper then reads allow-listed requests on stdin until the mirror exits. It rebuilds every command
 //! itself (no shell, no caller-supplied argv) and refuses anything that is not a Wi-Fi Direct step rokast
 //! already performs: interface names, a MAC, the fixed `/run/rokast` files, a checked supplicant binary, and
-//! the two debugfs files `SCREEN=extend` writes.
+//! for `SCREEN=extend` the two debugfs files, `modprobe vkms`, and the on/off switch of the vkms screen.
 
 use crate::paths;
 use crate::proc;
@@ -60,26 +60,74 @@ fn own_file(name: &str) -> String {
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Op {
     LsCtrl,
-    Wpa { own: bool, iface: String, args: Vec<String> },
+    Wpa {
+        own: bool,
+        iface: String,
+        args: Vec<String>,
+    },
     ReadLog,
     ReadPid,
-    WriteConf { text: String },
-    WriteForce { card: u32, connector: String, text: String },
-    WriteEdid { card: u32, connector: String, hex: String },
-    DebugfsExists { card: u32, connector: String },
-    IwAdd { wifi: String, iface: String },
-    IwType { iface: String },
-    IwDel { iface: String },
-    IwPowerSaveOff { iface: String },
-    IpAddr { iface: String, mac: String },
-    IpUp { iface: String },
-    IpFlush { iface: String },
+    WriteConf {
+        text: String,
+    },
+    WriteForce {
+        card: u32,
+        connector: String,
+        text: String,
+    },
+    WriteEdid {
+        card: u32,
+        connector: String,
+        hex: String,
+    },
+    DebugfsExists {
+        card: u32,
+        connector: String,
+    },
+    LoadVkms,
+    /// `/sys/class/drm/card{card}-Virtual-{n}/status`, only when that connector is vkms's
+    VkmsStatus {
+        card: u32,
+        n: u32,
+        on: bool,
+    },
+    IwAdd {
+        wifi: String,
+        iface: String,
+    },
+    IwType {
+        iface: String,
+    },
+    IwDel {
+        iface: String,
+    },
+    IwPowerSaveOff {
+        iface: String,
+    },
+    IpAddr {
+        iface: String,
+        mac: String,
+    },
+    IpUp {
+        iface: String,
+    },
+    IpFlush {
+        iface: String,
+    },
     RmOwn,
     MkdirOwn,
-    StartSupplicant { bin: String, iface: String },
+    StartSupplicant {
+        bin: String,
+        iface: String,
+    },
     KillOwn,
-    DhcpcdStop { iface: String },
-    DhcpcdLease { iface: String, timeout: u64 },
+    DhcpcdStop {
+        iface: String,
+    },
+    DhcpcdLease {
+        iface: String,
+        timeout: u64,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -417,6 +465,14 @@ fn shape_ok(op: &Op) -> Result<(), String> {
             }
         }
         Op::DebugfsExists { card, connector } => debugfs_ids(*card, connector),
+        Op::LoadVkms => Ok(()),
+        Op::VkmsStatus { card, n, .. } => {
+            if *card <= 63 && *n <= 99 {
+                Ok(())
+            } else {
+                Err("rejected: vkms connector".into())
+            }
+        }
         Op::IwAdd { wifi, iface } => {
             phy_iface(wifi)?;
             group_iface(iface)
@@ -528,6 +584,9 @@ fn parse_inner(argv: &[&str]) -> Result<Op, String> {
             Err("rejected: debugfs file".into())
         };
     }
+    if let ["modprobe", "vkms"] = a {
+        return Ok(Op::LoadVkms);
+    }
     if let ["iw", "dev", wifi, "interface", "add", iface, "type", "__p2pcl"] = a {
         return Ok(Op::IwAdd { wifi: (*wifi).into(), iface: (*iface).into() });
     }
@@ -577,7 +636,15 @@ fn parse_inner(argv: &[&str]) -> Result<Op, String> {
     Err("rejected: command is not allowed".into())
 }
 
-/// `sudo tee PATH` as `sudo_write` builds it: only our conf and the two debugfs files.
+/// `/sys/class/drm/card0-Virtual-1/status` -> (0, 1)
+fn vkms_status_ids(path: &str) -> Option<(u32, u32)> {
+    let name = path.strip_prefix("/sys/class/drm/card")?.strip_suffix("/status")?;
+    let (card, n) = name.split_once("-Virtual-")?;
+    let num = |s: &str| (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())).then(|| s.parse().ok()).flatten();
+    Some((num(card)?, num(n)?))
+}
+
+/// `sudo tee PATH` as `sudo_write` builds it: only our conf, the two debugfs files and the vkms screen's switch.
 fn parse_write(path: &str, data: &[u8]) -> Result<Op, String> {
     if data.len() > 4096 {
         return Err("rejected: write is too large".into());
@@ -585,6 +652,12 @@ fn parse_write(path: &str, data: &[u8]) -> Result<Op, String> {
     let op = if path == own_file("wpa.conf") {
         let text = std::str::from_utf8(data).map_err(|_| "rejected: wpa.conf contents".to_string())?;
         Op::WriteConf { text: text.to_string() }
+    } else if let Some((card, n)) = vkms_status_ids(path) {
+        match data {
+            b"detect" => Op::VkmsStatus { card, n, on: true },
+            b"off" => Op::VkmsStatus { card, n, on: false },
+            _ => return Err("rejected: vkms status value".into()),
+        }
     } else {
         let (card, connector, file) = parse_debugfs(path)?;
         match file.as_str() {
@@ -638,6 +711,15 @@ fn read_pipe(pipe: Option<impl Read + Send + 'static>, cap: usize) -> std::threa
     })
 }
 
+fn write_vkms_status(card: u32, n: u32, on: bool) -> Result<(), String> {
+    let dir = PathBuf::from(format!("/sys/class/drm/card{card}-Virtual-{n}"));
+    // VirtualBox and other drivers name their screens Virtual-N too: only vkms's may be switched
+    if !crate::virt::is_vkms(&dir) {
+        return Err("rejected: not a vkms connector".into());
+    }
+    fs::write(dir.join("status"), if on { "detect" } else { "off" }).map_err(|e| e.to_string())
+}
+
 fn execute(op: &Op, timeout: Duration) -> Result<CmdResult, String> {
     // Re-check here: the process on the other end of the pipe is not trusted just because it authenticated.
     vetted(op)?;
@@ -654,6 +736,8 @@ fn execute(op: &Op, timeout: Duration) -> Result<CmdResult, String> {
             write_debugfs(*card, connector, "edid_override", &data).map(|()| ok_empty())
         }
         Op::DebugfsExists { card, connector } => Ok(debugfs_exists(*card, connector)),
+        Op::LoadVkms => Ok(run_cmd(&[tool("modprobe")?], &["vkms"], timeout, &[])),
+        Op::VkmsStatus { card, n, on } => write_vkms_status(*card, *n, *on).map(|()| ok_empty()),
         Op::IwAdd { wifi, iface } => {
             let iw = tool("iw")?;
             Ok(run_cmd(&[iw], &["dev", wifi, "interface", "add", iface, "type", "__p2pcl"], timeout, &[]))
@@ -896,6 +980,7 @@ fn respond(id: u64, result: Result<CmdResult, String>) -> String {
 /// Dies with the parent so a killed `rokast start` does not leave a root process behind.
 pub fn serve() -> ! {
     die_with_parent();
+    outlive_the_terminal();
     let mut out = io::stdout();
     let _ = writeln!(out, r#"{{"ready":true}}"#);
     let _ = out.flush();
@@ -938,6 +1023,20 @@ fn die_with_parent() {
         if libc::getppid() == 1 {
             libc::exit(0);
         }
+    }
+}
+
+extern "C" fn stay(_: libc::c_int) {}
+
+/// Ctrl+C in the terminal, and closing it, signal every process there, so also this one. rokast still needs it for the
+/// teardown: without it our wpa_supplicant went on running. The helper ends when rokast closes its stdin, or with
+/// rokast. A handler, not SIG_IGN: the programs started here would inherit that.
+fn outlive_the_terminal() {
+    let handler = stay as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler does nothing, which is async-signal-safe.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGHUP, handler);
     }
 }
 
@@ -1413,6 +1512,26 @@ mod tests {
 
     fn rejects(argv: &[&str]) {
         assert!(parse_sudo(argv).is_err(), "{argv:?} was allowed");
+    }
+
+    #[test]
+    fn vkms_is_allowed_and_nothing_else_is() {
+        allows(&["sudo", "modprobe", "vkms"]);
+        rejects(&["sudo", "modprobe", "vkms", "enable_cursor=1"]);
+        rejects(&["sudo", "modprobe", "-r", "vkms"]);
+        rejects(&["sudo", "modprobe", "evdi"]);
+        let on = parse_write("/sys/class/drm/card0-Virtual-9/status", b"detect");
+        assert_eq!(on, Ok(Op::VkmsStatus { card: 0, n: 9, on: true }));
+        let off = parse_write("/sys/class/drm/card12-Virtual-1/status", b"off");
+        assert_eq!(off, Ok(Op::VkmsStatus { card: 12, n: 1, on: false }));
+        for (path, data) in [
+            ("/sys/class/drm/card0-Virtual-1/status", &b"on"[..]),
+            ("/sys/class/drm/card0-HDMI-A-1/status", b"off"),
+            ("/sys/class/drm/card0-Virtual-1/../../x/status", b"off"),
+            ("/sys/class/drm/card0-Virtual-1/enabled", b"off"),
+        ] {
+            assert!(parse_write(path, data).is_err(), "{path} was allowed");
+        }
     }
 
     #[test]

@@ -12,7 +12,7 @@
 | `doctor`: supplicant built from an older patch | an upgrade changed the patch; run `scripts/build-supplicant` |
 | `could not join the TV's Wi-Fi Direct group` | TV screen mirroring mode must be Prompt/Always allow; stand closer; retry |
 | `found over Wi-Fi Direct but it named no group to join` | some Roku TVs (seen on JVC SI50UR and SI70URF) don't keep their Wi-Fi Direct group up from the home screen. Open a screen-mirroring app on the TV first (for example "Screen Mirroring for Roku"), then start rokast |
-| `the TV joined but never opened RTSP` | the TV's prompt was declined or timed out, or the device is in the TV's blocked list (Settings > System > Screen mirroring > Screen mirroring devices) |
+| `the TV joined but never opened RTSP` | the TV's prompt was declined or timed out, a firewall on this computer keeps the TV out (rokast prints the rule if ufw or firewalld is on), or the device is in the TV's blocked list (Settings > System > Screen mirroring > Screen mirroring devices) |
 | `the TV ... did not answer on port 7250` | the TV does not take mirroring over the home network, or is still starting. Use `LINK=direct` (see [Over the home network](usage.md#over-the-home-network)) |
 | `the TV was told, but did not connect to TCP port 7236` | a firewall on this computer keeps the TV out ([rules](usage.md#over-the-home-network)), or the TV's prompt was declined |
 | `LINK=lan`: the TV stays on its loading screen | stop and start again; `LINK=direct` if it keeps happening |
@@ -21,6 +21,20 @@
 | Black picture on Wayland | force the portal path with `CAPTURE=wayland` (x11grab under XWayland sees only X11 windows) |
 | Wrong screen on Wayland | delete `~/.config/rokast/portal-token` to get the picker again |
 | Debug the link | `sudo cat /run/rokast/supplicant.log` while running |
+
+## The app stops responding
+
+Seen a few times with the second screen on; the cause is not known yet. To get out of it:
+
+1. Press **Force Quit** in the "rokast is not responding" dialog, or run `pkill -KILL -x rokast-ui`.
+2. The stream to the TV is a separate process and may keep going. Stop it cleanly, which also removes the second
+   screen:
+
+       pkill -TERM -f 'rokast start'
+
+3. If something is left over (the extra screen, sound, Wi-Fi): `rokast doctor --fix`. A restart also undoes everything.
+
+Please report it, with what you were doing and the output of `rokast doctor --report`.
 
 ## Where the delay is
 

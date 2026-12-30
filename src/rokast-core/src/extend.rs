@@ -1,5 +1,6 @@
 //! SCREEN=extend: the TV becomes a second screen beside the laptop instead of a copy of it (X11).
-//! "full": a free video port on an Intel/AMD GPU is made to look connected (debugfs `edid_override` + `force`, as
+//! "virtual": the kernel's vkms driver adds a screen with no hardware behind it (loaded through the privileged
+//! helper); no port is needed. "full" (vkms missing or failing): a free video port on an Intel/AMD GPU is made to look connected (debugfs `edid_override` + `force`, as
 //! root through the privileged helper) with an EDID of the TV's size; X then has a real output that windows open and maximise on, and
 //! rokast captures its area. "basic" (no such port, debugfs blocked): the X screen grows and `--setmonitor` declares
 //! the TV's area; ffmpeg captures it, but desktops ignore it for placing windows, so they are dragged over by hand.
@@ -9,11 +10,11 @@ use crate::capture::{self, Monitor};
 use crate::edid::edid;
 use crate::fit::{self, Output};
 use crate::pyfmt::repr;
-use crate::{link, proc, update, Env};
+use crate::{link, proc, update, virt, Env};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const DEBUGFS: &str = "/sys/kernel/debug/dri";
@@ -130,9 +131,9 @@ pub fn ports() -> Vec<Port> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub display: String,
-    /// the new X output (full) or the --setmonitor name (basic)
+    /// the new X output (virtual, full) or the --setmonitor name (basic); empty until virtual's appears
     pub output: String,
-    /// the port's debugfs folder; None = basic
+    /// the port's debugfs folder (full); None = basic or virtual
     pub debugfs: Option<String>,
     /// where the other outputs were, put back afterwards (left/above move them)
     pub positions: Vec<(String, i32, i32)>,
@@ -140,6 +141,9 @@ pub struct State {
     pub fb: (u32, u32),
     /// XFCE's displays /Notify before
     pub notify: Option<String>,
+    /// virtual: the screen is vkms's (absent in records written by older versions)
+    #[serde(default)]
+    pub vkms: bool,
 }
 
 pub fn state_file(env: &Env) -> PathBuf {
@@ -147,13 +151,13 @@ pub fn state_file(env: &Env) -> PathBuf {
 }
 
 /// The X screen's current size from xrandr's "Screen 0: minimum 8 x 8, current 3200 x 1080, maximum ..." line.
-fn screen_size(query: &str) -> Option<(u32, u32)> {
+pub(crate) fn screen_size(query: &str) -> Option<(u32, u32)> {
     let cur = query.lines().find(|l| l.starts_with("Screen "))?.split(", current ").nth(1)?;
     let mut it = cur.split(',').next()?.split(" x ");
     Some((it.next()?.trim().parse().ok()?, it.next()?.trim().parse().ok()?))
 }
 
-fn xrandr(display: &str, env: &Env, args: &[&str]) -> Result<String, String> {
+pub(crate) fn xrandr(display: &str, env: &Env, args: &[&str]) -> Result<String, String> {
     let xauth = capture::xauthority(env);
     let mut argv = vec!["xrandr"];
     argv.extend_from_slice(args);
@@ -182,12 +186,25 @@ pub fn restore_state(st: &State, env: &Env) -> Result<(), String> {
 fn undo(st: &State, env: &Env, locked: bool) -> Result<(), String> {
     let mut errs = Vec::new();
     let mut args: Vec<String> = Vec::new();
-    match &st.debugfs {
-        Some(dir) => {
+    let real_output = st.debugfs.is_some() || st.vkms;
+    if real_output {
+        if !st.output.is_empty() {
             args.extend(["--output".into(), st.output.clone(), "--off".into()]);
-            for (n, x, y) in &st.positions {
-                args.extend(["--output".into(), n.clone(), "--pos".into(), format!("{x}x{y}")]);
+        }
+        for (n, x, y) in &st.positions {
+            args.extend(["--output".into(), n.clone(), "--pos".into(), format!("{x}x{y}")]);
+        }
+    }
+    match &st.debugfs {
+        _ if st.vkms => {
+            if !args.is_empty() {
+                let a: Vec<&str> = args.iter().map(String::as_str).collect();
+                errs.extend(xrandr(&st.display, env, &a).err());
             }
+            // unplug it: the module cannot be unloaded while X holds it, and the desktop would bring it back
+            errs.extend(virt::unplug(env).err());
+        }
+        Some(dir) => {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
             errs.extend(xrandr(&st.display, env, &a).err());
             if !locked {
@@ -223,13 +240,16 @@ pub fn recover(env: &Env) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Whether "full" works here: Ok(port) or Err(why not) (then "basic").
+/// Whether a real second screen works here: Ok(how) or Err(why not) (then "basic"). Changes nothing.
 pub fn probe(display: &str, env: &Env) -> Result<String, String> {
+    if virt::available() {
+        return Ok("virtual screen (vkms)".into());
+    }
     let outs = fit::parse_query(&xrandr(display, env, &["--query"])?);
     let ports = ports();
     let (p, xname) = pick_ports(&ports, &outs).into_iter().next().ok_or(NO_PORT)?;
     debugfs_dir(p, env)?;
-    Ok(format!("{} (X {xname})", p.name))
+    Ok(format!("on {} (X {xname})", p.name))
 }
 
 fn bounds(mons: &[Monitor]) -> (u32, u32) {
@@ -266,16 +286,24 @@ impl Extender {
         Ok(())
     }
 
-    /// Add a `w`x`h` screen on `side` of `anchor`. Ok(Some((its area, "full"/"basic: why"))), Ok(None) for
-    /// SCREEN=mirror, Err when neither works (the caller mirrors).
+    /// Add a `w`x`h` screen on `side` of `anchor`. Ok(Some((its area, "virtual"/"full"/"basic: why"))), Ok(None) for
+    /// SCREEN=mirror, Err when none works (the caller mirrors).
     pub fn apply(&mut self, anchor: &Monitor, w: u32, h: u32) -> Result<Option<(Monitor, String)>, String> {
         if self.screen != "extend" {
             return Ok(None);
         }
+        let virtual_why = match self.virtual_screen(anchor, w, h) {
+            Ok(m) => return Ok(Some((m, "virtual".into()))),
+            Err(why) => {
+                self.restore();
+                why
+            }
+        };
         match self.full(anchor, w, h) {
             Ok(m) => Ok(Some((m, "full".into()))),
             Err(why) => {
                 self.restore();
+                let why = format!("virtual screen: {virtual_why}; forced port: {why}");
                 // both reasons: the full one is the only clue to why the port did not come up (issue #27)
                 let m = self.basic(w, h).map_err(|basic| {
                     self.restore();
@@ -318,24 +346,7 @@ impl Extender {
         xname: &str,
     ) -> Result<Monitor, String> {
         let xname = xname.to_string();
-        let mons = capture::parse_monitors(&capture::x11_monitors(&self.display, &self.env));
-        let positions = mons
-            .iter()
-            .filter(|m| outs.iter().any(|o| o.name == m.name && o.current.is_some()))
-            .map(|m| (m.name.clone(), m.x, m.y))
-            .collect();
-        let old = notify(None);
-        self.save(State {
-            display: self.display.clone(),
-            output: xname.clone(),
-            debugfs: Some(dir.clone()),
-            positions,
-            fb: bounds(&mons),
-            notify: old.clone(),
-        })?;
-        if old.is_some() {
-            notify(Some("0"));
-        }
+        let old = self.save_real(outs, xname.clone(), Some(dir.clone()))?;
         if let Err(e) = link::sudo_write(&format!("{dir}/edid_override"), blob, &self.env) {
             // the first write was refused: the port is untouched, so there is nothing to undo
             self.saved = None;
@@ -359,11 +370,47 @@ impl Extender {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
+        self.turn_on(anchor, &xname, w, h)
+    }
+
+    /// Save what a real extra output (virtual, full) will change, and hold XFCE's dialog off. Ok(its /Notify before).
+    fn save_real(
+        &mut self,
+        outs: &[Output],
+        output: String,
+        debugfs: Option<String>,
+    ) -> Result<Option<String>, String> {
+        let mons = capture::parse_monitors(&capture::x11_monitors(&self.display, &self.env));
+        let positions = mons
+            .iter()
+            .filter(|m| outs.iter().any(|o| o.name == m.name && o.current.is_some()))
+            .map(|m| (m.name.clone(), m.x, m.y))
+            .collect();
+        let old = notify(None);
+        let vkms = debugfs.is_none();
+        self.save(State {
+            display: self.display.clone(),
+            output,
+            debugfs,
+            positions,
+            fb: bounds(&mons),
+            notify: old.clone(),
+            vkms,
+        })?;
+        if old.is_some() {
+            notify(Some("0"));
+        }
+        Ok(old)
+    }
+
+    /// Set the TV's mode on `xname` beside `anchor` and wait for X to report that area.
+    fn turn_on(&self, anchor: &Monitor, xname: &str, w: u32, h: u32) -> Result<Monitor, String> {
+        let mode = format!("{w}x{h}");
         let rel = format!(
             "--{}",
             if matches!(self.side, "right" | "left") { format!("{}-of", self.side) } else { self.side.into() }
         );
-        xrandr(&self.display, &self.env, &["--output", &xname, "--mode", &mode, &rel, &anchor.name])?;
+        xrandr(&self.display, &self.env, &["--output", xname, "--mode", &mode, &rel, &anchor.name])?;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             let mons = capture::parse_monitors(&capture::x11_monitors(&self.display, &self.env));
@@ -375,6 +422,31 @@ impl Extender {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+    }
+
+    /// A vkms screen. Only a connected output that was not there before counts: connector ids repeat across GPUs.
+    fn virtual_screen(&mut self, anchor: &Monitor, w: u32, h: u32) -> Result<Monitor, String> {
+        let outs = fit::parse_query(&xrandr(&self.display, &self.env, &["--query"])?);
+        if !virt::available() {
+            return Err("this kernel has no vkms module".into());
+        }
+        if virt::connector(Path::new(virt::SYSFS)).is_some_and(|c| c.connected) {
+            return Err("vkms already has a screen that something else set up".into());
+        }
+        let before: Vec<String> = outs.iter().filter(|o| o.connected).map(|o| o.name.clone()).collect();
+        self.save_real(&outs, String::new(), None)?;
+        virt::plug(&self.env)?;
+        let xname = virt::wait_for_output(&self.display, &self.env, &before)?;
+        if let Some(st) = self.saved.clone() {
+            self.save(State { output: xname.clone(), ..st })?; // so an undo can turn it off
+        }
+        std::thread::sleep(Duration::from_millis(1500)); // the desktop turns a new screen on by itself; let it finish
+        self.turn_on(anchor, &xname, w, h)?;
+        std::thread::sleep(Duration::from_millis(1000)); // and make sure it did not put its own layout back
+        let mons = capture::parse_monitors(&capture::x11_monitors(&self.display, &self.env));
+        mons.into_iter()
+            .find(|m| m.name == xname && (m.width, m.height) == (w, h))
+            .ok_or_else(|| format!("{xname} did not stay on at {w}x{h}"))
     }
 
     /// Grow the X screen and declare the TV's area beside it (right, or below for above/below).
@@ -390,6 +462,7 @@ impl Extender {
             positions: Vec::new(),
             fb: (fw, fh),
             notify: None,
+            vkms: false,
         })?;
         let geo = format!("{w}/880x{h}/500+{x}+{y}");
         xrandr(&self.display, &self.env, &["--fb", &format!("{nw}x{nh}"), "--setmonitor", BASIC, &geo, "none"])?;
@@ -474,6 +547,7 @@ mod tests {
             positions: Vec::new(),
             fb: (1920, 1080),
             notify: None,
+            vkms: false,
         };
         // no such X display: xrandr's is the only error, none from the writes
         let e = undo(&st, &Env::default(), true).unwrap_err();
@@ -537,9 +611,13 @@ mod tests {
             positions: vec![("eDP-1".into(), 0, 0)],
             fb: (1920, 1200),
             notify: Some("1".into()),
+            vkms: false,
         };
         let back: State = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
         assert_eq!(back, st);
+        // a record written before virtual screens existed still reads
+        let old = r#"{"display":":0","output":"rokast-tv","debugfs":null,"positions":[],"fb":[1,1],"notify":null}"#;
+        assert!(!serde_json::from_str::<State>(old).unwrap().vkms);
         let env: Env = [("XDG_RUNTIME_DIR".to_string(), "/run/user/1000".to_string())].into();
         assert_eq!(state_file(&env), PathBuf::from("/run/user/1000/rokast/extend.json"));
         let m = |w, h, x, y| Monitor { name: "m".into(), width: w, height: h, x, y, primary: false };

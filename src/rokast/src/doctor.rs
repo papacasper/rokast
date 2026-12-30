@@ -5,7 +5,7 @@ use crate::Ctx;
 use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
 use rokast_core::{
-    audio, capture, conf, ctrl, extend, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
+    audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -169,7 +169,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     match (extend::parse_screen(&conf["SCREEN"]), extend::parse_side(&conf["EXTEND_SIDE"])) {
         (Err(e), _) | (_, Err(e)) => c.chk("SCREEN setting", false, &e),
         (Ok("extend"), _) if mode == "x11" => match extend::probe(&conf["DISPLAY"], env) {
-            Ok(port) => c.chk(&format!("extend: full, on {port}"), true, ""),
+            Ok(how) => c.chk(&format!("extend: full, {how}"), true, ""),
             Err(e) => {
                 c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, "");
                 if extend::lockdown().is_some() {
@@ -217,7 +217,14 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     if direct {
         match ctrl::find(env) {
-            Ok(ctl) => c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, ""),
+            Ok(ctl) => {
+                c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, "");
+                if let Some(f) = firewall::active() {
+                    let iface = rokast_core::link::group_iface_of(&ctl.wifi);
+                    let rule = f.rule(firewall::From::Iface(&iface));
+                    println!("note  {} is on: if the TV joins but never connects, let it in with: {rule}", f.name());
+                }
+            }
             Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
         }
     }

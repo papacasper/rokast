@@ -7,6 +7,35 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
   minutes.
 
+## 0.10.1-alpha.7
+
+- **Fix: on X11 with fractional scaling, mirroring could fail with "Capture area ... outside the screen size"** (GitHub
+  issue #72). `xrandr` can list a monitor a pixel larger than the X screen; rokast now captures only what is on the
+  screen.
+- **If the TV joins but never connects and `ufw` or `firewalld` is on, the error and `rokast doctor` now show the exact
+  rule** that lets the TV in. rokast never changes the firewall itself.
+
+## 0.10.1-alpha.6
+
+- **`SCREEN=extend` on X11 can add a virtual screen** (kernel `vkms`), tried before the two earlier ways, which stay as
+  fallbacks. It needs no free video port. Tried on Linux Mint Cinnamon only; see
+  [second screen](docs/second-screen.md).
+- **Fix: with PulseAudio instead of PipeWire no session with sound started** ("Module initialization failed"). On
+  PipeWire the output is now shown as "rokast (TV)", not cut to "rokast".
+- **Fix: a message from the TV whose stated length is no number, or too large a number to hold,** passed the size limit
+  as a message without a body. It is now refused like one that is too large.
+- **Fix: Ctrl+C left rokast's own `wpa_supplicant` running** after "status: stopped", until the next start. Ctrl+C
+  ended the privileged helper, which the teardown needs.
+- **Fix: on a link slower than the stream, the picture fell further and further behind.** ffmpeg filled the time in which
+  the link took nothing with copies of the last picture. rokast now sends only the pictures it has. A still Wayland
+  screen can go out at 4 to 10 pictures a second instead of the full rate, when the desktop sends nothing new.
+  `rokast selftest` allows for that: on Wayland it wants 2 pictures a second on average, and pictures up to at least
+  80 % of the test's length.
+- Updated dependencies, including `rustls` 0.23.49.
+- **Known issue:** the desktop app has sometimes stopped responding while the second screen is on. The cause is not
+  known yet; the command line is not affected as far as we know. If it happens, see
+  [how to close it](docs/troubleshooting.md#the-app-stops-responding).
+
 ## 0.10.1-alpha.5
 
 - **`SCREEN=extend` with kernel lockdown (usually Secure Boot) no longer gets stuck** (GitHub issue #27). rokast now

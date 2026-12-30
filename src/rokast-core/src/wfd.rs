@@ -174,7 +174,8 @@ impl Msg {
         self.headers.get("cseq").map(String::as_str).unwrap_or("0").trim().parse().unwrap_or(0)
     }
 
-    /// Parse the head (everything up to and including the blank line); returns the message and its Content-Length.
+    /// Parse the head (everything up to and including the blank line); returns the message and its Content-Length
+    /// (0: there is none; usize::MAX: it is no number, or one that does not fit).
     pub fn parse_head(head: &[u8]) -> (Msg, usize) {
         let text = String::from_utf8_lossy(head);
         let mut lines = text.lines(); // CRLF, or a bare LF
@@ -185,11 +186,11 @@ impl Msg {
                 headers.insert(k.trim().to_lowercase(), v.trim().to_string());
             }
         }
-        let n = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let n = headers.get("content-length").map_or(0, |v| v.parse().unwrap_or(usize::MAX));
         (Msg { start, headers, body: String::new() }, n)
     }
 
-    /// Read one message from a stream (blocking). InvalidData: it is too large.
+    /// Read one message from a stream (blocking). InvalidData: it is too large, or its length cannot be read.
     pub fn read(r: &mut impl BufRead) -> std::io::Result<Msg> {
         use std::io::ErrorKind::{InvalidData, UnexpectedEof};
         let mut head = Vec::new();
@@ -292,5 +293,9 @@ mod tests {
         assert_eq!(read(lines(1), b'z'), Err(InvalidData)); // a line without an end
         assert_eq!(read(lines(1) + "Content-Length: 65537\r\n\r\n", b'z'), Err(InvalidData));
         assert_eq!(read(lines(1) + "Content-Length: 18446744073709551615\r\n\r\n", b'z'), Err(InvalidData));
+        // more than a usize holds, and no number: not a message without a body
+        assert_eq!(read(lines(1) + "Content-Length: 18446744073709551616\r\n\r\n", b'z'), Err(InvalidData));
+        assert_eq!(read(lines(1) + "Content-Length: many\r\n\r\n", b'z'), Err(InvalidData));
+        assert_eq!(read(lines(1) + "\r\n", b'z'), Ok(0));
     }
 }

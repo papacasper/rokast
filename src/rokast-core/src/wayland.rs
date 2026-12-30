@@ -393,7 +393,7 @@ fn source_caps(size: &str, fps: u32) -> String {
 }
 
 /// PipeWire stream -> raw I420 frames of exactly width x height on stdout, at most `fps` of them a second: one per
-/// screen update, as it happens. ffmpeg stamps them on arrival and evens them out to `fps` (capture.rs), so nothing
+/// screen update, as it happens. ffmpeg stamps them on arrival and sends them as they come (capture.rs). Nothing
 /// here retimes frames: a videorate here picked frames by arrival time in a thread that was also converting them,
 /// which repeated and skipped frames (judder) and held each frame until the next one came.
 /// - `max-framerate`: the compositor does the limiting, evenly (a 120 Hz screen would otherwise send 120 full-size
@@ -479,7 +479,7 @@ mod tests {
         let caps = "video/x-raw,format=I420,width=1920,height=1080,pixel-aspect-ratio=1/1";
         assert!(cmd.iter().any(|a| a == caps));
         assert_eq!(cmd[cmd.len() - 3..], ["fdsink", "fd=1", "sync=false"]);
-        // the compositor limits the rate; nothing here retimes frames (ffmpeg evens them out)
+        // the compositor limits the rate; nothing here retimes frames
         assert!(cmd.iter().any(|a| a.starts_with("video/x-raw,max-framerate=30/1")));
         assert!(!cmd.iter().any(|a| a == "videorate" || a.contains("width=1920,height=1080,max")));
         let q = cmd.iter().position(|a| a == "queue").expect("a queue after the source");
