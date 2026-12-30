@@ -111,7 +111,10 @@ impl Link for RealLink<'_> {
                 }
                 Err(why) if self.way == Way::Lan => return Err(why.into()),
                 Err(why) => {
-                    let dev = self.direct_dev().map_err(|e| format!("{why}; and no Wi-Fi Direct: {e}"))?;
+                    stop::check()?; // before it asks for the password
+                    let dev = self.direct_dev();
+                    stop::check()?; // while it waited for the password
+                    let dev = dev.map_err(|e| format!("{why}; and no Wi-Fi Direct: {e}"))?;
                     say(&format!("link: Wi-Fi Direct, because {why}"));
                     say(session::JOINING);
                     self.way = Way::Direct;
@@ -422,11 +425,14 @@ fn steps(
     status("scanning", name);
     let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
     let remembered = rokast_core::known::find(&known, name).is_some();
+    stop::check()?;
+    let found = lan::lan_rokus(link, &ctx.env);
+    stop::check()?; // while it waited for the password
     let rokus = if link == "lan" || (mac.trim().is_empty() && !remembered) {
-        lan::lan_rokus(link, &ctx.env)?
+        found?
     } else {
         // the TV may not be on our LAN, nor this computer on any Wi-Fi network: the LAN is only a bonus here
-        lan::lan_rokus(link, &ctx.env).unwrap_or_default()
+        found.unwrap_or_default()
     };
     let target = rokast_core::p2p::resolve(&rokus, &known, name, mac, mac_first)?;
     let ip = if target.ip.is_empty() { "not on the LAN" } else { target.ip.as_str() };
@@ -495,6 +501,7 @@ fn steps(
     }
     if link == "direct" {
         // checked before joining: a dead control socket is not something a second round would fix
+        stop::check()?; // before it asks for the password
         let found = ctrl::find(&ctx.env);
         stop::check()?; // while it waited for the password
         *dev = Some(found?.dev);
@@ -568,7 +575,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         }
     };
     if let Some(d) = dev {
-        Wpa { env: ctx.env.clone(), root: ctx.root.clone() }.disconnect(&d, None);
+        stop::clean_up(|| Wpa { env: ctx.env.clone(), root: ctx.root.clone() }.disconnect(&d, None));
     }
     drop(session);
     if let Some(e) = failed {

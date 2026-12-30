@@ -1099,7 +1099,7 @@ struct AuthFail {
 }
 
 impl Session {
-    /// With `until_stop` it also gives up when rokast is told to stop.
+    /// With `until_stop` it also gives up when rokast is told to stop (not in the clean-up, see `stop::clean_up`).
     fn read_line(&mut self, deadline: Instant, until_stop: bool) -> Result<String, AuthFail> {
         loop {
             if let Some(i) = self.pending.iter().position(|&b| b == b'\n') {
@@ -1116,7 +1116,7 @@ impl Session {
                 Ok(0) => return Err(self.fail_closed()),
                 Ok(n) => self.pending.extend_from_slice(&tmp[..n]),
                 Err(e) if e.kind() == ErrorKind::WouldBlock || e.kind() == ErrorKind::Interrupted => {
-                    let stopped = until_stop && stop::stopped();
+                    let stopped = until_stop && stop::no_question();
                     if stopped || Instant::now() >= deadline {
                         self.end();
                         let why = if stopped { "stopped while" } else { "timed out" };
@@ -1209,6 +1209,10 @@ impl Session {
 
 fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, AuthFail> {
     let started = Instant::now();
+    if stop::no_question() {
+        let message = "helper: stopped before asking for the password".into();
+        return Err(AuthFail { code: None, message, elapsed: Duration::ZERO });
+    }
     let mut cmd = Command::new(if prefix.is_empty() { bin.as_os_str() } else { std::ffi::OsStr::new(&prefix[0]) });
     if !prefix.is_empty() {
         cmd.args(&prefix[1..]);
@@ -1249,8 +1253,8 @@ fn spawn_session(bin: &Path, prefix: &[String], env: &Env) -> Result<Session, Au
     let mut session =
         Session { child, stdin, stdout, pending: Vec::new(), stderr, stderr_done, next_id: 1, broken: false };
     // The dialog can stay open while the user types. The loop returns as soon as the process exits, so a
-    // missing agent does not wait this long. A stop ends the wait, but the teardown after a stop may ask, too.
-    match session.read_line(Instant::now() + Duration::from_secs(180), !stop::stopped()) {
+    // missing agent does not wait this long.
+    match session.read_line(Instant::now() + Duration::from_secs(180), true) {
         Ok(line) if line.contains(r#""ready":true"#) => Ok(session),
         other => {
             session.end();

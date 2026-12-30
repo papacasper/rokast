@@ -197,50 +197,106 @@ fn soon(mut test: impl FnMut() -> bool) -> bool {
     true
 }
 
-#[test]
-fn a_stop_while_sudo_asks_for_the_password_ends_it() {
+/// When the stop comes: while sudo asks, just before that (while pkexec finds no agent), or before the second question,
+/// after sudo gave up on the first. Undo: before the second question too, but that one is for the TV screen an earlier
+/// session left behind, and no check of the stop lies between the two.
+#[derive(PartialEq)]
+enum StopComes {
+    Asked,
+    Before,
+    Between,
+    Undo,
+}
+
+/// `rokast start` with `args` and this LINK, told to stop around the password question, must end as stopped.
+fn stop_at_the_password(link: &str, args: &[&str], when: StopComes) {
     use std::os::unix::{fs::PermissionsExt, process::CommandExt};
     let t = tempfile::tempdir().unwrap();
+    let asked = when == StopComes::Asked;
+    let between = matches!(when, StopComes::Between | StopComes::Undo);
     let programs = [
         // the password never comes. Like the real one while it checks a password, it passes over the first SIGTERM, and it
         // puts the terminal right at the next, not at SIGKILL
         (
             "sudo",
-            r#"trap 'trap ": > \"$HOME/echo-on\"; exit 1" TERM' TERM
+            r#"[ -n "$STOP_BETWEEN" ] && [ ! -e "$HOME/first" ] && { : > "$HOME/first"; exit 1; }
+trap 'trap ": > \"$HOME/echo-on\"; exit 1" TERM' TERM
 : > "$HOME/asked"
 sleep 20 >/dev/null 2>&1 &
 wait
 wait"#,
         ),
-        ("pkexec", "exit 127"),
+        ("pkexec", if when == StopComes::Before { "kill -TERM $PPID; exit 127" } else { "exit 127" }),
+        ("ip", "exit 1"), // in no network: nothing is searched
+        ("iw", "exit 1"),
         ("ffmpeg", "exit 0"),
-        ("xrandr", "echo ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'"),
+        ("xrandr", "[ -z \"$STOP_BETWEEN\" ] || kill -TERM $PPID; echo ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'"),
     ];
     for (name, text) in programs {
         let path = t.path().join(name);
         std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
-    std::fs::write(t.path().join("rokast.conf"), "CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\n").unwrap();
+    let conf = format!("LINK={link}\nCAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\n");
+    std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
+    if when == StopComes::Undo {
+        std::fs::create_dir(t.path().join("rokast")).unwrap();
+        let left = r#"{"display":":0","output":"HDMI-2","debugfs":"/sys/kernel/debug/dri/1/HDMI-A-2","positions":[],
+            "fb":[1920,1080],"notify":null}"#;
+        std::fs::write(t.path().join("rokast/extend.json"), left).unwrap();
+    }
     let printed = t.path().join("printed"); // a file: reading a pipe could block
     let p = Command::new(env!("CARGO_BIN_EXE_rokast"))
-        .args(["start", "--mac", "02:00:00:00:00:01"])
+        .arg("start")
+        .args(args)
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
         .env("HOME", t.path())
         .env("XDG_RUNTIME_DIR", t.path())
         .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
         .env("ROKAST_HELPER", "/bin/true") // never reached
+        .env("STOP_BETWEEN", if between { "1" } else { "" })
         .stdout(std::fs::File::create(&printed).unwrap())
         .process_group(0)
         .spawn()
         .unwrap();
     let mut p = Group(p);
-    assert!(soon(|| t.path().join("asked").exists()), "it did not ask");
-    assert!(Command::new("kill").args(["-TERM", &p.0.id().to_string()]).status().unwrap().success());
+    assert!(!asked || soon(|| t.path().join("asked").exists()), "it did not ask");
+    assert!(!asked || Command::new("kill").args(["-TERM", &p.0.id().to_string()]).status().unwrap().success());
     assert!(soon(|| p.0.try_wait().unwrap().is_some()), "the stop did not end it");
     let said = std::fs::read_to_string(&printed).unwrap();
     assert_eq!(p.0.wait().unwrap().code(), Some(0), "{said}");
     assert!(said.ends_with("\nstopping\nstatus: stopped\n"), "{said}");
-    assert!(t.path().join("echo-on").exists(), "sudo had no chance to switch the terminal's echo on again");
+    assert!(!asked || t.path().join("echo-on").exists(), "sudo had no chance to switch the terminal's echo on again");
+    assert!(asked || !t.path().join("asked").exists(), "it asked for the password after the stop");
+}
+
+#[test]
+fn a_stop_while_sudo_asks_for_the_password_ends_it() {
+    stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
+}
+
+#[test]
+fn a_stop_at_the_password_of_the_search_is_no_error() {
+    stop_at_the_password("direct", &["Some TV"], StopComes::Asked);
+}
+
+#[test]
+fn a_stop_at_the_password_after_the_home_network_does_not_ask_again() {
+    stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
+}
+
+#[test]
+fn a_stop_just_before_the_password_is_asked_for_ends_it() {
+    stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Before);
+}
+
+#[test]
+fn a_stop_before_the_second_password_question_ends_it() {
+    stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Between);
+}
+
+#[test]
+fn a_stop_before_a_question_with_no_check_in_between_ends_it() {
+    stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Undo);
 }
