@@ -9,6 +9,20 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   never chosen by itself. The sound comes from the loopback device of `virtual_oss`; where that is missing, the picture
   goes without sound, and `rokast doctor` and `rokast audio` say what to do. See `docs/freebsd.md`. Nothing changes on Linux.
 
+## 0.10.1-alpha.9
+
+- **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
+  `--add-interface` and `--add-port` in one call, so port 7236 stayed closed. The new command makes a zone
+  `rokast-mirror`, and it changes nothing when a zone of that name is there already.
+- **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
+  minutes. A stop now ends the start's question. A later one of the clean-up still waits for an answer, up to 3
+  minutes, and a second stop doesn't end it.
+- **Fix: rokast hung after an answer of its privileged helper that it could not read,** or that came too late. It now ends
+  with the error.
+- **Fix: the picture on the TV could freeze when a shared window changed size on Wayland** (GitHub issue #22). rokast now
+  reads the size of the shared window with `pw-dump` (part of PipeWire's tools) and restarts the capture when the window
+  has a new size. The connection to the TV stays.
+
 ## 0.10.1-alpha.8
 
 - **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the

@@ -488,7 +488,7 @@ impl Extender {
 
     pub fn restore(&mut self) {
         if let Some(st) = self.saved.take() {
-            match restore_state(&st, &self.env) {
+            match crate::stop::clean_up(|| restore_state(&st, &self.env)) {
                 Ok(()) => {
                     let _ = fs::remove_file(state_file(&self.env));
                 }
@@ -622,5 +622,54 @@ mod tests {
         assert_eq!(state_file(&env), PathBuf::from("/run/user/1000/rokast/extend.json"));
         let m = |w, h, x, y| Monitor { name: "m".into(), width: w, height: h, x, y, primary: false };
         assert_eq!(bounds(&[m(1920, 1200, 0, 0), m(1920, 1080, 1920, 0)]), (3840, 1200));
+    }
+
+    /// The stop is one flag for the whole program, so the test runs itself once more, as a program of its own.
+    #[test]
+    fn the_tv_screen_is_removed_after_a_stop() {
+        use std::os::unix::fs::PermissionsExt;
+        const NAME: &str = "extend::tests::the_tv_screen_is_removed_after_a_stop";
+        let Some(dir) = std::env::var_os("ROKAST_TEST_STOPPED").map(PathBuf::from) else {
+            let t = tempfile::tempdir().unwrap();
+            // sudo is the helper as well, and says yes to everything
+            let sudo = "echo '{\"ready\":true}'\nid=0\nwhile read -r op; do\n    id=$((id + 1))\n    echo x >> \"$HOME/asked\"\n    \
+                echo '{\"id\":'$id',\"ok\":true,\"code\":0,\"stdout\":\"\",\"stderr\":\"\",\"error\":\"\"}'\ndone";
+            for (name, text) in [("sudo", sudo), ("pkexec", "exit 127"), ("xrandr", "exit 0")] {
+                let path = t.path().join(name);
+                fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", NAME, "--nocapture"])
+                .env("ROKAST_TEST_STOPPED", t.path())
+                .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
+                .env("HOME", t.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            // a locked-down kernel refuses these writes, then nothing is asked
+            assert!(lockdown().is_some() || t.path().join("asked").exists(), "it did not ask");
+            return;
+        };
+        let mut env: Env = std::env::vars().collect();
+        env.insert("XDG_RUNTIME_DIR".into(), dir.display().to_string());
+        env.insert("ROKAST_HELPER".into(), dir.join("sudo").display().to_string()); // root starts it without sudo
+        let mut e = Extender::new("extend", "right", ":9", &env).unwrap();
+        e.save(State {
+            display: ":9".into(),
+            output: "HDMI-2".into(),
+            debugfs: Some("/sys/kernel/debug/dri/1/HDMI-A-2".into()),
+            positions: Vec::new(),
+            fb: (1920, 1080),
+            notify: None,
+            vkms: false,
+        })
+        .unwrap();
+        crate::stop::install();
+        // SAFETY: a signal to ourselves, and its handler was just installed.
+        unsafe { libc::raise(libc::SIGTERM) };
+        assert!(crate::stop::stopped());
+        e.restore();
+        assert!(!state_file(&env).exists(), "the TV screen was not removed");
     }
 }

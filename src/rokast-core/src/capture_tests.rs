@@ -465,6 +465,16 @@ fn sh(script: String) -> Vec<String> {
     vec!["sh".into(), "-c".into(), script]
 }
 
+/// Waits for `done`, 10 s at most: a stand-in that never gets there fails the test and does not hang it. The programs of
+/// a `Capture` end with it, also then.
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        assert!(Instant::now() < end, "waited 10 s for {what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// `check` until it says something (or 30 s).
 fn next_check(c: &mut Capture) -> Result<String, String> {
     let end = Instant::now() + Duration::from_secs(30);
@@ -499,7 +509,7 @@ fn a_capture_that_ended_is_started_again() {
         "[ -s {o} ] && echo again && exec sleep 60; echo first; until [ -s {o} ]; do sleep 0.01; done; kill -TRAP $$"
     ));
     let ff = sh(format!("while read -r l; do echo $l >> {o}; done"));
-    let mut c = Capture::start(ff, ":0", &Env::new(), Some((gst, -1))).unwrap();
+    let mut c = Capture::start(ff, ":0", &Env::new(), Some((gst, -1)), None).unwrap();
     let why = next_check(&mut c).unwrap();
     assert!(why.starts_with("GStreamer stopped (signal: 5") && why.ends_with("change size?"), "{why}");
     let end = Instant::now() + Duration::from_secs(30);
@@ -530,7 +540,7 @@ fn the_process_that_ended_the_capture_is_named() {
 
 #[test]
 fn a_capture_that_dies_at_once_is_given_up() {
-    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((sh("exit 1".into()), -1))).unwrap();
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((sh("exit 1".into()), -1)), None).unwrap();
     for _ in 0..MAX_RESTARTS {
         assert_eq!(next_check(&mut c).unwrap(), "GStreamer stopped (exit status: 1)");
     }
@@ -547,8 +557,147 @@ fn restarts_are_counted_per_window() {
     assert!(!r.allow(t0 + RESTART_WINDOW));
 }
 
+/// GitHub issue #22: not every change of size ends gst; it may run on and send nothing new.
+#[test]
+fn a_new_size_starts_a_running_capture_again() {
+    use std::{cell::Cell, rc::Rc};
+    let gst = sh("exec sleep 60".into());
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
+    let size = Rc::new(Cell::new((1280, 720)));
+    let s = size.clone();
+    c.read_size = Box::new(move || Poll::Ready(Some(s.get())));
+    let read = |c: &mut Capture| {
+        c.size_read = Instant::now() - SIZE_EVERY;
+        c.check()
+    };
+    // more often than MAX_RESTARTS: a change of size is not a capture that keeps ending
+    for i in 0..=MAX_RESTARTS as u32 {
+        let old = c.pipeline.procs[0].id();
+        assert_eq!(read(&mut c), Ok(None), "the size it was started with");
+        size.set((800 + i, 450));
+        assert_eq!(read(&mut c), Ok(None), "not settled yet");
+        assert_eq!(read(&mut c), Ok(Some(format!("the shared window is now {}x450", 800 + i))));
+        assert_ne!(c.pipeline.procs[0].id(), old, "a new gst");
+    }
+}
+
+/// The window has another size for a moment and then the old one again: gst can stand after that as well.
+#[test]
+fn a_size_that_goes_back_starts_a_running_capture_again_once() {
+    let gst = sh("exec sleep 60".into());
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
+    let mut sizes = [(1280, 720), (1000, 600), (1280, 720), (1280, 720), (1280, 720)].into_iter();
+    c.read_size = Box::new(move || Poll::Ready(sizes.next()));
+    let mut read = || {
+        c.size_read = Instant::now() - SIZE_EVERY;
+        c.check()
+    };
+    assert_eq!((read(), read()), (Ok(None), Ok(None)), "one reading of the other size");
+    assert_eq!(read(), Ok(Some("the shared window is now 1280x720".into())));
+    assert_eq!((read(), read()), (Ok(None), Ok(None)));
+}
+
+/// The new size that ended gst is not a reason for a second restart.
+#[test]
+fn a_capture_that_ended_for_a_new_size_is_started_again_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("mark");
+    let m = mark.display();
+    let gst = sh(format!("[ -e {m} ] && exec sleep 60; : > {m}; kill -TRAP $$"));
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
+    c.read_size = Box::new(|| Poll::Ready(Some((640, 480))));
+    c.size.current = Some((1280, 720));
+    until("the first gst to end", || !matches!(c.pipeline.procs[0].try_wait(), Ok(None)));
+    assert!(next_check(&mut c).unwrap().starts_with("GStreamer stopped"));
+    for _ in 0..3 {
+        c.size_read = Instant::now() - SIZE_EVERY;
+        assert_eq!(c.check(), Ok(None));
+    }
+}
+
+/// The size goes on changing after the capture ended: the new one starts when it has settled, and only once.
+#[test]
+fn a_capture_that_ended_during_a_resize_waits_for_the_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mark = dir.path().join("mark");
+    let m = mark.display();
+    let gst = sh(format!("[ -e {m} ] && exec sleep 60; : > {m}; kill -TRAP $$"));
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
+    let reads = std::rc::Rc::new(std::cell::Cell::new(0));
+    let n = reads.clone();
+    c.read_size = Box::new(move || {
+        n.set(n.get() + 1);
+        Poll::Ready(Some([(1200, 700), (900, 600), (640, 480)][n.get().min(3) - 1]))
+    });
+    c.size.current = Some((1280, 720));
+    until("the first gst to end", || !matches!(c.pipeline.procs[0].try_wait(), Ok(None)));
+    assert!(next_check(&mut c).unwrap().starts_with("GStreamer stopped"));
+    assert_eq!(reads.get(), 4, "two readings that agree");
+    // the size can't be read: no wait
+    c.read_size = Box::new(|| Poll::Ready(None));
+    c.pipeline.terminate(Duration::ZERO);
+    assert!(c.check().unwrap().is_some());
+}
+
+/// `check` runs in the session loop: it goes on while the size is still being read, and starts the capture after that.
+#[test]
+fn a_capture_that_ended_is_not_started_before_the_size_is_known() {
+    use std::{cell::Cell, rc::Rc};
+    let mut c =
+        Capture::start(sh("cat".into()), ":0", &Env::new(), Some((sh("exec sleep 60".into()), -1)), None).unwrap();
+    let answer = Rc::new(Cell::new(Poll::Pending));
+    let a = answer.clone();
+    c.read_size = Box::new(move || a.get());
+    c.pipeline.terminate(Duration::from_secs(5));
+    for _ in 0..3 {
+        assert_eq!(c.check(), Ok(None));
+    }
+    answer.set(Poll::Ready(None));
+    assert!(c.check().unwrap().unwrap().starts_with("GStreamer stopped"));
+    assert_eq!(c.check(), Ok(None), "started once");
+}
+
+/// The stream keeps a size from the middle of the change while nothing reads it, and has the new one as soon as the new
+/// gst does: that is not a reason for a second restart.
+#[test]
+fn a_size_that_changes_with_the_new_capture_is_no_second_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mark, reader) = (dir.path().join("mark"), dir.path().join("reader"));
+    let (m, r) = (mark.display(), reader.display());
+    let gst = sh(format!("[ -e {m} ] && {{ : > {r}; exec sleep 60; }}; : > {m}; kill -TRAP $$"));
+    let mut c = Capture::start(sh("cat".into()), ":0", &Env::new(), Some((gst, -1)), None).unwrap();
+    let there = reader.clone();
+    c.read_size = Box::new(move || Poll::Ready(Some(if there.exists() { (900, 600) } else { (701, 501) })));
+    c.size.current = Some((500, 400));
+    until("the first gst to end", || !matches!(c.pipeline.procs[0].try_wait(), Ok(None)));
+    assert!(next_check(&mut c).unwrap().starts_with("GStreamer stopped"));
+    until("the second gst to start", || reader.exists());
+    for _ in 0..3 {
+        c.size_read = Instant::now() - SIZE_EVERY;
+        assert_eq!(c.check(), Ok(None), "a second restart");
+    }
+    assert_eq!(c.size.current, Some((900, 600)));
+}
+
+#[test]
+fn size_watch_waits_for_a_settled_new_size() {
+    let (small, big) = (Some((890, 970)), Some((1920, 1080)));
+    let mut w = SizeWatch::default();
+    assert_eq!(w.changed(None), None, "pw-dump did not answer");
+    assert_eq!((w.changed(small), w.changed(small)), (None, None), "the first reading is the size");
+    assert_eq!(w.changed(Some((1200, 1000))), None, "in the middle of an animation");
+    assert_eq!(w.changed(big), None, "still moving");
+    assert_eq!(w.changed(None), None);
+    assert_eq!(w.changed(big), big, "twice the same");
+    assert_eq!(w.changed(small), None);
+    assert_eq!(w.changed(big), big, "went back before it settled");
+    assert_eq!(w.changed(big), None, "said once");
+    assert_eq!(w.changed(small), None);
+    assert_eq!(w.changed(small), small);
+}
+
 #[test]
 fn x11_capture_is_not_started_again() {
-    let mut c = Capture::start(sh("exit 3".into()), ":0", &Env::new(), None).unwrap();
+    let mut c = Capture::start(sh("exit 3".into()), ":0", &Env::new(), None, None).unwrap();
     assert_eq!(next_check(&mut c), Err(ffmpeg_lost("exit status: 3")));
 }
