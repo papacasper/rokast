@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **New setting `SKIP_FIRST_SOUND=1`, off by default, for a TV that sometimes stays black at the start.** It leaves out the
+  first 0.2 seconds of the sound in a new session, to give the picture a chance to start first. On one Roku TV fewer
+  starts stayed black with it, and why is not known. That TV also restarted itself during a few starts with builds that
+  did this, and it isn't known whether that has to do with it. It needs AAC sound and ffmpeg 5.0 or newer.
+
 ## 0.10.1-alpha.10
 
 - **Fix: `SCREEN=extend` on X11 could turn every screen black, the laptop's too, until the desktop was restarted.** The

@@ -307,6 +307,11 @@ impl Link for RealLink<'_> {
                 }
             }
             let geometry = capture::on_screen(geometry, &conf["DISPLAY"], env);
+            let skip = audio && conf::skip_first_sound(&conf["SKIP_FIRST_SOUND"]).unwrap_or(false);
+            let drops_sound = skip && capture::drops_sound();
+            if skip && !drops_sound {
+                say("audio: SKIP_FIRST_SOUND=1 does nothing with this ffmpeg (5.0 or newer can do it)");
+            }
             let opts = Opts {
                 display: conf["DISPLAY"].clone(),
                 encoder: conf["ENCODER"].clone(),
@@ -316,6 +321,7 @@ impl Link for RealLink<'_> {
                 audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"]).unwrap_or(0),
                 source: if cast.is_some() { "raw" } else { "x11" }.into(),
                 old_ffmpeg: !capture::has_fps_mode(),
+                drops_sound,
                 input_queue: capture::input_queue_ok(),
                 out: None,
                 seconds: None,
@@ -344,7 +350,10 @@ impl Link for RealLink<'_> {
             say(&format!("ffmpeg: {}", cmd.join(" ")));
             *played = true;
             let a = if audio { n.audio.as_str() } else { "no audio" };
-            begin(prepared.insert((cmd, feeder, format!("{}x{}@{} {a}", n.width, n.height, sent.fps))))?;
+            let what = format!("{}x{}@{} {a}", n.width, n.height, sent.fps);
+            let stream = prepared.insert((cmd, feeder, what));
+            begin(stream)?;
+            stream.0 = capture::resumed(std::mem::take(&mut stream.0));
             // it played: remember it, so it can be mirrored to again by name, off the LAN, without typing its MAC
             let known = rokast_core::known::path_beside(&conf["_file"]);
             match rokast_core::known::remember(&known, &tv) {
@@ -480,6 +489,7 @@ fn steps(
     capture::parse_fps(&conf["FPS"])?; // a bad FPS= fails before joining too
     conf::check_bitrate(&conf["BITRATE"])?;
     conf::audio_delay(&conf["AUDIO_DELAY"])?;
+    conf::skip_first_sound(&conf["SKIP_FIRST_SOUND"])?;
     let extender = Extender::new(&conf["SCREEN"], &conf["EXTEND_SIDE"], &conf["DISPLAY"], &ctx.env)?;
     match extend::recover(&ctx.env) {
         Ok(true) => say("extend: removed the TV screen a previous session left behind"),

@@ -150,6 +150,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     if let Err(e) = conf::audio_delay(&conf["AUDIO_DELAY"]) {
         c.chk("AUDIO_DELAY setting", false, &e);
     }
+    if let Err(e) = conf::skip_first_sound(&conf["SKIP_FIRST_SOUND"]) {
+        c.chk("SKIP_FIRST_SOUND setting", false, &e);
+    }
     if let Err(e) = fit::parse_mode(&conf["FIT"]) {
         c.chk("FIT setting", false, &e);
     }

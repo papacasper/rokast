@@ -140,6 +140,9 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    1.22 has `videoconvert ! videoscale` for `videoconvertscale` (Ubuntu 22.04: ffmpeg 4.4, GStreamer 1.20). `rokast
    doctor` says when it falls back, and it warns when this computer's Wi-Fi channel and the TV's Wi-Fi Direct group
    channel differ.
+   With `SKIP_FIRST_SOUND=1`, ffmpeg 5.0 or newer leaves out AAC frames at the start of a TV session
+   (`capture::drops_sound`): 9 of them (192 ms) with the default `AUDIO_DELAY`, more with a negative one, and none from
+   +192 on. With an ffmpeg that can't, `rokast start` says so and sends all of the sound.
 7. **Picture options (X11).** All change the screen only once the TV plays, save what they changed in
    `$XDG_RUNTIME_DIR/rokast/` first (`fit.json`, `extend.json`) and undo it on stop, SIGTERM, the next start after a
    crash (before the screen is measured, or the capture area would be wrong) or `rokast doctor --fix`.
