@@ -775,6 +775,7 @@ dependencies = [
 name = "rokast"
 version = "0.10.1-alpha.9"
 dependencies = [
+ "libc",
  "rokast-core",
  "serde_json",
  "tempfile",

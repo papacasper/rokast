@@ -2,10 +2,22 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.10.1-alpha.10
 
+- **Fix: `SCREEN=extend` on X11 could turn every screen black, the laptop's too, until the desktop was restarted.** The
+  virtual screen (`vkms`) added in 0.10.1-alpha.6 did that on a laptop with Intel graphics and Cinnamon. It is now off.
+- **X11 second screen: only the basic area is used by default** (you drag windows onto it). The forced video port is off
+  too: it also adds an output, and is not proven on enough hardware. `ROKAST_FORCE_PORT=1` (port) and `ROKAST_VKMS=1`
+  (virtual screen) turn them on again; save your work first. See [second screen](docs/second-screen.md).
+- **New: "Keep this screen?"** On X11 the second screen is removed, and mirroring stops, unless you keep it within 15
+  seconds (the app's button, or Enter in a terminal).
+- `SCREEN=extend` now logs each step: what it tried, why that failed, and the screens before and after.
+- This turns off the causes we know of. It does not prove that no computer can show a black screen: if one does, wait 15
+  seconds, and please report it.
 - **Fix: ffmpeg went on capturing the screen and sending it after rokast was killed outright** (SIGKILL). ffmpeg and
   GStreamer now end with rokast.
+- **Fix: the app's `sudo` password window stayed open after its question was over:** after Stop, or when nobody answered
+  for 3 minutes. A password typed into it went nowhere. It now closes together with `sudo`.
 
 ## 0.10.1-alpha.9
 

@@ -52,6 +52,8 @@ enum Told {
     PlaysAndEnds,
     /// Plays until rokast is gone.
     PlaysOn,
+    /// Plays for longer than the "keep this screen?" countdown.
+    PlaysLong,
     /// This TV is 127.0.0.2, and another computer (127.0.0.1) comes in its place; then it refuses.
     AnotherComes,
 }
@@ -135,7 +137,7 @@ fn mice(mut c: TcpStream, told: Told, heard: &Arc<Mutex<Vec<u8>>>) {
             if TcpStream::connect(("127.0.0.5", port)).is_ok() {
                 heard.lock().unwrap().push(STILL_OPEN);
             }
-            std::thread::sleep(Duration::from_millis(500));
+            std::thread::sleep(Duration::from_millis(if told == Told::PlaysLong { 19_000 } else { 500 }));
             if told == Told::PlaysOn {
                 std::thread::sleep(Duration::from_secs(30));
             }
@@ -383,4 +385,71 @@ fn list_and_doctor_need_nothing_of_wifi_direct() {
         assert!(!r.said.contains(word), "{word}: {}", r.said);
     }
     assert_eq!((r.sudo.as_str(), r.heard.len()), ("", 0)); // and port 7250 is left alone
+}
+
+/// An X server with one screen, which grows as asked. Every call goes to xrandr.log.
+const EXTEND_XRANDR: &str = r#"#!/bin/sh
+d=$(dirname "$0")
+echo "$*" >> "$d/xrandr.log"
+while [ $# -gt 0 ]; do [ "$1" = --fb ] && echo "$2" > "$d/fb"; shift; done
+fb=$(cat "$d/fb" 2>/dev/null || echo 1920x1080)
+echo "Screen 0: minimum 8 x 8, current ${fb%x*} x ${fb#*x}, maximum 32767 x 32767"
+echo ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'
+"#;
+
+/// SCREEN=extend as the app starts it, answering the question with its signal or not at all.
+fn extend(keep: bool) -> (String, String) {
+    let tv = tv(Told::PlaysLong, WIFI_MAC);
+    let t = tempfile::tempdir().unwrap();
+    let ffmpeg = "#!/bin/sh\ncase \"$*\" in *rtp:*) exec sleep 60 ;; esac\n";
+    for (name, text) in [("ip", IP), ("sudo", SUDO), ("iw", NO_WIFI), ("ffmpeg", ffmpeg), ("xrandr", EXTEND_XRANDR)] {
+        let path = t.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let conf = "LINK=lan\nCAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\nNAME=laptop\nSCREEN=extend\n";
+    std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
+    let mut rokast = Command::new(env!("CARGO_BIN_EXE_rokast"))
+        .args(START)
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
+        .env("HOME", t.path())
+        .env("XDG_RUNTIME_DIR", t.path())
+        .env("ROKAST_ROOT", Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .env("ROKAST_CONFIRM", "app")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    for line in BufReader::new(rokast.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if keep && line == "status: confirm 15" {
+            let pid = rokast.id().to_string();
+            assert!(Command::new("kill").args(["-USR1", &pid]).status().unwrap().success());
+        }
+        said = said + &line + "\n";
+    }
+    rokast.wait().unwrap();
+    tv.over.store(true, Ordering::SeqCst);
+    for th in tv.threads {
+        th.join().unwrap();
+    }
+    (said, std::fs::read_to_string(t.path().join("xrandr.log")).unwrap_or_default())
+}
+
+#[test]
+fn a_second_screen_nobody_keeps_is_removed() {
+    let (said, xrandr) = extend(false);
+    assert!(said.contains("\nstatus: confirm 15\n"), "{said}");
+    assert!(said.contains("\nstatus: error the second screen was not kept"), "{said}\n{xrandr}");
+    assert!(xrandr.contains("--delmonitor"), "{xrandr}");
+    assert!(xrandr.contains("--fb 1920x1080"), "{xrandr}");
+}
+
+#[test]
+fn a_second_screen_that_is_kept_stays_past_the_countdown() {
+    let (said, xrandr) = extend(true);
+    assert!(said.contains("\nstatus: kept"), "{said}\n{xrandr}");
+    assert!(!said.contains("was not kept"), "{said}");
 }

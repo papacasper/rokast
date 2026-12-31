@@ -26,7 +26,7 @@ wait_for() { for _ in $(seq 100); do grep -q "$1" "$2" && return 0; sleep 0.1; d
 "$hold" 1920 1080 right > "$t/out" 2>&1 & hp=$!
 wait_for '^extended' "$t/out"
 cat "$t/out"
-read -r _ name geo kind < "$t/out"
+read -r _ name geo kind < <(grep '^extended' "$t/out")
 case $kind in virtual | full) ;; *) echo "test_extend_live: note: $kind" ;; esac
 [ "$(xrandr --listmonitors | head -1)" = "Monitors: 2" ] || { echo "test_extend_live: FAIL not 2 monitors"; exit 1; }
 pw="$(xrandr --listmonitors | awk 'NR>1 && $2 ~ /\*/ {split($3,a,"[/x+]"); print a[1] + a[5]; exit}')"
