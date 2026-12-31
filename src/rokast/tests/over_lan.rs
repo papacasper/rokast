@@ -337,8 +337,9 @@ fn ffmpeg_ends_with_a_rokast_that_is_killed() {
     let pid = || std::fs::read_to_string(home.path().join("ffmpeg.pid")).ok()?.strip_suffix('\n')?.parse::<i32>().ok();
     let started = within(30, &|| pid().is_some());
     let pid = pid().unwrap_or(0);
-    // it is gone, or a zombie that nobody has collected yet
-    let ended = || !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    // it is gone, or a zombie that nobody has collected yet (Z), or that is being collected (X)
+    let stat = || std::fs::read_to_string(format!("/proc/{pid}/stat"));
+    let ended = || !stat().is_ok_and(|s| !s.contains(") Z ") && !s.contains(") X "));
     let ran = started && !ended() && rokast.try_wait().unwrap().is_none();
     rokast.kill().unwrap(); // SIGKILL
     rokast.wait().unwrap();
