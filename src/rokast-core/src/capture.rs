@@ -621,6 +621,7 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
     let xauth = xauthority(env);
     let mut ff = Command::new(&cmd[0]);
     ff.args(&cmd[1..]).env("DISPLAY", display).env("XAUTHORITY", xauth);
+    proc::end_with_us(&mut ff);
     if timing {
         ff.stderr(Stdio::piped());
     }
@@ -635,6 +636,7 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
     // the first one, and Capture::check starts a new one, which takes the new size. Not every change of size gives a
     // critical, so `check` also watches the size itself.
     gst.args(&gst_argv[1..]).stdout(Stdio::piped()).env("G_DEBUG", "fatal-criticals");
+    proc::end_with_us(&mut gst);
     if timing {
         gst.stderr(Stdio::piped());
         for (k, v) in crate::timing::gst_env() {

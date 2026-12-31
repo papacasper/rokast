@@ -8,6 +8,7 @@ mod config;
 mod delay;
 mod monitors;
 mod fit;
+mod keep;
 use fit::row;
 mod mac;
 mod report;
@@ -87,6 +88,7 @@ struct State {
     tvs: Vec<Tv>,
     child: Option<i32>,
     stopping: bool,
+    confirm: Option<gtk::Window>, // "Keep this screen?"
     quit_after: bool,
     /// A report or a Help & tools command is running: no mirror may start under it.
     busy: tools::Busy,
@@ -505,6 +507,7 @@ fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
     st.borrow_mut().loaded = prefs;
 
     let mut cmd = rokast_cmd(&["start", &tv.name]);
+    cmd.env("ROKAST_CONFIRM", "app"); // a second screen is removed unless the dialog's button keeps it
     for (key, value) in &changes {
         cmd.env(key, value);
     }
@@ -555,6 +558,26 @@ fn stop(ui: &Ui, st: &Rc<RefCell<State>>) {
     }
     ui.button.set_sensitive(false);
     set_status(ui, "Stopping", "Disconnecting from the TV and cleaning up…", true);
+}
+
+fn ask_to_keep(ui: &Ui, st: &Rc<RefCell<State>>, seconds: u32) {
+    let (keeper, undoer) = (st.clone(), st.clone());
+    let keep = move || {
+        if let Some(pid) = keeper.borrow().child {
+            // SAFETY: signals our own child, which handles SIGUSR1 as "keep"
+            unsafe { libc::kill(pid, libc::SIGUSR1) };
+        }
+    };
+    let undo = move || {
+        let mut s = undoer.borrow_mut();
+        if let Some(pid) = s.child {
+            s.stopping = true;
+            // SAFETY: as stop(): the CLI puts everything back
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+    };
+    let dialog = keep::ask(&ui.window, seconds, keep, undo);
+    st.borrow_mut().confirm = Some(dialog);
 }
 
 fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
@@ -623,6 +646,7 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
             if let Some(rest) = line.strip_prefix("status: ") {
                 let (state, detail) = rest.split_once(' ').unwrap_or((rest, ""));
                 match state {
+                    "confirm" => ask_to_keep(ui, st, detail.parse().unwrap_or(15)),
                     "scanning" => set_status(ui, "Finding the TV", &format!("Checking {detail} is on your network…"), true),
                     "sharing" => set_status(ui, "Choose a screen", "Pick the screen to mirror in the screen-sharing dialog.", true),
                     "joining" => set_status(ui, "Connecting", &format!("Connecting to {detail}. Accept the prompt on the TV if it asks."), true),
@@ -649,6 +673,9 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
             }
         }
         Ev::Exit(code) => {
+            if let Some(dialog) = st.borrow_mut().confirm.take() {
+                dialog.close();
+            }
             let (quit, err, stopping) = {
                 let mut s = st.borrow_mut();
                 s.child = None;
