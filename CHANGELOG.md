@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Help & tools** in the app: check your computer, fix sound and screen, test screen capture, updates and release
+  channels, and more settings, without a terminal.
+- **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
+  hides MAC addresses, copies the text and asks where to save it. Nothing is sent anywhere.
+
 ## 0.10.1-alpha.10
 
 - **Fix: `SCREEN=extend` on X11 could turn every screen black, the laptop's too, until the desktop was restarted.** The
