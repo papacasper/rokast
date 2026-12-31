@@ -35,6 +35,35 @@ const SEND: Duration = Duration::from_secs(5);
 const QUEUE: usize = 8;
 /// Connections we listen to at once until one of them speaks RTSP.
 const CALLERS: usize = 8;
+/// Opt-in diagnostic (`ROKAST_WFD_PROBE=1`): the extension parameters of [MS-WFDPE], the section after each.
+/// Left out: intel_sink_manufacturer_logo (2.1.1.3; up to 76800 characters, more than the largest message we read),
+/// wfdx_video_formats (2.7.1.1; a sink that answers it may not be sent wfd_video_formats, which is what we use) and
+/// microsoft_teardown_reason (2.2.1.2; something a source sends, not a capability).
+pub(crate) const PROBE: [&str; 16] = [
+    "intel_friendly_name",                     // 2.1.1.1
+    "intel_sink_device_URL",                   // 2.1.1.2
+    "intel_sink_manufacturer_name",            // 2.1.1.4
+    "intel_sink_model_name",                   // 2.1.1.5
+    "intel_sink_version",                      // 2.1.1.6
+    "microsoft_diagnostics_capability",        // 2.2.1.1
+    "microsoft_format_change_capability",      // 2.3.1.1
+    "microsoft_latency_management_capability", // 2.4.1.1
+    "wfd_idr_request_capability",              // 2.6.1.1
+    "microsoft_video_formats",                 // 2.7.1.2
+    "microsoft_custom_video_formats",          // 2.7.1.3
+    "microsoft_rtcp_capability",               // 2.8.1.1
+    "microsoft_color_space_conversion",        // 2.9.1.1
+    "microsoft_max_bitrate",                   // 2.10.1.1
+    "microsoft_multiscreen_projection",        // 2.11.1.1
+    "microsoft_audio_mute",                    // 2.12.1.1
+];
+/// Unanswered questions after which the probe gives up: together they stay under the sink's session timeout (30 s).
+const PROBE_SILENCES: u32 = 2;
+
+/// `ROKAST_WFD_PROBE=1` (also `true`, `yes`, `on`). Anything else, including unset, is off.
+pub fn probe_enabled(env: &crate::Env) -> bool {
+    crate::timing::switched_on(env, "ROKAST_WFD_PROBE")
+}
 
 /// Called every tick with "is the stream playing": an Err ends the session (stop, DHCP failed, no PLAY in time).
 pub type Poll<'a> = dyn FnMut(bool) -> Result<(), Fail> + 'a;
@@ -123,6 +152,8 @@ pub struct Source<'a> {
     /// Whether there is an AAC encoder; without one a sink that offers LPCM gets LPCM.
     pub aac: bool,
     keepalive: (Duration, Duration), // the first, then each next (tests shorten them)
+    pub probe: bool,                 // ask for the extension parameters once the picture plays, and log the answers
+    reply_wait: Duration,
 }
 
 impl<'a> Source<'a> {
@@ -140,6 +171,8 @@ impl<'a> Source<'a> {
             idr: Arc::default(),
             aac: true,
             keepalive: (FIRST_KEEPALIVE, KEEPALIVE),
+            probe: false,
+            reply_wait: REPLY,
         }
     }
 
@@ -270,7 +303,13 @@ impl<'a> Source<'a> {
             (self.log)(&format!("wfd: negotiation failed: {}", msg(&e))); // the sink may still go on; else poll ends it
         }
         let mut keepalive = Instant::now() + self.keepalive.0;
+        let mut probe = self.probe;
         while !c.teardown {
+            if probe && c.playing {
+                probe = false;
+                self.probe_extensions(c, sink_ip, poll, on_play)?;
+                continue; // it may have ended the session
+            }
             if (c.playing || c.paused) && Instant::now() >= keepalive {
                 if let Err(e) =
                     self.request(c, "GET_PARAMETER", "rtsp://localhost/wfd1.0", &[], "", sink_ip, poll, on_play)
@@ -434,7 +473,7 @@ impl<'a> Source<'a> {
         poll: &mut Poll,
         on_play: &mut OnPlay,
     ) -> Result<Msg, Fail> {
-        let end = Instant::now() + REPLY;
+        let end = Instant::now() + self.reply_wait;
         while Instant::now() < end {
             match self.next(c, TICK, poll)? {
                 Some(m) if !m.is_request() && m.cseq() == self.cseq => {
@@ -454,7 +493,56 @@ impl<'a> Source<'a> {
                 _ => {}
             }
         }
-        Err(format!("{method}: no reply in {} s", REPLY.as_secs()).into())
+        Err(format!("{method}: no reply in {} s", self.reply_wait.as_secs()).into())
+    }
+
+    /// Ask the sink for each of `PROBE`, one GET_PARAMETER each, so a name it can't cope with is the one in the log.
+    /// Only after PLAY: the format is settled and the answers are only logged, never used.
+    fn probe_extensions(
+        &mut self,
+        c: &mut Conn,
+        sink_ip: &str,
+        poll: &mut Poll,
+        on_play: &mut OnPlay,
+    ) -> Result<(), Fail> {
+        // the sink's words go to the log and the terminal: escaped, not too many
+        let short = |s: &str| repr(&s.chars().take(200).collect::<String>());
+        (self.log)(&format!("wfd probe: asking the TV about {} extension parameters", PROBE.len()));
+        let mut silences = 0;
+        for name in PROBE {
+            let ask = format!("{name}{CRLF}");
+            let uri = "rtsp://localhost/wfd1.0";
+            let said = match self.request(c, "GET_PARAMETER", uri, &[], &ask, sink_ip, poll, on_play) {
+                Ok(resp) => match parse_params(&resp.body).get(name) {
+                    Some(v) => short(v),
+                    None if resp.body.trim().is_empty() => "not in its answer (200, empty)".into(),
+                    None => format!("not in its answer (200): {}", short(resp.body.trim())),
+                },
+                Err(e) if e == Fail::Stop || c.aborted => {
+                    (self.log)(&format!("wfd probe: ended while asking {name}"));
+                    return Err(e);
+                }
+                Err(_) if c.closed || c.teardown => {
+                    (self.log)(&format!(
+                        "wfd probe: the TV ended the session while asked {name}; unset ROKAST_WFD_PROBE if it repeats"
+                    ));
+                    return Ok(());
+                }
+                Err(Fail::Err(e)) if e.starts_with("GET_PARAMETER -> ") => format!("refused: {e}"),
+                Err(Fail::Err(e)) if e.starts_with("GET_PARAMETER: no reply") => {
+                    silences += 1;
+                    e
+                }
+                Err(e) => return Err(e), // not about the question: a SETUP or PLAY in between failed
+            };
+            (self.log)(&format!("wfd probe: {name}: {said}"));
+            if silences == PROBE_SILENCES {
+                (self.log)("wfd probe: the TV does not answer; not asking the rest");
+                return Ok(());
+            }
+        }
+        (self.log)("wfd probe: done");
+        Ok(())
     }
 
     /// Answer one request from the sink.

@@ -9,6 +9,7 @@ const CAPS: &str = "wfd_video_formats: 00 00 03 10 0001ffff 1fffffff 00000fff 00
 
 #[derive(Default)]
 struct Seen {
+    get: Vec<String>,
     set: Vec<String>,
     setup_resp: Msg,
     play_resp: Msg,
@@ -41,11 +42,14 @@ fn handshake(port: u16) -> (Seen, BufReader<TcpStream>, TcpStream) {
     loop {
         let m = read();
         match m.method() {
-            "GET_PARAMETER" => send(&format!(
-                "RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Type: text/parameters\r\nContent-Length: {}\r\n\r\n{CAPS}",
-                m.cseq(),
-                CAPS.len()
-            )),
+            "GET_PARAMETER" => {
+                seen.get.push(m.body.clone());
+                send(&format!(
+                    "RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Type: text/parameters\r\nContent-Length: {}\r\n\r\n{CAPS}",
+                    m.cseq(),
+                    CAPS.len()
+                ))
+            }
             "SET_PARAMETER" => {
                 seen.set.push(m.body.clone());
                 send(&format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\n", m.cseq()));
@@ -713,4 +717,102 @@ fn a_high_profile_60_fps_sink_and_one_with_lpcm_only() {
         (n.width, n.fps, n.profile.as_str(), n.level.as_str(), n.audio.as_str()),
         (1920, 60, "high", "4.2", "LPCM")
     );
+}
+
+/// Handshake to PLAY, then answer each later request with what `answer` makes of its body: Some((status, body)),
+/// None for silence; hang up after `most` requests or 4 s of nothing. Returns the handshake and those requests.
+fn probed_sink(port: u16, most: usize, answer: fn(&str) -> Option<(&'static str, &'static str)>) -> (Seen, Vec<Msg>) {
+    let (seen, mut r, mut w) = handshake(port);
+    w.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+    let mut got: Vec<Msg> = vec![];
+    while got.len() < most {
+        let Ok(m) = Msg::read(&mut r) else { break };
+        if let Some((status, body)) = answer(m.body.trim()) {
+            let head = format!("RTSP/1.0 {status}\r\nCSeq: {}\r\nContent-Length: {}\r\n\r\n", m.cseq(), body.len());
+            w.write_all(format!("{head}{body}").as_bytes()).unwrap();
+        }
+        got.push(m);
+    }
+    (seen, got)
+}
+
+fn probe_run(
+    probe: bool,
+    most: usize,
+    answer: fn(&str) -> Option<(&'static str, &'static str)>,
+) -> (Seen, Vec<Msg>, Vec<String>) {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || probed_sink(port, most, answer));
+    let logs = RefCell::new(vec![]);
+    let log = |m: &str| logs.borrow_mut().push(m.to_string());
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    src.probe = probe;
+    src.reply_wait = Duration::from_secs(1);
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(20) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    assert_eq!(src.serve(&l, &mut poll, &mut |_, _, _| Ok(())), Ok(()));
+    let (seen, got) = sink.join().unwrap();
+    (seen, got, logs.into_inner())
+}
+
+const BASIC: &str = "wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\n";
+
+#[test]
+fn the_probe_is_off_unless_switched_on() {
+    let env = |v: &str| crate::Env::from([("ROKAST_WFD_PROBE".to_string(), v.to_string())]);
+    assert!(probe_enabled(&env("1")) && probe_enabled(&env(" On ")));
+    assert!(!probe_enabled(&env("0")) && !probe_enabled(&env("")) && !probe_enabled(&crate::Env::new()));
+    assert!(!Source::new(vec![], &|_| {}).probe);
+
+    let (seen, got, logs) = probe_run(false, 1, |_| None);
+    assert_eq!(seen.get, [BASIC]); // M3 as before
+    assert!(got.is_empty(), "{:?}", got.iter().map(|m| &m.body).collect::<Vec<_>>());
+    assert!(!logs.iter().any(|l| l.contains("probe")), "{logs:?}");
+}
+
+#[test]
+fn the_probe_asks_after_play_and_only_logs_the_answers() {
+    let (seen, got, logs) = probe_run(true, PROBE.len(), |name| {
+        Some(match name {
+            "microsoft_max_bitrate" => ("200 OK", "microsoft_max_bitrate: 25000000\r\n"),
+            "microsoft_rtcp_capability" => ("451 Parameter Not Understood", ""),
+            // formats other than the negotiated ones, unasked for: not used
+            "microsoft_video_formats" => ("200 OK", "wfd_audio_codecs: LPCM 00000002 00\r\n"),
+            "microsoft_audio_mute" => ("200 OK", "microsoft_audio_mute supported\x1b\r\n"),
+            _ => ("200 OK", ""),
+        })
+    });
+    assert_eq!(seen.get, [BASIC]);
+    assert_eq!(seen.set, probe_run(false, 0, |_| None).0.set); // M4 and M5 as with the probe off
+    assert!(got.iter().all(|m| m.method() == "GET_PARAMETER"));
+    let asked: Vec<&str> = got.iter().map(|m| m.body.trim()).collect();
+    assert_eq!(asked, PROBE);
+    let has = |want: &str| assert!(logs.iter().any(|l| l == want), "{want}: {logs:#?}");
+    has("wfd probe: microsoft_max_bitrate: '25000000'");
+    has("wfd probe: microsoft_rtcp_capability: refused: GET_PARAMETER -> RTSP/1.0 451 Parameter Not Understood");
+    has("wfd probe: intel_friendly_name: not in its answer (200, empty)");
+    has("wfd probe: microsoft_video_formats: not in its answer (200): 'wfd_audio_codecs: LPCM 00000002 00'");
+    has("wfd probe: microsoft_audio_mute: not in its answer (200): 'microsoft_audio_mute supported\\x1b'");
+    has("wfd probe: done");
+    has("wfd: negotiated 1920x1080@30 high L4.0 AAC");
+}
+
+#[test]
+fn the_probe_gives_up_on_a_silent_sink_and_the_session_goes_on() {
+    let (_, got, logs) = probe_run(true, PROBE.len(), |_| None);
+    assert_eq!(got.len(), 2);
+    assert!(logs.contains(&"wfd probe: intel_friendly_name: GET_PARAMETER: no reply in 1 s".to_string()), "{logs:#?}");
+    assert!(logs.contains(&"wfd probe: the TV does not answer; not asking the rest".to_string()), "{logs:#?}");
+    assert_eq!(logs.last().unwrap(), "wfd: sink closed the connection"); // only when the sink hung up
+}
+
+#[test]
+fn the_probe_names_the_question_a_sink_hung_up_on() {
+    let (_, got, logs) = probe_run(true, 1, |_| None);
+    assert_eq!(got.len(), 1);
+    let want =
+        "wfd probe: the TV ended the session while asked intel_friendly_name; unset ROKAST_WFD_PROBE if it repeats";
+    assert!(logs.iter().any(|l| l == want), "{logs:#?}");
 }

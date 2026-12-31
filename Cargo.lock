@@ -1072,8 +1072,9 @@ dependencies = [
 
 [[package]]
 name = "rokast"
-version = "0.10.1-alpha.7"
+version = "0.10.1-alpha.10"
 dependencies = [
+ "libc",
  "rokast-core",
  "serde_json",
  "tempfile",
@@ -1081,7 +1082,7 @@ dependencies = [
 
 [[package]]
 name = "rokast-core"
-version = "0.10.1-alpha.7"
+version = "0.10.1-alpha.10"
 dependencies = [
  "flate2",
  "gstreamer",

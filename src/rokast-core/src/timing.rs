@@ -15,8 +15,13 @@ const MAX_PENDING: usize = 90; // a few seconds of video pts waiting to be match
 
 /// `ROKAST_TIMING=1` (also `true`, `yes`, `on`). Anything else, including unset, is off.
 pub fn enabled(env: &Env) -> bool {
+    switched_on(env, "ROKAST_TIMING")
+}
+
+/// The same test for any opt-in switch.
+pub fn switched_on(env: &Env, name: &str) -> bool {
     matches!(
-        env.get("ROKAST_TIMING").map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        env.get(name).map(|s| s.trim().to_ascii_lowercase()).as_deref(),
         Some("1") | Some("true") | Some("yes") | Some("on")
     )
 }

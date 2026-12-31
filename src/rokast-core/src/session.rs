@@ -1,5 +1,5 @@
 //! One `rokast start` session: join the TV's group, then stream.
-use crate::stop::Fail;
+use crate::stop::{self, Fail};
 
 /// The radio side of a session; start.rs has the real one, tests a fake.
 pub trait Link {
@@ -25,7 +25,8 @@ pub const MAX_RECONNECTS: u32 = 3;
 
 /// Join and stream; if that fails before the stream ever started, tear the link down and do it all once more
 /// (status: retrying). A failure after streaming began is not retried (the TV or the user ended it), unless the
-/// stream was lost on our side (`take_lost`): then it joins again, up to MAX_RECONNECTS (status: reconnecting).
+/// stream was lost on our side (`take_lost`): then it joins again, up to MAX_RECONNECTS (status: reconnecting). After a
+/// stop nothing is tried again.
 pub fn join_and_stream(link: &mut dyn Link, target: &str, say: &dyn Fn(&str), rounds: u32) -> Result<(), Fail> {
     let (mut round, mut reconnects) = (1, 0);
     loop {
@@ -35,6 +36,10 @@ pub fn join_and_stream(link: &mut dyn Link, target: &str, say: &dyn Fn(&str), ro
         let res = link.connect().and_then(|iface| link.stream(&iface, &mut played));
         match res {
             Ok(()) => return Ok(()),
+            Err(Fail::Err(e)) if stop::stopped() => {
+                say(&format!("error: {e}")); // the join's own, or the refusal to ask for the password
+                return Err(Fail::Stop);
+            }
             Err(Fail::Err(e)) if played && link.take_lost() && reconnects < MAX_RECONNECTS => {
                 reconnects += 1;
                 say(&format!("status: reconnecting {e}"));
@@ -47,6 +52,7 @@ pub fn join_and_stream(link: &mut dyn Link, target: &str, say: &dyn Fn(&str), ro
             }
             Err(e) => return Err(e),
         }
+        stop::check()?; // while it disconnected
     }
 }
 
