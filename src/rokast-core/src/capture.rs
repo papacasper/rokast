@@ -1034,9 +1034,9 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             format += &format!(":rtp_muxer_options={ssrc}");
         }
         let url = format!("rtp://{ip}:{}?localport={lp}&pkt_size={pkt}&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port);
-        // ffmpeg stamps the first sound 21 to 88 ms before the first picture, and now and then a TV then stays dark. With
-        // SKIP_FIRST_SOUND=1 the first 9 AAC frames are left out: the sound begins 104 to 171 ms after the picture (on a
-        // very busy computer it can still be first), and no stamp moves. Only at the start of a TV session: see `resumed`.
+        // ffmpeg stamps the first sound a little before the first picture, and now and then a TV then stays dark. With
+        // SKIP_FIRST_SOUND=1 the first 9 AAC frames (192 ms) are left out, so that the picture begins first. On a very
+        // busy computer the sound can still be first. No stamp moves. Only at the start of a TV session: see `resumed`.
         let early = (192 - o.audio_delay_ms).max(0) as f64;
         let frames = (early * 48.0 / 1024.0).ceil() as u32;
         if o.monitor.is_some() && n.audio == "AAC" && o.drops_sound && frames > 0 {
