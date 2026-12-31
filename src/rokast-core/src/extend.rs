@@ -1,4 +1,6 @@
 //! SCREEN=extend: the TV becomes a second screen beside the laptop instead of a copy of it (X11).
+//! By default only "basic" is used. "full" adds a video output, which on a laptop with Intel graphics can turn every
+//! screen black until the desktop restarts, so it needs ROKAST_FORCE_PORT=1.
 //! "full": a free video port on an Intel/AMD GPU is made to look connected (debugfs `edid_override` + `force`, as
 //! root through the privileged helper) with an EDID of the TV's size; X then has a real output that windows open and maximise on, and
 //! rokast captures its area. "basic" (no such port, debugfs blocked): the X screen grows and `--setmonitor` declares
@@ -18,6 +20,12 @@ use std::time::{Duration, Instant};
 const DEBUGFS: &str = "/sys/kernel/debug/dri";
 const DRIVERS: [&str; 3] = ["i915", "xe", "amdgpu"]; // NVIDIA's has the files but ignores them
 const BASIC: &str = "rokast-tv";
+const PORT_OFF: &str = "turned off, a new output can turn screens black (ROKAST_FORCE_PORT=1 tries it all the same)";
+
+/// Whether the user asked for "full" despite the risk.
+pub fn forced_port_on(env: &Env) -> bool {
+    env.get("ROKAST_FORCE_PORT").is_some_and(|v| v == "1")
+}
 
 /// "mirror" or "extend" (empty = mirror).
 pub fn parse_screen(value: &str) -> Result<&'static str, String> {
@@ -185,6 +193,9 @@ pub fn recover(env: &Env) -> bool {
 
 /// Whether "full" works here: Ok(port) or Err(why not) (then "basic").
 pub fn probe(display: &str, env: &Env) -> Result<String, String> {
+    if !forced_port_on(env) {
+        return Err(PORT_OFF.into());
+    }
     let outs = fit::parse_query(&xrandr(display, env, &["--query"])?);
     let ports = ports();
     let (p, xname) = pick_ports(&ports, &outs).into_iter().next().ok_or(NO_PORT)?;
@@ -229,7 +240,8 @@ impl Extender {
         if self.screen != "extend" {
             return Ok(None);
         }
-        match self.full(anchor, w, h) {
+        let full = if forced_port_on(&self.env) { self.full(anchor, w, h) } else { Err(PORT_OFF.into()) };
+        match full {
             Ok(m) => Ok(Some((m, "full".into()))),
             Err(why) => {
                 self.restore();
@@ -368,6 +380,14 @@ mod tests {
         assert_eq!(parse_side(""), Ok("right"));
         assert_eq!(parse_side("above"), Ok("above"));
         assert!(parse_side("up").is_err());
+    }
+
+    #[test]
+    fn test_adding_an_output_is_off_by_default() {
+        let env = Env::default();
+        assert!(!forced_port_on(&env));
+        assert_eq!(probe(":0", &env), Err(PORT_OFF.into()));
+        assert!(forced_port_on(&[("ROKAST_FORCE_PORT".to_string(), "1".to_string())].into()));
     }
 
     #[test]
