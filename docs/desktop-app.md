@@ -16,6 +16,11 @@ The tray works on desktops with StatusNotifierItem support (KDE, XFCE, Cinnamon,
 waybar/sway/Hyprland bars). GNOME needs the *AppIndicator and KStatusNotifierItem Support* extension.
 Without a tray, closing the window stops mirroring and quits.
 
+**Help & tools**, at the top of the window, has the rest of what the `rokast` command does, so you never need a
+terminal: **Check my computer**, **Fix sound and screen**, **Test screen capture**, **Report a problem**, checking
+for updates, updating, going back a version, choosing stable, beta or alpha releases, which side the second screen
+goes on, how to reach the TV, and opening the settings file.
+
 Turn on **Start with my computer, in the tray** to have it start as a tray icon (no window) when you log in;
 that writes `~/.config/autostart/io.github.papacasper.rokast.desktop`, and turning it off removes it. With two or
 more monitors on X11, a **Monitor** dropdown picks which one to mirror (on Wayland the screen-sharing dialog asks).

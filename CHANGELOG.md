@@ -4,9 +4,13 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Help & tools** in the app: check your computer, fix sound and screen, test screen capture, updates and release
+  channels, and more settings, without a terminal.
 - **Over the home network (`LINK=lan` or `auto`), a TV that takes the stream and stays black is asked once more.** rokast
   sees it by the TV's own player, which stands still, and starts the session over after about 12 seconds. If the second try
   is black too, it says so and goes on.
+- **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
+  hides MAC addresses, copies the text and asks where to save it. Nothing is sent anywhere.
 
 ## 0.10.1-alpha.10
 
