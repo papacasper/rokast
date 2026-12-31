@@ -13,6 +13,7 @@ mod mac;
 mod report;
 mod shared;
 mod sound;
+mod tools;
 mod tray;
 mod update;
 
@@ -49,8 +50,8 @@ struct Tv {
 const KOFI: &str = "https://ko-fi.com/papacasper";
 
 /// Shown under a failure: what to send along when asking for help.
-const HELP: &str = "Still stuck? Press Report, next to Details, and attach what it saves to a new issue at \
-                    github.com/papacasper/rokast/issues.";
+const HELP: &str = "Open Help & tools and press Check my computer. Still stuck? Press Report, next to Details, and \
+                    attach what it saves to a new issue at github.com/papacasper/rokast/issues.";
 
 enum Ev {
     Tvs(Result<Vec<Tv>, String>),
@@ -87,8 +88,8 @@ struct State {
     child: Option<i32>,
     stopping: bool,
     quit_after: bool,
-    /// Doctor is running for a report: no mirror may start under it.
-    reporting: bool,
+    /// A report or a Help & tools command is running: no mirror may start under it.
+    busy: tools::Busy,
     last_error: Option<String>,
     /// The settings the window was filled with (or last started with), to tell what was changed in the app.
     loaded: Prefs,
@@ -111,6 +112,8 @@ fn build(app: &gtk::Application) {
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Search for TVs again"));
     header.pack_start(&refresh);
+    let help = gtk::Button::with_label("Help & tools");
+    header.pack_start(&help);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
     root.set_margin_top(18);
@@ -307,6 +310,10 @@ fn build(app: &gtk::Application) {
         });
     }
     {
+        let (ui2, st) = (ui.clone(), st.clone());
+        help.connect_clicked(move |_| tools::open(&ui2.window, &ui2.report, st.borrow().busy.clone()));
+    }
+    {
         let (ui2, st, tx) = (ui.clone(), st.clone(), tx.clone());
         ui.report.connect_clicked(move |_| make_report(&ui2, &st, &tx));
     }
@@ -456,10 +463,10 @@ fn scan_if_mac_changed(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sen
 }
 
 fn make_report(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
-    if st.borrow().child.is_some() || st.borrow().reporting {
+    if st.borrow().child.is_some() || st.borrow().busy.get() {
         return;
     }
-    st.borrow_mut().reporting = true;
+    st.borrow().busy.set(true);
     ui.report.set_sensitive(false);
     set_status(ui, "Making a report", "This takes a moment. Enter your password if asked.", true);
     let buf = ui.log.buffer();
@@ -471,8 +478,8 @@ fn make_report(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>)
 }
 
 fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
-    if st.borrow().reporting {
-        return set_status(ui, "Making a report", "Start again when the report is done.", true);
+    if st.borrow().busy.get() {
+        return set_status(ui, "Still working", "Start again when the report or check is done.", false);
     }
     if mac::read(&ui.mac.text()) == mac::Typed::Bad {
         return set_status(ui, "Check the MAC address", "The TV's Wi-Fi MAC should look like 4c:50:dd:21:8b:c4.", false);
@@ -587,7 +594,7 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
             ui.name.set_placeholder_text(Some(&n));
         }
         Ev::Report(text) => {
-            st.borrow_mut().reporting = false;
+            st.borrow().busy.set(false);
             ui.report.set_sensitive(true);
             ui.window.clipboard().set_text(&text);
             set_status(ui, "Report copied", "Read it before you post it. Save it to a file to keep it.", false);
