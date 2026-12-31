@@ -16,7 +16,8 @@ Miracast (Wi-Fi Display, WFD) has three layers:
 2. **RTSP control session (TCP 7236).** The *sink connects to the source*. The source sends
    M1 (OPTIONS), the sink answers and sends M2. The source then reads the sink's capabilities
    (M3 GET_PARAMETER), picks a format (M4 SET_PARAMETER) and triggers setup (M5). The sink sends
-   SETUP (M6) and PLAY (M7). GET_PARAMETER is used as a keep-alive.
+   SETUP (M6) and PLAY (M7). GET_PARAMETER is used as a keep-alive. The reply to SETUP names the session (no
+   `timeout=`, so the 60 s default; the keepalive comes 55 s after PLAY, then every 50 s), the RTP payload size and the stream's `ssrc`.
 3. **Media.** H.264 video, plus optional AAC/LPCM audio, in MPEG-TS over RTP/UDP, sent to the
    sink's RTP port.
 
@@ -121,20 +122,28 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    conversion falls behind, so PipeWire is not blocked (a blocked consumer makes the compositor keep extra buffers).
    The queue in front of the pipe holds 1. ffmpeg stamps frames on arrival and makes no copies of its own
    (`-fps_mode vfr`, on X11 too): at a constant rate it filled the time in which a slow link took nothing with copies,
-   and the TV fell further and further behind. When the desktop sends nothing new,
-   only `keepalive-time` repeats the picture of a still Wayland screen, 4 to 10 times a second.
+   and the TV fell further and further behind. A desktop sends nothing new while the
+   screen is still; `keepalive-time` then repeats the last picture after one frame period and 8 ms (41 ms at 30 fps,
+   about 24 pictures a second). The repeats are made before the leaky queue, so a slow link drops them like any other
+   picture.
    `rokast selftest` therefore wants 2 a second on average on Wayland, with pictures up to at least 80 % of the
    test's length, and 80 % of the full rate on X11.
    The video input queue is 2 packets, not the default 8. Wayland frames are already the negotiated
    size, so ffmpeg does not scale them a second time. The encode and RTP side is the same low-delay setup on X11:
-   no B-frames, no lookahead, a 1 second GOP (shorter does not cut steady-state delay when there are no B-frames, and
-   it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
+   no B-frames, no lookahead, a keyframe every second (shorter does not cut steady-state delay when there are no
+   B-frames, and it spends bits), a 1 Mbit VBV, and for VAAPI `async_depth=1` so the driver does not keep a second frame in flight.
+   The keyframe is timed (`-force_key_frames`, IDR), not counted in pictures, with `-g` at two seconds' worth behind
+   it: a TV that asks for a keyframe (`wfd_idr_request`) is only answered "OK", because a running ffmpeg cannot be
+   asked for one, so it gets the next timed one, within a second even when few pictures are being sent. The second keyframe comes half a second after the first.
    The muxer keeps ffmpeg's default interleaving: the sound's timestamps trail the picture's by about 110 ms, and a
    smaller cap (tried: 100 ms) sent packets out of order and the rtp muxer aborted. NVENC runs with `-delay 0
-   -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. h264_vaapi
+   -zerolatency 1`, so it does not hold finished frames. The RTP socket send buffer is capped at 64 KB. Each datagram
+   carries seven TS packets (1316 bytes after the 12 of RTP), with the ids of the Wi-Fi Display streams: transport
+   stream 0x4B47, PMT 0x0100, video (and PCR) 0x1011, sound 0x1100. h264_vaapi
    is probed with those CBR settings; a driver that only has CQP (the free Intel build) is used in CQP, or libx264 if
-   VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`). `keepalive-time`
-   makes PipeWire repeat the last frame on a static screen, so the TV keeps getting a steady stream. Older tools get
+   VAAPI cannot encode. `ROKAST_TIMING=1` logs capture, encode and send once a second (`timing.rs`);
+   `ROKAST_RTCP_LOG=1` logs what the TV sends back (`rtcp.rs`) and asks in M3 whether it can be asked for keyframes or send input, which nothing here
+   acts on. Older tools get
    the same chain with other spellings, asked of the tools themselves at start (`capture::has_fps_mode`,
    `wayland::has_videoconvertscale`): ffmpeg before 5.1 has `-vsync vfr` for `-fps_mode vfr`, and GStreamer before
    1.22 has `videoconvert ! videoscale` for `videoconvertscale` (Ubuntu 22.04: ffmpeg 4.4, GStreamer 1.20). `rokast
@@ -142,7 +151,7 @@ the phone-style IEs in the association request on a P2P-client interface, and th
    channel differ.
    With `SKIP_FIRST_SOUND=1`, ffmpeg 5.0 or newer leaves out AAC frames at the start of a TV session
    (`capture::drops_sound`): 9 of them (192 ms) with the default `AUDIO_DELAY`, more with a negative one, and none from
-   +192 on. With an ffmpeg that can't, `rokast start` says so and sends all of the sound.
+   +192 on. rokast's own sender (`SENDER=own`) leaves out nothing. With an ffmpeg that can't, `rokast start` says so and sends all of the sound.
 7. **Picture options (X11).** All change the screen only once the TV plays, save what they changed in
    `$XDG_RUNTIME_DIR/rokast/` first (`fit.json`, `extend.json`) and undo it on stop, SIGTERM, the next start after a
    crash (before the screen is measured, or the capture area would be wrong) or `rokast doctor --fix`.

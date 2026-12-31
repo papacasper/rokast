@@ -369,7 +369,7 @@ fn the_first_sound_is_left_out_once_if_asked_and_if_ffmpeg_can() {
         let r = rokast_with(&sound, refused, &START, tv(Told::PausesOnce, WIFI_MAC), "lan", NO_WIFI);
         assert!(r.ok && r.said.contains("\nwfd: the TV paused"), "{}", r.said);
         let left_out: Vec<bool> =
-            r.streams.lines().map(|l| l.contains("[f=rtp_mpegts:bsfs/a=noise=drop=not(floor(n/9)):")).collect();
+            r.streams.lines().map(|l| l.contains(":bsfs/a=noise=drop=not(floor(n/9)):")).collect();
         assert_eq!(left_out, expected, "{setting}\n{}\n{}", r.streams, r.said);
         assert_eq!(r.said.contains(says), refused == old, "{setting}\n{}", r.said);
         assert_eq!(r.asked, setting.ends_with('1'), "{setting}: a question costs time");

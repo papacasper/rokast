@@ -3,11 +3,12 @@ TARGET=                     # exact TV name from `scripts/rokast list`, e.g. 43"
 TV_MAC=                     # TV not on this network? its "Wireless MAC address" (TV: Settings > Network > About), e.g. 4c:50:dd:21:8b:c4
 LINK=direct                 # direct = Wi-Fi Direct; lan = over the home network, UNENCRYPTED, the TV and this computer may be on a cable (docs/usage.md); auto = lan where the TV offers it, else direct
 RES=1080p30,720p60,720p30   # preference order; falls back to whatever the TV supports
-BITRATE=8M
+BITRATE=12M                 # video bitrate; if the picture stutters on your Wi-Fi, set 8M or lower
+SENDER=ffmpeg               # ffmpeg, or own: rokast's own sender (experimental, see docs/plan-own-sender.md)
 ENCODER=auto                # auto = first that works of h264_nvenc, h264_vaapi, libx264, libopenh264
 #VAAPI_DEVICE=auto          # h264_vaapi GPU: auto tries every /dev/dri/renderD*; or e.g. /dev/dri/renderD129
 AUDIO=tv                    # tv = sound only on the TV, both = TV and this computer, off, app:<name>, device:<output> (`rokast audio` lists them)
-SKIP_FIRST_SOUND=0          # 1 = leave out the first 0.2 s of the TV's sound, for a TV that sometimes stays black at the start (docs/usage.md)
+SKIP_FIRST_SOUND=0          # 1 = leave out the first 0.2 s of the TV's sound, for a TV that sometimes stays black at the start; not with SENDER=own (docs/usage.md)
 CAPTURE=auto                # auto = wayland (screen-sharing portal + PipeWire) in a Wayland session, else x11
 FIT=bars                    # bars = picture scaled in (black bars if the shapes differ), match = screen takes the TV's size while mirroring (X11)
 FPS=tv                      # tv = the rate the TV asks for (30 at HD), 60 = smoother motion (laptop at 60 Hz while mirroring on X11)

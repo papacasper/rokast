@@ -48,7 +48,8 @@ file.
 | `LINK` | `direct` | How the picture gets to the TV (see [Over the home network](#over-the-home-network)): `direct` (Wi-Fi Direct), `lan` (over your home network, **unencrypted**) or `auto` (over your home network, **unencrypted**, where the TV offers it, else Wi-Fi Direct) |
 | `NAME` | this computer's name | Name the TV shows for this computer (max 32 bytes) |
 | `RES` | `1080p30,720p60,720p30` | Preference order; the best mode the TV supports is used |
-| `BITRATE` | `8M` | Video bitrate, from `100k` to `100M` |
+| `BITRATE` | `12M` | Video bitrate, from `100k` to `100M`. It does not adapt to the link: if the picture stutters or falls behind, set `8M` (the earlier default) or lower |
+| `SENDER` | `ffmpeg` | Experimental: `own` uses rokast's own sender, which can send a keyframe when the TV asks, change the bitrate while it runs, send lost packets again and send LPCM sound. Needs a build with `--features own-sender`; otherwise `ffmpeg` is used ([plan](plan-own-sender.md)) |
 | `ENCODER` | `auto` | `auto`, `h264_nvenc`, `h264_vaapi`, `libx264` or `libopenh264` (Fedora's `ffmpeg-free`) |
 | `VAAPI_DEVICE` | `auto` | GPU for `h264_vaapi`: `auto` tries each `/dev/dri/renderD*` and uses the first that encodes (`rokast doctor` names it); or one node, e.g. `/dev/dri/renderD129` |
 | `AUDIO` | `tv` | Where the sound goes (see [Sound](#sound)): `tv` (only the TV; `1` means the same), `both` (TV and this computer), `off`, `app:<name>` (one app only), `device:<output>` (what plays on that output) |
@@ -57,7 +58,7 @@ file.
 | `FIT` | `bars` | How the picture fits the TV (see [Picture size](#picture-size)): `bars` (scaled in, black bars when the shapes differ) or `match` (this computer's screen takes the TV's size while mirroring; X11 only) |
 | `FPS` | `tv` | Frames a second (see [Smooth motion](#smooth-motion)): `tv` (what the TV asks for, 30 at HD on Roku TVs) or `60` |
 | `AUDIO_DELAY` | `0` | Shift the TV's sound by this many milliseconds (see [Sound](#sound)): negative plays it earlier, e.g. `-200` when the picture comes before the sound |
-| `SKIP_FIRST_SOUND` | `0` | `1`: leave out the first 0.2 seconds of the TV's sound, for a TV that sometimes stays black at the start (see [Sound](#sound)) |
+| `SKIP_FIRST_SOUND` | `0` | `1`: leave out the first 0.2 seconds of the TV's sound, for a TV that sometimes stays black at the start (see [Sound](#sound)). Does nothing with `SENDER=own` |
 | `SCREEN` | `mirror` | `mirror` (the TV shows this screen) or `extend` (the TV is a second screen; see [Second screen](second-screen.md#second-screen); X11, GNOME and KDE (untested)) |
 | `EXTEND_SIDE` | `right` | Where the second screen sits: `right`, `left`, `above` or `below` |
 | `DISPLAY` | `:0` | X display to capture (X11 only) |
@@ -65,7 +66,7 @@ file.
 | `UPDATE_CHANNEL` | `stable` | Which releases `rokast update` and the update notice look at: `stable`, `beta` (also beta and rc pre-releases) or `alpha` (everything). `rokast update --channel NAME` sets it |
 | `AUTO_UPDATE` | `0` | `1`: the desktop app installs a new release by itself when it starts (`rokast update --auto`), only for installs made by `scripts/install` and never while mirroring |
 
-Every key can also be set as an environment variable, e.g. `BITRATE=12M scripts/rokast start`.
+Every key can also be set as an environment variable, e.g. `BITRATE=8M scripts/rokast start`.
 
 ## Over the home network
 
@@ -135,7 +136,7 @@ sound and the default `AUDIO_DELAY`. The sound after it keeps its place, so this
 little longer. On one Roku TV fewer starts stayed black with it, and why is not known. It is off by default because that TV
 also restarted itself during a few starts with builds that did this, and it isn't known whether that has to do with it. It
 needs AAC sound (rokast picks it when the TV offers it) and ffmpeg 5.0 or newer (`rokast start` says when yours can't do
-it), and it does nothing with an `AUDIO_DELAY` of 192 or more.
+it), and it does nothing with `SENDER=own` or with an `AUDIO_DELAY` of 192 or more.
 
 **Least delay with sound on:** `AUDIO_DELAY=150` (in the app: Sound timing +150 ms). The sound reaches rokast about
 110 ms after the picture, and the picture waits for it; playing the sound 150 ms later ends the wait (measured:

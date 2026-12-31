@@ -21,6 +21,9 @@ pub const VAAPI_CQP_QP: u8 = 23;
 /// Kernel UDP send buffer for the RTP socket. The default is ~200 KB, which at 4 Mbit/s is several hundred
 /// milliseconds of video that stays queued when the 2.4 GHz link drains slower than the encoder writes.
 pub const RTP_BUFFER_BYTES: u32 = 65_536;
+/// ffmpeg's `-force_key_frames`: a keyframe whenever a second has passed since the last forced one; the second one
+/// comes half a second after the first, for a TV still setting up when the stream began.
+const KEYFRAME_EVERY: &str = "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+if(eq(n_forced,1),0.5,1)))";
 
 /// `renderD128` style names from a `/dev/dri` listing -> full paths, in number order.
 pub fn render_nodes<S: AsRef<str>>(names: &[S]) -> Vec<String> {
@@ -517,6 +520,11 @@ pub struct Capture {
 }
 
 impl Capture {
+    /// The ffmpeg that runs now (another one after a restart).
+    pub fn ffmpeg_pid(&mut self) -> u32 {
+        self.pipeline.ffmpeg().id()
+    }
+
     /// `node` is the portal's PipeWire node, watched for a new size (None on X11).
     pub fn start(
         cmd: Vec<String>,
@@ -712,7 +720,7 @@ impl Default for Opts {
         Opts {
             display: ":0".into(),
             encoder: "h264_nvenc".into(),
-            bitrate: "8M".into(),
+            bitrate: "12M".into(),
             audio: true,
             monitor: None,
             audio_delay_ms: 0,
@@ -814,8 +822,10 @@ fn level_flag(level: &str) -> &str {
 
 /// Negotiated + target -> ffmpeg argv.
 pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>, o: &Opts) -> Vec<String> {
-    let gop = n.fps.to_string(); // 1s GOP, and no B-frames below: a shorter GOP does not cut steady-state delay
-                                 // (the decoder shows each frame as it arrives) and spends bits on a weak link
+    // A keyframe every second of time, not every `fps` pictures: a still screen sends fewer of those, and nothing
+    // here can ask a running ffmpeg for one when the TV asks. -g is only the backstop behind it.
+    let gop = (n.fps * 2).to_string(); // 1s GOP, and no B-frames below: a shorter GOP does not cut steady-state delay
+                                       // (the decoder shows each frame as it arrives) and spends bits on a weak link
     let display = o.display.split('.').next().unwrap_or(""); // ":0.0" (inherited $DISPLAY) -> ":0"
     let vaapi = o.encoder == "h264_vaapi";
     let mut cmd: Vec<String> = Vec::new();
@@ -953,7 +963,13 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
             "0",
             "-x264-params",
             "aud=1",
+            "-forced-idr", // the timed keyframes (-force_key_frames) as IDR, not just I
+            "1",
         ]),
+    }
+    // the ultrafast preset turns CABAC off; only Constrained Baseline has to be without it
+    if n.profile != "baseline" && !matches!(o.encoder.as_str(), "h264_nvenc" | "h264_vaapi" | "libopenh264") {
+        add(&["-coder", "1"]);
     }
     // On the output, so the encoder (not the raw/x11 input) is marked low-delay: no reordered frames.
     add(&["-flags", "low_delay"]);
@@ -969,7 +985,7 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     } else {
         add(&["-profile:v", if baseline { "baseline" } else { "high" }, "-level", level]);
     }
-    add(&["-g", &gop, "-keyint_min", &gop]);
+    add(&["-g", &gop, "-keyint_min", &gop, "-force_key_frames", KEYFRAME_EVERY]);
     if monitor.is_some() {
         add(&["-map", "1:a"]);
         if n.audio == "AAC" {
@@ -990,8 +1006,14 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     // monitor), so a smaller cap lets a video packet out before older audio, and the rtp muxer then aborts on
     // non-monotonic dts ("Conversion failed!" after ~30 s, picture frozen). ffmpeg's default holds instead.
     add(&["-muxdelay", "0", "-muxpreload", "0", "-flush_packets", "1"]);
-    add(&["-mpegts_flags", "+resend_headers", "-pat_period", "0.2"]);
+    // The PIDs Wi-Fi Display gives the streams: video 0x1011 (the PCR travels on it), sound 0x1100.
+    add(&["-streamid", "0:4113"]);
+    if monitor.is_some() {
+        add(&["-streamid", "1:4352"]);
+    }
     if let Some(out) = o.out.as_deref().filter(|s| !s.is_empty()) {
+        add(&["-mpegts_flags", "+resend_headers", "-pat_period", "0.2"]);
+        add(&["-mpegts_transport_stream_id", TS_ID, "-mpegts_pmt_start_pid", PMT_PID]);
         if let Some(s) = o.seconds.filter(|s| *s > 0) {
             add(&["-t", &s.to_string()]);
         }
@@ -999,20 +1021,38 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
     } else {
         let ip = sink_ip.unwrap_or("None");
         let lp = server_port.map(|p| p.to_string()).unwrap_or_else(|| "None".into());
-        let url = format!("rtp://{ip}:{}?localport={lp}&pkt_size=1316&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port);
+        // the MPEG-TS muxer inside rtp_mpegts takes its options only this way
+        let ts = format!("mpegts_transport_stream_id={TS_ID}:mpegts_pmt_start_pid={PMT_PID}");
+        add(&["-mpegts_muxer_options", &ts]);
+        // `tee` hands on only what stands in its brackets, where each ":" of a value is escaped twice
+        let mut format = format!("rtp_mpegts:mpegts_muxer_options={}", ts.replace(':', r"\\:"));
+        // 12 bytes of RTP header and seven TS packets of 188
+        let pkt = 12 + RTP_PAYLOAD;
+        if n.ssrc != 0 {
+            let ssrc = format!("ssrc={}", n.ssrc);
+            add(&["-rtp_muxer_options", &ssrc]);
+            format += &format!(":rtp_muxer_options={ssrc}");
+        }
+        let url = format!("rtp://{ip}:{}?localport={lp}&pkt_size={pkt}&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port);
         // ffmpeg stamps the first sound 21 to 88 ms before the first picture, and now and then a TV then stays dark. With
         // SKIP_FIRST_SOUND=1 the first 9 AAC frames are left out: the sound begins 104 to 171 ms after the picture (on a
         // very busy computer it can still be first), and no stamp moves. Only at the start of a TV session: see `resumed`.
         let early = (192 - o.audio_delay_ms).max(0) as f64;
         let frames = (early * 48.0 / 1024.0).ceil() as u32;
         if o.monitor.is_some() && n.audio == "AAC" && o.drops_sound && frames > 0 {
-            add(&["-f", "tee", &(without_first_sound(frames, "rtp_mpegts") + &url)]);
+            add(&["-f", "tee", &(without_first_sound(frames, &format) + &url)]);
         } else {
             add(&["-f", "rtp_mpegts", &url]);
         }
     }
     cmd
 }
+
+/// The RTP payload of one datagram: seven MPEG-TS packets.
+pub const RTP_PAYLOAD: u32 = 7 * 188;
+/// transport_stream_id 0x4B47 and the PMT's PID 0x0100, as Wi-Fi Display streams carry them.
+const TS_ID: &str = "19271";
+const PMT_PID: &str = "256";
 
 #[cfg(test)]
 #[path = "capture_tests.rs"]

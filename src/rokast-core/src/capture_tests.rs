@@ -73,11 +73,15 @@ const XRANDR: &str =
 fn test_rtp_output_and_profile() {
     let o = Opts { monitor: Some("m.monitor".into()), ..Opts::default() };
     let cmd = build_cmd(&neg(1920, 1080, 30, "baseline"), Some("192.168.49.2"), Some(22222), &o);
-    assert_eq!(cmd.last().unwrap(), "rtp://192.168.49.2:19000?localport=22222&pkt_size=1316&buffer_size=65536");
+    assert_eq!(cmd.last().unwrap(), "rtp://192.168.49.2:19000?localport=22222&pkt_size=1328&buffer_size=65536");
     assert_eq!(at(&cmd, "-profile:v"), "baseline");
     assert!(cmd.iter().any(|a| a == "pulse"));
     assert!(!cmd.iter().any(|a| a == "-itsoffset"));
-    assert_eq!(at(&cmd, "-g"), "30");
+    assert_eq!(at(&cmd, "-g"), "60"); // the backstop; a keyframe is due every second of time, however few pictures
+    assert_eq!(
+        at(&cmd, "-force_key_frames"),
+        "expr:if(isnan(prev_forced_t),1,gte(t,prev_forced_t+if(eq(n_forced,1),0.5,1)))"
+    );
     assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
     // sound earlier: the picture is stamped later (the sound cannot be stamped before it was recorded)
     let early = Opts { audio_delay_ms: -250, ..o.clone() };
@@ -98,7 +102,8 @@ fn test_rtp_output_and_profile() {
     };
     let dropped = |ms: i32, drops_sound: bool, audio: &str| left_out(Some("m.monitor"), ms, drops_sound, audio);
     for (ms, frames) in [(0, 9), (-200, 19), (150, 2)] {
-        let bsf = format!("bsfs/a=noise=drop=not(floor(n/{frames}))");
+        let ts = r"mpegts_transport_stream_id=19271\\:mpegts_pmt_start_pid=256";
+        let bsf = format!("mpegts_muxer_options={ts}:bsfs/a=noise=drop=not(floor(n/{frames}))");
         let out = format!("[f=rtp_mpegts:{bsf}:max_interleave_delta=1:max_delay=0:flush_packets=1]rtp://192.168.49.2:");
         assert!(dropped(ms, true, "AAC").unwrap().starts_with(&out));
     }
@@ -518,9 +523,11 @@ fn a_capture_that_ended_is_started_again() {
 /// Only the first stream of a TV session leaves out the first sound; one that is started again leaves out nothing.
 #[test]
 fn a_capture_that_is_started_again_keeps_all_of_the_sound() {
-    let n = Negotiated { audio: "AAC".into(), ..neg(1280, 720, 30, "high") };
+    let n = Negotiated { audio: "AAC".into(), ssrc: 305, ..neg(1280, 720, 30, "high") };
     let o = Opts { monitor: Some("m.monitor".into()), drops_sound: true, ..Opts::default() };
     let cmd = build_cmd(&n, Some("192.168.49.2"), Some(22222), &o);
+    let first = cmd[cmd.len() - 1].clone();
+    assert!(first.contains(":rtp_muxer_options=ssrc=305:bsfs/a="), "{first}");
     assert_eq!(
         resumed(cmd.clone()),
         build_cmd(&n, Some("192.168.49.2"), Some(22222), &Opts { drops_sound: false, ..o })
@@ -528,16 +535,15 @@ fn a_capture_that_is_started_again_keeps_all_of_the_sound() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
     // stands for ffmpeg: writes down its last arguments and ends, and with it the capture
-    let mut ff = sh(format!("echo \"$0 $*\" >> {}; exit 1", out.display()));
+    let mut ff = sh(format!("printf '%s\\n' \"$0 $*\" >> {}; exit 1", out.display()));
     ff.extend(cmd[cmd.len() - 2..].to_vec());
     let mut c = Capture::start(ff, ":0", &Env::new(), Some((sh("exec sleep 60".into()), -1)), None).unwrap();
     next_check(&mut c).unwrap();
     next_check(&mut c).unwrap();
     let runs = std::fs::read_to_string(&out).unwrap();
     let url = resumed(cmd).pop().unwrap();
-    let first = without_first_sound(9, "rtp_mpegts");
     assert!(url.starts_with("rtp://"));
-    assert_eq!(runs.lines().take(2).collect::<Vec<_>>(), [format!("tee {first}{url}"), format!("rtp_mpegts {url}")]);
+    assert_eq!(runs.lines().take(2).collect::<Vec<_>>(), [format!("tee {first}"), format!("rtp_mpegts {url}")]);
 }
 
 /// The process that is seen ended first need not be the one that ended the other.
@@ -720,4 +726,50 @@ fn size_watch_waits_for_a_settled_new_size() {
 fn x11_capture_is_not_started_again() {
     let mut c = Capture::start(sh("exit 3".into()), ":0", &Env::new(), None, None).unwrap();
     assert_eq!(next_check(&mut c), Err(ffmpeg_lost("exit status: 3")));
+}
+
+/// What leaves on the wire: build_cmd's own encoder and muxer options, run on test sources against a local socket.
+#[test]
+fn rtp_datagrams_carry_seven_ts_packets_with_the_wifi_display_pids() {
+    use std::net::UdpSocket;
+    let have = std::process::Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output();
+    if !have.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("libx264")) {
+        eprintln!("skipped: no ffmpeg with libx264");
+        return;
+    }
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+    let port = sock.local_addr().unwrap().port();
+    let n = Negotiated::new(640, 480, 30, "baseline", "3.1", "AAC", port);
+    let o = Opts { encoder: "libx264".into(), monitor: Some("m".into()), source: "raw".into(), ..Opts::default() };
+    let cmd = build_cmd(&n, Some("127.0.0.1"), Some(0), &o);
+    let from = cmd.iter().position(|a| a == "-map").unwrap();
+    let mut args: Vec<String> =
+        "-nostdin -loglevel error -re -f lavfi -i testsrc2=s=640x480:r=30 -re -f lavfi -i sine=r=48000 -t 2"
+            .split(' ')
+            .map(String::from)
+            .collect();
+    args.extend(cmd[from..].iter().map(|a| a.replace("localport=0&", "")));
+    let mut child = std::process::Command::new("ffmpeg").args(&args).spawn().unwrap();
+    let mut buf = [0; 2048];
+    let (mut pids, mut tsid, mut pmt_pid) = (std::collections::BTreeSet::new(), 0, 0);
+    for _ in 0..150 {
+        let len = sock.recv(&mut buf).expect("RTP from ffmpeg");
+        assert_eq!(len, 12 + 7 * 188);
+        assert_eq!(buf[1] & 0x7f, 33); // MPEG-TS
+        for t in buf[12..len].chunks(188) {
+            assert_eq!(t[0], 0x47);
+            let pid = (u16::from(t[1] & 0x1f) << 8) | u16::from(t[2]);
+            pids.insert(pid);
+            if pid == 0 && t[1] & 0x40 != 0 && t[3] & 0x30 == 0x10 {
+                let pat = &t[5 + usize::from(t[4])..];
+                tsid = u16::from_be_bytes([pat[3], pat[4]]);
+                pmt_pid = u16::from_be_bytes([pat[10], pat[11]]) & 0x1fff;
+            }
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!((tsid, pmt_pid), (0x4b47, 0x0100));
+    assert!(pids.contains(&0x1011) && pids.contains(&0x1100), "{pids:?}");
 }
