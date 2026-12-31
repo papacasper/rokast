@@ -78,15 +78,20 @@ pub fn run(argv: &[&str], envs: &[(&str, &str)], timeout: Duration) -> Option<Ou
 }
 
 /// Have the program that `cmd` starts end with rokast, also when rokast is killed outright and can end nothing itself.
-/// The kernel ends it with the thread that starts it, not with the process: start it from a thread that stays, as main
-/// does.
+/// Linux ends it with the thread that starts it, not with the process: start it from a thread that stays, as main does.
 pub fn end_with_us(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
     let us = std::process::id() as libc::pid_t;
     let ask = move || {
-        // SAFETY: only prctl and getppid, between fork and exec (async-signal-safe).
-        // If prctl fails, the program runs as before, not tied to rokast.
+        // SAFETY: only prctl (procctl) and getppid, between fork and exec (async-signal-safe).
+        // If that fails, the program runs as before, not tied to rokast.
         let parent = unsafe {
+            #[cfg(target_os = "freebsd")]
+            {
+                let mut sig: libc::c_int = libc::SIGKILL;
+                libc::procctl(libc::P_PID, 0, libc::PROC_PDEATHSIG_CTL, &mut sig as *mut _ as *mut libc::c_void);
+            }
+            #[cfg(not(target_os = "freebsd"))]
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
             libc::getppid()
         };
@@ -154,6 +159,43 @@ mod tests {
         let mut c = Command::new("sleep").arg("5").spawn().unwrap();
         terminate(&mut c, Duration::from_secs(5));
         assert_eq!(c.try_wait().unwrap().and_then(|s| std::os::unix::process::ExitStatusExt::signal(&s)), Some(15));
+    }
+
+    #[test]
+    fn a_program_ends_with_the_one_that_started_it() {
+        use std::io::BufRead;
+        const AGAIN: &str = "ROKAST_TEST_STARTS_SLEEP";
+        if std::env::var_os(AGAIN).is_some() {
+            let mut sleep = Command::new("sleep");
+            sleep.arg("30").stdout(Stdio::null()).stderr(Stdio::null());
+            end_with_us(&mut sleep);
+            println!("\npid {}", sleep.spawn().unwrap().id());
+            std::thread::sleep(Duration::from_secs(30));
+            return;
+        }
+        // this test once more, as a program that can be killed
+        let mut parent = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "proc::tests::a_program_ends_with_the_one_that_started_it", "--nocapture"])
+            .env(AGAIN, "1")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = std::io::BufReader::new(parent.stdout.take().unwrap()).lines();
+        let pid = said.map_while(Result::ok).find_map(|l| l.strip_prefix("pid ")?.parse::<libc::pid_t>().ok()).unwrap();
+        // SAFETY: signal 0 only asks whether the process is there; SIGKILL goes to the sleep started above.
+        let there = || unsafe { libc::kill(pid, 0) == 0 };
+        assert!(there());
+        parent.kill().unwrap(); // SIGKILL
+        parent.wait().unwrap();
+        let t0 = Instant::now();
+        while there() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let left = there();
+        if left {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+        assert!(!left, "sleep was left running");
     }
 
     #[test]

@@ -58,5 +58,5 @@ On 15.2, as root:
   and the host name, where Linux has `ip` and `/proc`.
 - `rokast-core/src/oss.rs`: the sound device, and what it lacks.
 - `lib.rs` `WIFI_DIRECT` is false, and `over_lan.rs` `parse_link` takes only `lan` and `auto`.
-- `privops.rs` `die_with_parent`: `procctl(PROC_PDEATHSIG_CTL)` in place of `prctl`.
+- `privops.rs` `die_with_parent` and `proc.rs` `end_with_us`: `procctl(PROC_PDEATHSIG_CTL)` in place of `prctl`.
 - `capture.rs`: the pipes keep their size (no `F_SETPIPE_SZ`). The screen is taken by the same `x11grab` command.
