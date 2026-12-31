@@ -77,6 +77,30 @@ pub fn run(argv: &[&str], envs: &[(&str, &str)], timeout: Duration) -> Option<Ou
     Some(Output { status: status?, stdout, stderr })
 }
 
+/// Have the program that `cmd` starts end with rokast, also when rokast is killed outright and can end nothing itself.
+/// The kernel ends it with the thread that starts it, not with the process: start it from a thread that stays, as main
+/// does.
+pub fn end_with_us(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    let us = std::process::id() as libc::pid_t;
+    let ask = move || {
+        // SAFETY: only prctl and getppid, between fork and exec (async-signal-safe).
+        // If prctl fails, the program runs as before, not tied to rokast.
+        let parent = unsafe {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
+            libc::getppid()
+        };
+        // rokast ended before the signal was asked for: nothing would end this one
+        if parent == us {
+            Ok(())
+        } else {
+            Err(std::io::Error::from_raw_os_error(libc::ESRCH))
+        }
+    };
+    // SAFETY: `ask` does nothing that is not allowed between fork and exec (see there).
+    unsafe { cmd.pre_exec(ask) };
+}
+
 /// SIGTERM `child`, then SIGKILL if it is still there after `grace` (ffmpeg at the end of a session). One that we may not
 /// signal is left alone, without a wait.
 pub fn terminate(child: &mut Child, grace: Duration) {

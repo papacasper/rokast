@@ -6,10 +6,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const IP: &str = r#"#!/bin/sh
 case "$*" in
@@ -51,6 +51,8 @@ enum Told {
     Refuses,
     /// Plays, and then ends the mirroring on port 7250.
     PlaysAndEnds,
+    /// Plays until rokast is gone.
+    PlaysOn,
     /// This TV is 127.0.0.2, and another computer (127.0.0.1) comes in its place; then it refuses.
     AnotherComes,
 }
@@ -135,6 +137,9 @@ fn mice(mut c: TcpStream, told: Told, heard: &Arc<Mutex<Vec<u8>>>) {
                 heard.lock().unwrap().push(STILL_OPEN);
             }
             std::thread::sleep(Duration::from_millis(500));
+            if told == Told::PlaysOn {
+                std::thread::sleep(Duration::from_secs(30));
+            }
             if told == Told::PlaysAndEnds {
                 tv.write_all(&stop).unwrap();
                 std::thread::sleep(Duration::from_secs(3)); // the picture's own connection stays open
@@ -203,9 +208,10 @@ struct Ran {
     heard: Vec<u8>,
 }
 
-fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
+/// Starts rokast, in a home of its own with the stand-ins.
+fn begin(args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
     let t = tempfile::tempdir().unwrap();
-    let ffmpeg = "#!/bin/sh\ncase \"$*\" in *rtp:*) exec sleep 60 ;; esac\n";
+    let ffmpeg = "#!/bin/sh\ncase \"$*\" in *rtp:*) echo $$ > \"$HOME/ffmpeg.pid\"; exec sleep 60 ;; esac\n";
     let xrandr = "#!/bin/sh\necho ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'\n";
     for (name, text) in [("ip", IP), ("sudo", SUDO), ("iw", iw), ("ffmpeg", ffmpeg), ("xrandr", xrandr)] {
         let path = t.path().join(name);
@@ -215,7 +221,7 @@ fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
     let link = if link == NOT_SET { String::new() } else { format!("LINK={link}\n") };
     let conf = format!("{link}CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\nNAME=laptop\n");
     std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
-    let mut rokast = Command::new(env!("CARGO_BIN_EXE_rokast"))
+    let rokast = Command::new(env!("CARGO_BIN_EXE_rokast"))
         .args(args)
         .env_clear()
         .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
@@ -227,6 +233,12 @@ fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    (rokast, t)
+}
+
+/// Runs rokast to its end.
+fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
+    let (mut rokast, t) = begin(args, link, iw);
     let mut said = String::new();
     rokast.stdout.take().unwrap().read_to_string(&mut said).unwrap();
     rokast.stderr.take().unwrap().read_to_string(&mut said).unwrap();
@@ -308,6 +320,37 @@ fn a_tv_that_refuses_or_ends_it() {
     assert_eq!(r.heard, [1, 2]);
     let r = rokast(&START, tv(Told::PlaysAndEnds, WIFI_MAC), "lan", NO_WIFI);
     assert!(r.ok && r.said.contains("\nthe TV ended the mirroring\n"), "{}", r.said);
+}
+
+#[test]
+fn ffmpeg_ends_with_a_rokast_that_is_killed() {
+    let tv = tv(Told::PlaysOn, WIFI_MAC);
+    let (mut rokast, home) = begin(&START, "lan", NO_WIFI);
+    let within = |limit, done: &dyn Fn() -> bool| {
+        let t0 = Instant::now();
+        while !done() && t0.elapsed() < Duration::from_secs(limit) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        done()
+    };
+    let pid = || std::fs::read_to_string(home.path().join("ffmpeg.pid")).ok()?.strip_suffix('\n')?.parse::<i32>().ok();
+    let started = within(30, &|| pid().is_some());
+    let pid = pid().unwrap_or(0);
+    // it is gone, or a zombie that nobody has collected yet
+    let ended = || !std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "));
+    let ran = started && !ended() && rokast.try_wait().unwrap().is_none();
+    rokast.kill().unwrap(); // SIGKILL
+    rokast.wait().unwrap();
+    let ended = within(2, &ended);
+    if !ended {
+        let _ = Command::new("kill").arg(pid.to_string()).status();
+    }
+    tv.over.store(true, Ordering::SeqCst);
+    for th in tv.threads {
+        th.join().unwrap();
+    }
+    assert!(ran, "ffmpeg did not start");
+    assert!(ended, "ffmpeg was left running");
 }
 
 #[test]

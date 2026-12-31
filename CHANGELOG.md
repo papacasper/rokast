@@ -8,6 +8,8 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network unencrypted, and that is
   never chosen by itself. The sound comes from the loopback device of `virtual_oss`; where that is missing, the picture
   goes without sound, and `rokast doctor` and `rokast audio` say what to do. See `docs/freebsd.md`. Nothing changes on Linux.
+- **Fix: ffmpeg went on capturing the screen and sending it after rokast was killed outright** (SIGKILL). ffmpeg and
+  GStreamer now end with rokast.
 
 ## 0.10.1-alpha.9
 
