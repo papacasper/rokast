@@ -10,5 +10,8 @@ rokast-core = { path = "../rokast-core" }
 serde_json = { version = "1", features = ["preserve_order"] }
 libc = "0.2"
 
+[features]
+own-sender = ["rokast-core/own-sender"]
+
 [dev-dependencies]
 tempfile = "3"

@@ -88,19 +88,19 @@ fn test_full_handshake_and_play() {
     let seen = sink.join().unwrap();
     let (n, ip, sp) = played.into_inner().expect("PLAY reached on_play");
     assert_eq!((n.width, n.height, n.fps), (1920, 1080, 30));
-    assert_eq!(n.profile, "baseline"); // sink offers CBP -> most compatible
+    assert_eq!(n.profile, "high"); // sink offers both -> Constrained High
     assert_eq!(n.audio, "AAC");
     assert_eq!(n.rtp_port, 19000);
     assert_eq!((ip.as_str(), sp), ("127.0.0.1", src.server_port));
     let m4 = &seen.set[0];
     assert!(m4.contains("wfd_presentation_URL: rtsp://127.0.0.1/wfd1.0/streamid=0 none"), "{m4}");
-    assert!(m4.contains("wfd_video_formats: 00 00 01 04 00000080"), "{m4}"); // CBP, L4.0, only bit7 (1080p30)
+    assert!(m4.contains("wfd_video_formats: 00 00 02 04 00000080"), "{m4}"); // CHP, L4.0, only bit7 (1080p30)
     assert!(seen.setup_resp.headers["transport"].contains(&format!("server_port={}", src.server_port)));
     assert!(seen.play_resp.start.starts_with("RTSP/1.0 200"));
     let logs = logs.into_inner();
     assert_eq!(logs[0], "wfd: sink 127.0.0.1 connected");
     assert!(logs[1].starts_with("wfd: sink caps {'wfd_video_formats': '00 00 03 10"), "{}", logs[1]);
-    assert_eq!(logs[2], "wfd: negotiated 1920x1080@30 baseline L4.0 AAC");
+    assert_eq!(logs[2], "wfd: negotiated 1920x1080@30 high L4.0 AAC");
     assert_eq!(logs.last().unwrap(), "wfd: sink closed the connection");
 }
 
@@ -531,6 +531,194 @@ fn what_the_sink_says_is_logged_without_control_characters() {
     assert!(!said.contains(char::is_control), "{said:?}");
 }
 
+#[test]
+fn date_header() {
+    assert_eq!(http_date(784_111_777), "Sun, 06 Nov 1994 08:49:37 GMT");
+}
+
+#[test]
+fn replies_carry_what_the_windows_sender_puts_in_them() {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (seen, mut r, mut w) = handshake(port);
+        let mut ask = |t: &str| {
+            w.write_all(t.as_bytes()).unwrap();
+            Msg::read(&mut r).unwrap()
+        };
+        let wrong = ask("TEARDOWN rtsp://x RTSP/1.0\r\nCSeq: 4\r\nSession: 1\r\n\r\n");
+        let unknown = ask("OPTIONS * RTSP/1.0\r\nCSeq: 5\r\nRequire: org.wfa.wfd1.0, com.example.x\r\n\r\n");
+        let keep = ask("GET_PARAMETER rtsp://localhost/wfd1.0 RTSP/1.0\r\nCSeq: 6\r\n\r\n");
+        (seen, wrong, unknown, keep)
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    let mut ssrc = 0;
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    let mut on_play = |n: &Negotiated, _: &str, _: u16| {
+        ssrc = n.ssrc;
+        Ok(())
+    };
+    assert_eq!(src.serve(&l, &mut poll, &mut on_play), Ok(()));
+    let (seen, wrong, unknown, keep) = sink.join().unwrap();
+    let setup = &seen.setup_resp.headers;
+    assert!(!setup["session"].contains(';'), "{}", setup["session"]);
+    assert_eq!(setup["blocksize"], "1316");
+    assert!(setup["transport"].starts_with("RTP/AVP/UDP;unicast;client_port=19000;server_port="));
+    assert!(ssrc != 0 && setup["transport"].ends_with(&format!(";ssrc={ssrc:08x}")), "{}", setup["transport"]);
+    assert!(setup["date"].ends_with(" GMT"));
+    assert!(wrong.start.starts_with("RTSP/1.0 454"), "{}", wrong.start);
+    assert!(unknown.start.starts_with("RTSP/1.0 551"), "{}", unknown.start);
+    assert_eq!(unknown.headers["unsupported"], "com.example.x");
+    assert_eq!(keep.headers["session"], setup["session"]);
+}
+
+#[test]
+fn the_sinks_rtp_profile_is_echoed() {
+    assert_eq!(rtp_profile("RTP/AVPF/UDP;unicast 19000 0 mode=play"), "RTP/AVPF/UDP");
+    assert_eq!(rtp_profile("RTP/AVP/UDP;unicast;client_port=19000"), "RTP/AVP/UDP");
+    assert_eq!(rtp_profile(""), "RTP/AVP/UDP");
+}
+
+#[test]
+fn the_first_keepalive_and_the_ones_after_it() {
+    assert_eq!((FIRST_KEEPALIVE.as_secs(), KEEPALIVE.as_secs()), (55, 50));
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let (_, mut r, mut w) = handshake(port);
+        let t0 = Instant::now();
+        let mut at = vec![];
+        while at.len() < 3 {
+            let m = Msg::read(&mut r).unwrap();
+            assert!(m.method() == "GET_PARAMETER" && m.body.is_empty(), "{}", m.start);
+            at.push(t0.elapsed());
+            w.write_all(format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\n", m.cseq()).as_bytes()).unwrap();
+        }
+        at
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    src.keepalive = (Duration::from_millis(900), Duration::from_millis(300));
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(10) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    assert_eq!(src.serve(&l, &mut poll, &mut |_, _, _| Ok(())), Ok(()));
+    let at = sink.join().unwrap();
+    assert!(at[0] >= Duration::from_millis(700) && at[1] - at[0] < Duration::from_millis(800), "{at:?}");
+}
+
+#[test]
+fn the_extra_capabilities_are_asked_only_for_the_log() {
+    for on in [false, true] {
+        let l = listen(0, None, "127.0.0.1").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let sink = std::thread::spawn(move || {
+            let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut w = s;
+            let m1 = Msg::read(&mut r).unwrap();
+            write!(w, "RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\nOPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", m1.cseq()).unwrap();
+            loop {
+                let m = Msg::read(&mut r).unwrap();
+                if m.method() == "GET_PARAMETER" {
+                    let body = format!("{CAPS}wfd_idr_request_capability: 1\r\n");
+                    let head = format!("RTSP/1.0 200 OK\r\nCSeq: {}\r\nContent-Length: {}", m.cseq(), body.len());
+                    write!(w, "{head}\r\n\r\n{body}").unwrap();
+                    return m.body; // then the sink goes away
+                }
+            }
+        });
+        let logs = RefCell::new(vec![]);
+        let log = |m: &str| logs.borrow_mut().push(m.to_string());
+        let mut src = Source::new(vec!["1080p30".into()], &log);
+        src.log_requests = on;
+        let t0 = Instant::now();
+        let mut poll =
+            |_: bool| if t0.elapsed() > Duration::from_secs(5) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+        let _ = src.serve(&l, &mut poll, &mut |_: &Negotiated, _: &str, _: u16| Ok(()));
+        let asked = sink.join().unwrap();
+        assert_eq!(asked.contains("wfd_idr_request_capability"), on, "{asked}");
+        assert_eq!(asked.contains("wfd_uibc_capability"), on, "{asked}");
+        let said = logs.borrow().join("\n");
+        assert_eq!(said.contains("wfd: the TV says wfd_idr_request_capability: '1'"), on, "{said}");
+        assert_eq!(said.contains("wfd: the TV says wfd_uibc_capability: nothing (not answered)"), on, "{said}");
+    }
+}
+
+/// A sink that declares `caps` and refuses the first `refuse` M4s; returns the M4s it got and what was settled on.
+fn settle(caps: &'static str, refuse: usize, aac: bool) -> (Vec<String>, Option<Negotiated>) {
+    let l = listen(0, None, "127.0.0.1").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let sink = std::thread::spawn(move || {
+        let s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let mut r = BufReader::new(s.try_clone().unwrap());
+        let mut w = s;
+        let m1 = Msg::read(&mut r).unwrap();
+        write!(w, "RTSP/1.0 200 OK\r\nCSeq: {}\r\n\r\nOPTIONS * RTSP/1.0\r\nCSeq: 1\r\n\r\n", m1.cseq()).unwrap();
+        let mut offered = Vec::new();
+        while let Ok(m) = Msg::read(&mut r) {
+            let (mut status, mut body) = ("200 OK", "");
+            match m.method() {
+                "GET_PARAMETER" => body = caps,
+                "SET_PARAMETER" if m.body.contains("wfd_trigger_method") => break,
+                "SET_PARAMETER" => {
+                    offered.push(m.body.clone());
+                    if offered.len() <= refuse {
+                        status = "303 See Other";
+                    }
+                }
+                _ => continue,
+            }
+            let head = format!("RTSP/1.0 {status}\r\nCSeq: {}\r\nContent-Length: {}", m.cseq(), body.len());
+            write!(w, "{head}\r\n\r\n{body}").unwrap();
+        }
+        offered
+    });
+    let log = |_: &str| {};
+    let mut src = Source::new(vec!["1080p30".into()], &log);
+    src.aac = aac;
+    let t0 = Instant::now();
+    let mut poll =
+        |_: bool| if t0.elapsed() > Duration::from_secs(5) { Err(Fail::Err("timeout".into())) } else { Ok(()) };
+    let _ = src.serve(&l, &mut poll, &mut |_: &Negotiated, _: &str, _: u16| Ok(()));
+    (sink.join().unwrap(), src.negotiated)
+}
+
+#[test]
+fn a_sink_that_declares_next_to_nothing_gets_what_every_sink_must_take() {
+    let (offered, n) = settle("wfd_client_rtp_ports: RTP/AVP/UDP;unicast 19000 0 mode=play\r\n", 0, true);
+    let n = n.unwrap();
+    assert_eq!((n.width, n.height, n.fps, n.profile.as_str(), n.audio.as_str()), (640, 480, 60, "baseline", "LPCM"));
+    assert!(offered[0].contains("wfd_video_formats: 00 00 01 01 00000001 "), "{}", offered[0]);
+    assert!(offered[0].contains("wfd_audio_codecs: LPCM 00000002 00"), "{}", offered[0]);
+}
+
+#[test]
+fn a_refused_choice_is_followed_by_the_safe_one_once() {
+    let caps = "wfd_video_formats: 00 00 02 10 0001ffff 00000000 00000000 00 0000 0000 00 none none\r\n\
+                wfd_audio_codecs: LPCM 00000002 00, AAC 00000001 00\r\n";
+    let (offered, n) = settle(caps, 1, true);
+    let n = n.unwrap();
+    assert_eq!((offered.len(), n.width, n.profile.as_str(), n.audio.as_str()), (2, 640, "baseline", "LPCM"));
+    assert!(offered[0].contains("AAC 00000001 00"), "{}", offered[0]);
+    let (offered, _) = settle(caps, 9, true);
+    assert_eq!(offered.len(), 2, "no third try");
+}
+
+#[test]
+fn a_high_profile_60_fps_sink_and_one_with_lpcm_only() {
+    let caps = "wfd_video_formats: 00 00 02 10 00000100 00000000 00000000 00 0000 0000 00 none none\r\n\
+                wfd_audio_codecs: LPCM 00000002 00\r\n";
+    let n = settle(caps, 0, true).1.unwrap();
+    assert_eq!(
+        (n.width, n.fps, n.profile.as_str(), n.level.as_str(), n.audio.as_str()),
+        (1920, 60, "high", "4.2", "LPCM")
+    );
+}
+
 /// Handshake to PLAY, then answer each later request with what `answer` makes of its body: Some((status, body)),
 /// None for silence; hang up after `most` requests or 4 s of nothing. Returns the handshake and those requests.
 fn probed_sink(port: u16, most: usize, answer: fn(&str) -> Option<(&'static str, &'static str)>) -> (Seen, Vec<Msg>) {
@@ -608,7 +796,7 @@ fn the_probe_asks_after_play_and_only_logs_the_answers() {
     has("wfd probe: microsoft_video_formats: not in its answer (200): 'wfd_audio_codecs: LPCM 00000002 00'");
     has("wfd probe: microsoft_audio_mute: not in its answer (200): 'microsoft_audio_mute supported\\x1b'");
     has("wfd probe: done");
-    has("wfd: negotiated 1920x1080@30 baseline L4.0 AAC");
+    has("wfd: negotiated 1920x1080@30 high L4.0 AAC");
 }
 
 #[test]

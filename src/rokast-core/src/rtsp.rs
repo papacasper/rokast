@@ -4,9 +4,11 @@
 //! sink's M2, query its capabilities (M3), pick a format (M4), trigger SETUP (M5), answer SETUP/PLAY (M6/M7), then
 //! the caller streams RTP/MPEG-TS to the negotiated port. A reader thread turns the socket into messages; this
 //! thread does the protocol and answers the sink's requests whenever they come, also while waiting for a reply.
+use crate::capture::RTP_PAYLOAD;
 use crate::pyfmt::repr;
 use crate::stop::Fail;
-use crate::wfd::{choose_video, format_video_param, level_name, parse_params, parse_video_formats, Msg, Negotiated};
+use crate::wfd::{format_video_param, level_name, parse_params, Msg, Negotiated, Video};
+use crate::wfd::{select_audio, select_video, SAFE};
 use crate::wfd::{CRLF, PUBLIC};
 use std::cell::Cell;
 use std::collections::hash_map::RandomState;
@@ -14,12 +16,17 @@ use std::hash::{BuildHasher, Hasher};
 use std::io::{BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::FromRawFd;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const TICK: Duration = Duration::from_millis(100);
 const REPLY: Duration = Duration::from_secs(10);
-const KEEPALIVE: Duration = Duration::from_secs(20);
+/// Our keepalive (M16): the first one this long after PLAY, then one every `KEEPALIVE`. Both are under the 60 s a
+/// session without `timeout=` lives.
+const FIRST_KEEPALIVE: Duration = Duration::from_secs(55);
+const KEEPALIVE: Duration = Duration::from_secs(50);
 /// Fork: how long a session we end waits for the sink's TEARDOWN (M8) after our TEARDOWN trigger.
 const BYE: Duration = Duration::from_secs(2);
 /// How long a write may wait for the sink. It only waits when the sink has left thousands of our messages unread.
@@ -118,6 +125,7 @@ pub struct Conn {
     playing: bool,
     paused: bool, // PAUSE stopped the stream; the session goes on
     teardown: bool,
+    set_up: bool,  // SETUP was answered: the session id exists
     closed: bool,  // the sink closed the connection
     aborted: bool, // the poll ended it, or we did
 }
@@ -133,10 +141,18 @@ pub struct Source<'a> {
     log: &'a dyn Fn(&str),
     cseq: i64,
     session: String,
+    ssrc: u32,
     pub server_port: u16,
     pub local_ip: String,
     pub negotiated: Option<Negotiated>,
-    pub probe: bool, // ask for the extension parameters once the picture plays, and log the answers
+    /// Log the TV's keyframe requests (ROKAST_RTCP_LOG); they are answered the same either way.
+    pub log_requests: bool,
+    /// Set when the TV asks for a keyframe, for a sender that can make one.
+    pub idr: Arc<AtomicBool>,
+    /// Whether there is an AAC encoder; without one a sink that offers LPCM gets LPCM.
+    pub aac: bool,
+    keepalive: (Duration, Duration), // the first, then each next (tests shorten them)
+    pub probe: bool,                 // ask for the extension parameters once the picture plays, and log the answers
     reply_wait: Duration,
 }
 
@@ -147,9 +163,14 @@ impl<'a> Source<'a> {
             log,
             cseq: 0,
             session: random_in(10_000_000, 100_000_000).to_string(),
+            ssrc: random_in(1, u64::from(u32::MAX)) as u32,
             server_port: random_in(20000, 30000) as u16,
             local_ip: String::new(),
             negotiated: None,
+            log_requests: false,
+            idr: Arc::default(),
+            aac: true,
+            keepalive: (FIRST_KEEPALIVE, KEEPALIVE),
             probe: false,
             reply_wait: REPLY,
         }
@@ -261,6 +282,7 @@ impl<'a> Source<'a> {
             playing: false,
             paused: false,
             teardown: false,
+            set_up: false,
             closed: false,
             aborted: false,
         };
@@ -280,7 +302,7 @@ impl<'a> Source<'a> {
             }
             (self.log)(&format!("wfd: negotiation failed: {}", msg(&e))); // the sink may still go on; else poll ends it
         }
-        let mut keepalive = Instant::now() + KEEPALIVE;
+        let mut keepalive = Instant::now() + self.keepalive.0;
         let mut probe = self.probe;
         while !c.teardown {
             if probe && c.playing {
@@ -303,14 +325,14 @@ impl<'a> Source<'a> {
                     (self.log)(&format!("wfd: {why}"));
                     return Ok(());
                 }
-                keepalive = Instant::now() + KEEPALIVE;
+                keepalive = Instant::now() + self.keepalive.1;
             }
             match self.next(c, TICK, poll) {
                 Ok(Some(m)) if m.is_request() => {
                     let was_playing = c.playing;
                     self.handle(c, &m, sink_ip, on_play)?;
                     if c.playing && !was_playing {
-                        keepalive = Instant::now() + KEEPALIVE;
+                        keepalive = Instant::now() + self.keepalive.0;
                     }
                 }
                 Ok(_) => {} // a late reply, or nothing this tick
@@ -412,9 +434,14 @@ impl<'a> Source<'a> {
     }
 
     fn respond(&self, c: &mut Conn, req: &Msg, headers: &[(&str, String)]) -> Result<(), Fail> {
-        let mut h = vec![("CSeq", req.cseq().to_string())];
+        self.answer(c, req, "200 OK", headers)
+    }
+
+    fn answer(&self, c: &mut Conn, req: &Msg, status: &str, headers: &[(&str, String)]) -> Result<(), Fail> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let mut h = vec![("CSeq", req.cseq().to_string()), ("Date", http_date(now))];
         h.extend_from_slice(headers);
-        self.send(c, &Self::head("RTSP/1.0 200 OK", &h, ""))
+        self.send(c, &Self::head(&format!("RTSP/1.0 {status}"), &h, ""))
     }
 
     /// Send a request and wait for its reply.
@@ -520,9 +547,21 @@ impl<'a> Source<'a> {
 
     /// Answer one request from the sink.
     fn handle(&mut self, c: &mut Conn, m: &Msg, sink_ip: &str, on_play: &mut OnPlay) -> Result<(), Fail> {
+        // a request for a session other than ours (an id may come with parameters after a ";")
+        let named = m.headers.get("session").map(|s| s.split(';').next().unwrap_or("").trim());
+        if named.is_some_and(|id| id != self.session) {
+            return self.answer(c, m, "454 Session Not Found", &[]);
+        }
         match m.method() {
             "OPTIONS" => {
                 // M2 (sink -> source)
+                let required = m.headers.get("require").map(String::as_str).unwrap_or("");
+                let unknown: Vec<&str> =
+                    required.split(',').map(str::trim).filter(|r| !r.is_empty() && *r != "org.wfa.wfd1.0").collect();
+                if !unknown.is_empty() {
+                    let unsupported = [("Unsupported", unknown.join(", "))];
+                    return self.answer(c, m, "551 Option not supported", &unsupported);
+                }
                 self.respond(c, m, &[("Public", PUBLIC.into())])?;
                 c.m2_seen = true;
             }
@@ -545,8 +584,18 @@ impl<'a> Source<'a> {
                     (Some(n), None) => n.rtp_port,
                     (None, p) => p.unwrap_or(0),
                 };
-                let transport = format!("RTP/AVP/UDP;unicast;client_port={rtp};server_port={}", self.server_port);
-                self.respond(c, m, &[("Session", format!("{};timeout=30", self.session)), ("Transport", transport)])?;
+                let profile = rtp_profile(t);
+                let transport = format!(
+                    "{profile};unicast;client_port={rtp};server_port={};ssrc={:08x}",
+                    self.server_port, self.ssrc
+                );
+                let headers = [
+                    ("Session", self.session.clone()), // no timeout=: the default of 60 s
+                    ("Blocksize", RTP_PAYLOAD.to_string()),
+                    ("Transport", transport),
+                ];
+                self.respond(c, m, &headers)?;
+                c.set_up = true;
             }
             "PLAY" => {
                 // M7
@@ -569,7 +618,17 @@ impl<'a> Source<'a> {
                 self.respond(c, m, &[("Session", self.session.clone())])?;
                 c.teardown = true;
             }
-            _ => self.respond(c, m, &[])?, // GET/SET_PARAMETER (keepalive, IDR request)
+            _ => {
+                // GET/SET_PARAMETER (keepalive, IDR request)
+                if m.body.contains("wfd_idr_request") {
+                    self.idr.store(true, Ordering::Relaxed);
+                }
+                if self.log_requests && m.body.contains("wfd_idr_request") {
+                    (self.log)("wfd: the TV asks for a keyframe (wfd_idr_request)");
+                }
+                let session = [("Session", self.session.clone())];
+                self.respond(c, m, if c.set_up { &session } else { &[] })?
+            }
         }
         Ok(())
     }
@@ -588,20 +647,30 @@ impl<'a> Source<'a> {
                 }
             }
         }
-        let ask = "wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\n";
-        let resp = self.request(c, "GET_PARAMETER", wfd1, &[], ask, sink_ip, poll, on_play)?; // M3
+        let mut ask = "wfd_video_formats\r\nwfd_audio_codecs\r\nwfd_client_rtp_ports\r\n".to_string();
+        if self.log_requests {
+            ask.extend(ASKED_FOR_THE_LOG.map(|name| format!("{name}\r\n")));
+        }
+        let resp = self.request(c, "GET_PARAMETER", wfd1, &[], &ask, sink_ip, poll, on_play)?; // M3
         let caps = parse_params(&resp.body);
         let shown: Vec<String> = (resp.body.lines().filter_map(|l| l.split_once(':')))
             .filter(|(k, _)| caps.contains_key(k.trim()))
             .map(|(k, _)| format!("{}: {}", repr(k.trim()), repr(&caps[k.trim()]))) // in the sink's order, like a dict
             .collect();
         (self.log)(&format!("wfd: sink caps {{{}}}", shown.join(", ")));
+        if self.log_requests {
+            for name in ASKED_FOR_THE_LOG {
+                let said = caps.get(name).map_or("nothing (not answered)".to_string(), |v| repr(v));
+                (self.log)(&format!("wfd: the TV says {name}: {said}"));
+            }
+        }
         let formats = caps.get("wfd_video_formats").map(String::as_str).unwrap_or("");
-        let (bit, (w, h, fps), prof, level) =
-            choose_video(&parse_video_formats(formats).map_err(|e| e.0)?, &self.prefs).map_err(|e| e.0)?;
+        let (video, guessed) = select_video(formats, &self.prefs).map_err(|e| e.0)?;
+        if guessed {
+            (self.log)("wfd: the TV names no video format we can read; sending the one every TV must take");
+        }
         let codecs = caps.get("wfd_audio_codecs").map(String::as_str).unwrap_or("");
-        let audio = if codecs.contains("AAC") { "AAC" } else { "LPCM" };
-        let audio_param = if audio == "AAC" { "AAC 00000001 00" } else { "LPCM 00000002 00" };
+        let audio = select_audio(codecs, self.aac);
         let ports = caps.get("wfd_client_rtp_ports").map(String::as_str).unwrap_or("");
         let port = ports
             .split_whitespace()
@@ -609,24 +678,86 @@ impl<'a> Source<'a> {
             .windows(2)
             .find_map(|p| p[0].parse::<u16>().ok().filter(|n| *n != 0 && p[1].parse::<u32>().is_ok()))
             .unwrap_or(1028);
-        let vp = format_video_param(bit, prof, level);
-        let profile = if prof == 1 { "baseline" } else { "high" };
-        let mut n = Negotiated::new(w, h, fps, profile, level_name(level).unwrap_or("4.0"), audio, port);
-        n.video_param = vp.clone();
-        let body = format!(
-            "wfd_video_formats: {vp}\r\nwfd_audio_codecs: {audio_param}\r\n\
-             wfd_presentation_URL: rtsp://{}/wfd1.0/streamid=0 none\r\n\
-             wfd_client_rtp_ports: RTP/AVP/UDP;unicast {port} 0 mode=play\r\n",
-            self.local_ip
-        );
-        let said = format!("wfd: negotiated {w}x{h}@{fps} {} L{} {audio}", n.profile, n.level);
-        self.negotiated = Some(n);
-        self.request(c, "SET_PARAMETER", wfd1, &[], &body, sink_ip, poll, on_play)?; // M4
+        let profile = rtp_profile(ports);
+        let mut said = self.offer(c, video, audio, port, profile, sink_ip, poll, on_play); // M4
+        let safe = (SAFE, "LPCM");
+        if matches!(&said, Err(Fail::Err(e)) if e.starts_with("SET_PARAMETER ->")) && (video, audio) != safe {
+            (self.log)("wfd: the TV refused that; offering what every TV must take");
+            let audio = select_audio(codecs, false);
+            said = self.offer(c, SAFE, audio, port, profile, sink_ip, poll, on_play);
+        }
+        let said = said?;
         let trigger = "wfd_trigger_method: SETUP\r\n";
         self.request(c, "SET_PARAMETER", wfd1, &[], trigger, sink_ip, poll, on_play)?; // M5
         (self.log)(&said);
         Ok(())
     }
+
+    /// M4: tell the sink what it is getting. The line to log once it has been told to set up.
+    #[allow(clippy::too_many_arguments)]
+    fn offer(
+        &mut self,
+        c: &mut Conn,
+        (bit, (w, h, fps), prof, level): Video,
+        audio: &str,
+        port: u16,
+        profile: &str,
+        sink_ip: &str,
+        poll: &mut Poll,
+        on_play: &mut OnPlay,
+    ) -> Result<String, Fail> {
+        let audio_param = if audio == "AAC" { "AAC 00000001 00" } else { "LPCM 00000002 00" };
+        let vp = format_video_param(bit, prof, level);
+        let kind = if prof == 1 { "baseline" } else { "high" };
+        let mut n = Negotiated::new(w, h, fps, kind, level_name(level).unwrap_or("4.0"), audio, port);
+        n.video_param = vp.clone();
+        n.ssrc = self.ssrc;
+        let body = format!(
+            "wfd_video_formats: {vp}\r\nwfd_audio_codecs: {audio_param}\r\n\
+             wfd_presentation_URL: rtsp://{}/wfd1.0/streamid=0 none\r\n\
+             wfd_client_rtp_ports: {profile};unicast {port} 0 mode=play\r\n",
+            self.local_ip
+        );
+        let said = format!("wfd: negotiated {w}x{h}@{fps} {} L{} {audio}", n.profile, n.level);
+        self.negotiated = Some(n);
+        self.request(c, "SET_PARAMETER", "rtsp://localhost/wfd1.0", &[], &body, sink_ip, poll, on_play)?;
+        Ok(said)
+    }
+}
+
+/// Extensions rokast does not use, asked in M3 only with ROKAST_RTCP_LOG on, to learn whether a TV declares them.
+const ASKED_FOR_THE_LOG: [&str; 2] = ["wfd_idr_request_capability", "wfd_uibc_capability"];
+
+/// The sink's RTP profile, from its Transport header or wfd_client_rtp_ports.
+fn rtp_profile(said: &str) -> &'static str {
+    if said.trim_start().starts_with("RTP/AVPF") {
+        "RTP/AVPF/UDP"
+    } else {
+        "RTP/AVP/UDP"
+    }
+}
+
+/// An RTSP Date header (RFC 1123, GMT) for a time in seconds since 1970.
+fn http_date(secs: u64) -> String {
+    const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let t = secs as libc::time_t;
+    // SAFETY: gmtime_r only reads `t` and fills `tm`, both ours; all zeroes is a valid tm.
+    let tm = unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::gmtime_r(&t, &mut tm);
+        tm
+    };
+    format!(
+        "{}, {:02} {} {} {:02}:{:02}:{:02} GMT",
+        DAYS[tm.tm_wday as usize % 7],
+        tm.tm_mday,
+        MONTHS[tm.tm_mon as usize % 12],
+        tm.tm_year + 1900,
+        tm.tm_hour,
+        tm.tm_min,
+        tm.tm_sec
+    )
 }
 
 fn msg(f: &Fail) -> String {
