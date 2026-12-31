@@ -7,6 +7,48 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Diagnostic: `ROKAST_WFD_PROBE=1 rokast start` logs which Wi-Fi Display extensions the TV has.** Off by default.
   Once the picture plays it asks the TV about each one and logs the answer; nothing about the stream changes. See
   "What the TV supports" in `docs/troubleshooting.md`.
+- **Help & tools** in the app: check your computer, fix sound and screen, test screen capture, updates and release
+  channels, and more settings, without a terminal.
+- **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
+  hides MAC addresses, copies the text and asks where to save it. Nothing is sent anywhere.
+
+## 0.10.1-alpha.10
+
+- **Fix: `SCREEN=extend` on X11 could turn every screen black, the laptop's too, until the desktop was restarted.** The
+  virtual screen (`vkms`) added in 0.10.1-alpha.6 did that on a laptop with Intel graphics and Cinnamon. It is now off.
+- **X11 second screen: only the basic area is used by default** (you drag windows onto it). The forced video port is off
+  too: it also adds an output, and is not proven on enough hardware. `ROKAST_FORCE_PORT=1` (port) and `ROKAST_VKMS=1`
+  (virtual screen) turn them on again; save your work first. See [second screen](docs/second-screen.md).
+- **New: "Keep this screen?"** On X11 the second screen is removed, and mirroring stops, unless you keep it within 15
+  seconds (the app's button, or Enter in a terminal).
+- `SCREEN=extend` now logs each step: what it tried, why that failed, and the screens before and after.
+- This turns off the causes we know of. It does not prove that no computer can show a black screen: if one does, wait 15
+  seconds, and please report it.
+- **Fix: ffmpeg went on capturing the screen and sending it after rokast was killed outright** (SIGKILL). ffmpeg and
+  GStreamer now end with rokast.
+- **Fix: the app's `sudo` password window stayed open after its question was over:** after Stop, or when nobody answered
+  for 3 minutes. A password typed into it went nowhere. It now closes together with `sudo`.
+
+## 0.10.1-alpha.9
+
+- **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
+  `--add-interface` and `--add-port` in one call, so port 7236 stayed closed. The new command makes a zone
+  `rokast-mirror`, and it changes nothing when a zone of that name is there already.
+- **Fix: Stop did nothing while the password was asked for**: rokast ended only when it was answered, or after 3
+  minutes. A stop now ends the start's question. A later one of the clean-up still waits for an answer, up to 3
+  minutes, and a second stop doesn't end it.
+- **Fix: rokast hung after an answer of its privileged helper that it could not read,** or that came too late. It now ends
+  with the error.
+- **Fix: the picture on the TV could freeze when a shared window changed size on Wayland** (GitHub issue #22). rokast now
+  reads the size of the shared window with `pw-dump` (part of PipeWire's tools) and restarts the capture when the window
+  has a new size. The connection to the TV stays.
+
+## 0.10.1-alpha.8
+
+- **Fedora and AMD, from a hardware report (#74):** the "no control socket" error says what to change on Fedora; the
+  VA-API note gives AMD advice on an AMD GPU; a password prompt that nobody answers is not shown again (`doctor
+  --report` waited for it several times over); and a join whose radio is too busy to scan stops the TV discovery
+  still running (not yet tried on the reported hardware).
 
 ## 0.10.1-alpha.7
 

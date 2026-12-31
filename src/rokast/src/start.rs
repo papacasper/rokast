@@ -1,5 +1,6 @@
 //! `rokast start [name]`: find the TV, join its Wi-Fi Direct group (or ask it over the home network, LINK), stream until
 //! stopped.
+use crate::keep::{self, Keep, Look};
 use crate::{die, Ctx};
 use rokast_core::audio::{self, Router};
 use rokast_core::capture::{self, Capture, Monitor, Opts};
@@ -111,7 +112,10 @@ impl Link for RealLink<'_> {
                 }
                 Err(why) if self.way == Way::Lan => return Err(why.into()),
                 Err(why) => {
-                    let dev = self.direct_dev().map_err(|e| format!("{why}; and no Wi-Fi Direct: {e}"))?;
+                    stop::check()?; // before it asks for the password
+                    let dev = self.direct_dev();
+                    stop::check()?; // while it waited for the password
+                    let dev = dev.map_err(|e| format!("{why}; and no Wi-Fi Direct: {e}"))?;
                     say(&format!("link: Wi-Fi Direct, because {why}"));
                     say(session::JOINING);
                     self.way = Way::Direct;
@@ -154,9 +158,18 @@ impl Link for RealLink<'_> {
         // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
         let ff: RefCell<Option<(Capture, String)>> = RefCell::new(None);
         let lost = Cell::new(false);
+        let keep = Keep::default(); // the "keep this screen?" question of SCREEN=extend
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
             began |= playing;
+            match keep.look() {
+                Look::Nothing => {}
+                Look::Kept => status("kept", ""),
+                Look::Expired => {
+                    status("error", keep::NOT_KEPT);
+                    return Err(Fail::Stop); // the way out of the session puts the screens back
+                }
+            }
             // over the home network: what the TV says on the connection it was told on
             match announced.as_mut().map_or(Heard::Nothing, Announced::look) {
                 Heard::Nothing => {}
@@ -230,7 +243,7 @@ impl Link for RealLink<'_> {
         let begin = |(cmd, feeder, what): &Stream| -> Result<(), String> {
             // one stream at a time: the old one holds the port the new one sends from
             drop(ff.borrow_mut().take());
-            let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone())
+            let capture = Capture::start(cmd.clone(), &conf["DISPLAY"], env, feeder.clone(), cast.map(|c| c.node))
                 .map_err(|e| format!("ffmpeg: {e}"))?;
             *ff.borrow_mut() = Some((capture, what.clone()));
             status("streaming", what);
@@ -254,16 +267,19 @@ impl Link for RealLink<'_> {
                     Ok(Some((new, kind))) => {
                         let at = format!("{}x{}+{}+{}", new.width, new.height, new.x, new.y);
                         say(&format!("extend: the TV is screen {} {at} ({kind})", new.name));
-                        if kind.starts_with("basic") && extend::lockdown().is_some() {
+                        if kind.starts_with("basic") && extend::forced_port_on(env) && extend::lockdown().is_some() {
                             say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
                         }
                         geometry = Some(new);
                         extended = true;
+                        if let Some(line) = keep.ask(env) {
+                            say(&line);
+                        }
                     }
                     Ok(None) => {}
                     Err(e) => {
                         say(&format!("extend: mirroring instead: {e}"));
-                        if extend::lockdown().is_some() {
+                        if extend::forced_port_on(env) && extend::lockdown().is_some() {
                             say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
                         }
                     }
@@ -423,11 +439,14 @@ fn steps(
     status("scanning", name);
     let known = rokast_core::known::load(&rokast_core::known::path_beside(&conf["_file"]));
     let remembered = rokast_core::known::find(&known, name).is_some();
+    stop::check()?;
+    let found = lan::lan_rokus(link, &ctx.env);
+    stop::check()?; // while it waited for the password
     let rokus = if link == "lan" || (mac.trim().is_empty() && !remembered) {
-        lan::lan_rokus(link, &ctx.env)?
+        found?
     } else {
         // the TV may not be on our LAN, nor this computer on any Wi-Fi network: the LAN is only a bonus here
-        lan::lan_rokus(link, &ctx.env).unwrap_or_default()
+        found.unwrap_or_default()
     };
     let target = rokast_core::p2p::resolve(&rokus, &known, name, mac, mac_first)?;
     let ip = if target.ip.is_empty() { "not on the LAN" } else { target.ip.as_str() };
@@ -492,11 +511,17 @@ fn steps(
             say(&rokast_core::wayland::extend_note(c.virt));
         }
         say(&format!("pipewire: node {}", c.node));
+        if let Some(note) = rokast_core::wayland::no_pw_dump_note(&ctx.env) {
+            say(note);
+        }
         cast = Some(c);
     }
     if link == "direct" {
         // checked before joining: a dead control socket is not something a second round would fix
-        *dev = Some(ctrl::find(&ctx.env)?.dev);
+        stop::check()?; // before it asks for the password
+        let found = ctrl::find(&ctx.env);
+        stop::check()?; // while it waited for the password
+        *dev = Some(found?.dev);
     }
     let way = match link {
         "lan" => Way::Lan,
@@ -567,7 +592,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         }
     };
     if let Some(d) = dev {
-        Wpa { env: ctx.env.clone(), root: ctx.root.clone() }.disconnect(&d, None);
+        stop::clean_up(|| Wpa { env: ctx.env.clone(), root: ctx.root.clone() }.disconnect(&d, None));
     }
     drop(session);
     if let Some(e) = failed {

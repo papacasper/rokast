@@ -3,10 +3,12 @@
 use crate::extend::{screen_size, xrandr};
 use crate::proc;
 use crate::pyfmt::repr;
+use crate::wayland::{NodeSize, Reading};
 use crate::wfd::Negotiated;
 use crate::Env;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Child, Command, Stdio};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// Auto-detect order: NVIDIA, Intel/AMD (VAAPI), software; libopenh264 is the software encoder Fedora's
@@ -234,13 +236,31 @@ fn last_ffmpeg_line(stderr: &str) -> String {
     line.chars().take(240).collect()
 }
 
+/// What to install for h264_vaapi CBR on an Intel GPU, and on an AMD one.
+const INTEL_ADVICE: &str = "The free Intel VA-API driver often supports only CQP; \
+    install the non-free intel-media-driver (Debian/Ubuntu package intel-media-va-driver-non-free) for CBR.";
+const AMD_ADVICE: &str = "Some distros build Mesa without H.264 encoding for AMD: on Fedora install \
+    mesa-va-drivers-freeworld from RPM Fusion (Debian/Ubuntu: mesa-va-drivers).";
+
+/// The advice for the GPU whose PCI vendor id (as sysfs writes it) is `vendor`; Intel's when it can't be told.
+fn advice_for(vendor: &str) -> &'static str {
+    if vendor.trim() == "0x1002" {
+        AMD_ADVICE
+    } else {
+        INTEL_ADVICE
+    }
+}
+
+/// The VA-API advice for the GPU behind `device` (/dev/dri/renderD128).
+pub fn vaapi_advice(device: &str) -> &'static str {
+    let node = device.rsplit('/').next().unwrap_or_default();
+    advice_for(&std::fs::read_to_string(format!("/sys/class/drm/{node}/device/vendor")).unwrap_or_default())
+}
+
 /// Shown when CBR cannot be used. Names the non-free Intel driver: the free one reports CQP only on UHD 620.
 pub fn vaapi_cbr_note(cbr_error: &str, using: &str) -> String {
     let err = if cbr_error.is_empty() { "encode failed" } else { cbr_error };
-    format!(
-        "h264_vaapi CBR encode failed ({err}). The free Intel VA-API driver often supports only CQP; \
-         install the non-free intel-media-driver (Debian/Ubuntu package intel-media-va-driver-non-free) for CBR. {using}"
-    )
+    format!("h264_vaapi CBR encode failed ({err}). {INTEL_ADVICE} {using}")
 }
 
 /// `wanted` is `auto` (or empty) or one of ENCODERS; any other name is an error. `probe(encoder, rc, device)` encodes a
@@ -355,7 +375,9 @@ fn run_probe(encoder: &str, rc: RateControl, device: &str) -> Probe {
 /// `vaapi_device` is the VAAPI_DEVICE setting: `auto` tries every render node (see `vaapi_devices`).
 pub fn pick_encoder(wanted: &str, vaapi_device: &str) -> Result<EncoderChoice, String> {
     let devices = if matches!(wanted, "" | "auto" | "h264_vaapi") { vaapi_devices(vaapi_device) } else { Vec::new() };
-    choose_encoder(wanted, &devices, run_probe)
+    let advice = vaapi_advice(devices.first().map_or(VAAPI_DEVICE, String::as_str));
+    let fix = |note: String| note.replace(INTEL_ADVICE, advice);
+    choose_encoder(wanted, &devices, run_probe).map(|c| EncoderChoice { note: c.note.map(fix), ..c }).map_err(fix)
 }
 
 /// Milliseconds as ffmpeg expression seconds (`0.150`).
@@ -445,6 +467,40 @@ impl Restarts {
     }
 }
 
+/// How often the size of the shared stream is read.
+const SIZE_EVERY: Duration = Duration::from_millis(400);
+
+/// Tells when the capture has to be started again for the size of the shared stream. A new size counts when two readings
+/// agree on it, with no other size between them (a resize animation passes through many sizes). The known size counts
+/// again after one reading of another: gst can have stopped at that one. A reading without an answer changes nothing.
+#[derive(Default)]
+struct SizeWatch {
+    current: Option<(u32, u32)>, // None: the next reading is it
+    pending: Option<(u32, u32)>,
+}
+
+impl SizeWatch {
+    /// One reading; the new size when the capture has to be started again for it. No reading changes nothing.
+    fn changed(&mut self, now: Option<(u32, u32)>) -> Option<(u32, u32)> {
+        let now = now?;
+        let current = *self.current.get_or_insert(now);
+        if now == current {
+            return self.pending.take().map(|_| now);
+        } else if self.pending.replace(now) == Some(now) {
+            *self = SizeWatch { current: Some(now), pending: None };
+            return Some(now);
+        }
+        None
+    }
+}
+
+/// A capture that ended by itself and waits for the size to settle before it is started again.
+struct Ended {
+    why: String,
+    size: Option<(u32, u32)>, // the last reading
+    reads: u32,
+}
+
 /// The capture of a live session: the running pipeline and what it takes to start it again.
 pub struct Capture {
     pipeline: Pipeline,
@@ -453,37 +509,101 @@ pub struct Capture {
     env: Env,
     feeder: Option<(Vec<String>, i32)>, // Wayland: gst argv and the PipeWire fd it reads
     restarts: Restarts,
+    read_size: Box<dyn FnMut() -> Reading>, // of the shared stream
+    reading: bool,                          // `read_size` has not answered yet
+    size: SizeWatch,
+    size_read: Instant,
+    ended: Option<Ended>,
 }
 
 impl Capture {
+    /// `node` is the portal's PipeWire node, watched for a new size (None on X11).
     pub fn start(
         cmd: Vec<String>,
         display: &str,
         env: &Env,
         feeder: Option<(Vec<String>, i32)>,
+        node: Option<u32>,
     ) -> std::io::Result<Self> {
         let pipeline = start(&cmd, display, env, feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd)))?;
-        Ok(Capture { pipeline, cmd, display: display.into(), env: env.clone(), feeder, restarts: Restarts::default() })
+        let mut node = node.map(NodeSize::new);
+        Ok(Capture {
+            pipeline,
+            cmd,
+            display: display.into(),
+            env: env.clone(),
+            feeder,
+            restarts: Restarts::default(),
+            read_size: Box::new(move || node.as_mut().map_or(Poll::Ready(None), |n| n.poll())),
+            reading: false,
+            size: SizeWatch::default(),
+            size_read: Instant::now(),
+            ended: None,
+        })
     }
 
-    /// Call often while the TV plays. When a Wayland capture ended by itself, gst and ffmpeg are started again (the
+    /// Why the capture has to be started again now; None: not, or not yet. Reads the size of the shared stream and never
+    /// waits for the answer.
+    ///
+    /// The capture may have ended by itself because the shared window is changing its size right now. A new gst that
+    /// starts in the middle of that can get no picture at all, so two readings have to agree first (not for ever, and
+    /// not when there is no answer). They can agree on a size from the middle of the change, because the stream follows
+    /// the window only while something reads it. So the known size is forgotten: the first reading after the new start is
+    /// not a reason for a second one.
+    fn due(&mut self) -> Option<String> {
+        if !self.reading {
+            let at_once = self.ended.as_ref().is_some_and(|e| e.reads == 0);
+            if !at_once && self.size_read.elapsed() < SIZE_EVERY {
+                return None;
+            }
+            self.size_read = Instant::now();
+        }
+        let Poll::Ready(size) = (self.read_size)() else {
+            self.reading = true;
+            return None;
+        };
+        self.reading = false;
+        let Some(e) = &mut self.ended else {
+            return self.size.changed(size).map(|(w, h)| format!("the shared window is now {w}x{h}"));
+        };
+        e.reads += 1;
+        if size.is_some() && size != e.size && e.reads < 6 {
+            e.size = size;
+            return None;
+        }
+        self.size = SizeWatch::default();
+        self.ended.take().map(|e| e.why)
+    }
+
+    /// Call often while the TV plays. When a Wayland capture ended by itself or the shared window changed size (gst
+    /// keeps running then, but may send nothing new), gst and ffmpeg are started again (the
     /// RTSP session and the Wi-Fi Direct link stay up) and the reason is returned. An Err means the stream is lost
     /// and the session has to join the TV again: ffmpeg ended on X11, the capture keeps ending, or it won't start.
     pub fn check(&mut self) -> Result<Option<String>, String> {
-        let Some((argv, fd)) = &self.feeder else {
+        if self.feeder.is_none() {
             return match self.pipeline.ffmpeg().try_wait() {
                 Ok(Some(st)) => Err(ffmpeg_lost(&st.to_string())),
                 _ => Ok(None),
             };
-        };
-        let Some(why) = self.pipeline.ended() else { return Ok(None) };
-        if !self.restarts.allow(Instant::now()) {
-            let secs = RESTART_WINDOW.as_secs();
-            return Err(format!("the screen capture keeps ending ({MAX_RESTARTS} restarts in {secs} s): {why}"));
         }
+        if self.ended.is_none() {
+            if let Some(why) = self.pipeline.ended() {
+                if !self.restarts.allow(Instant::now()) {
+                    let secs = RESTART_WINDOW.as_secs();
+                    return Err(format!(
+                        "the screen capture keeps ending ({MAX_RESTARTS} restarts in {secs} s): {why}"
+                    ));
+                }
+                self.ended = Some(Ended { why, size: None, reads: 0 });
+            }
+        }
+        // a new size is not counted as a restart: the window can be resized as often as one likes
+        let Some(why) = self.due() else { return Ok(None) };
         self.pipeline.terminate(Duration::from_millis(500)); // the other one; frees the RTP port
-        self.pipeline = start(&self.cmd, &self.display, &self.env, Some((argv.as_slice(), *fd)))
+        let feeder = self.feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd));
+        self.pipeline = start(&self.cmd, &self.display, &self.env, feeder)
             .map_err(|e| format!("could not start the screen capture again: {e} ({why})"))?;
+        self.size_read = Instant::now();
         Ok(Some(why))
     }
 }
@@ -501,6 +621,7 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
     let xauth = xauthority(env);
     let mut ff = Command::new(&cmd[0]);
     ff.args(&cmd[1..]).env("DISPLAY", display).env("XAUTHORITY", xauth);
+    proc::end_with_us(&mut ff);
     if timing {
         ff.stderr(Stdio::piped());
     }
@@ -512,8 +633,10 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
     let mut gst = Command::new(&gst_argv[0]);
     // pipewiresrc can keep the old frame size when the shared window shrinks, and log "gst_video_frame_map_id: assertion
     // 'info->width <= meta->width' failed" for every frame from then on (GitHub issue #22). Fatal criticals end gst at
-    // the first one, and Capture::check starts a new one, which takes the new size.
+    // the first one, and Capture::check starts a new one, which takes the new size. Not every change of size gives a
+    // critical, so `check` also watches the size itself.
     gst.args(&gst_argv[1..]).stdout(Stdio::piped()).env("G_DEBUG", "fatal-criticals");
+    proc::end_with_us(&mut gst);
     if timing {
         gst.stderr(Stdio::piped());
         for (k, v) in crate::timing::gst_env() {
@@ -855,3 +978,17 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
 #[cfg(test)]
 #[path = "capture_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod advice_tests {
+    use super::*;
+
+    #[test]
+    fn an_amd_gpu_is_not_told_to_install_the_intel_driver() {
+        assert_eq!(advice_for("0x1002\n"), AMD_ADVICE);
+        for other in ["0x8086\n", ""] {
+            assert_eq!(advice_for(other), INTEL_ADVICE);
+        }
+        assert!(vaapi_cbr_note("x", "y").contains(INTEL_ADVICE)); // what pick_encoder swaps
+    }
+}

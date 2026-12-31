@@ -172,7 +172,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             Ok(how) => c.chk(&format!("extend: full, {how}"), true, ""),
             Err(e) => {
                 c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, "");
-                if extend::lockdown().is_some() {
+                if extend::forced_port_on(env) && extend::lockdown().is_some() {
                     println!("note  extend: {}", extend::LOCKDOWN_WAY_OUT);
                 }
             }
@@ -185,6 +185,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             Some(Err(e)) => c.chk("TV screen", false, &format!("a crashed session's change could not be undone: {e}")),
             _ => c.chk("TV screen", false, "a crashed session left the TV screen in place: run rokast doctor --fix"),
         }
+    }
+    if report && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        println!("note  the next checks need the admin password: answer the dialog on the desktop (waits 3 minutes)");
     }
     if direct || conf["SCREEN"] == "extend" {
         let privs = rokast_core::privops::install_status(env);
@@ -221,8 +224,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
                 c.chk(&format!("Wi-Fi Direct control socket ({})", ctl.dev), true, "");
                 if let Some(f) = firewall::active() {
                     let iface = rokast_core::link::group_iface_of(&ctl.wifi);
-                    let rule = f.rule(firewall::From::Iface(&iface));
-                    println!("note  {} is on: if the TV joins but never connects, let it in with: {rule}", f.name());
+                    let from = firewall::From::Iface(&iface);
+                    let (note, rule) = (f.note(from), f.rule(from));
+                    println!(
+                        "note  {} is on: if the TV joins but never connects, let it in with{note}: {rule}",
+                        f.name()
+                    );
                 }
             }
             Err(e) => c.chk("Wi-Fi Direct control socket", false, &e),
