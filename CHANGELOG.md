@@ -2,6 +2,11 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
+  hides MAC addresses, copies the text and asks where to save it. Nothing is sent anywhere.
+
 ## 0.10.1-alpha.9
 
 - **Fix: with `firewalld` on, the command rokast printed for Wi-Fi Direct did not work.** `firewall-cmd` refuses
