@@ -16,6 +16,7 @@ pub mod link;
 pub mod over_lan;
 pub mod p2p;
 pub mod paths;
+pub mod playing;
 pub mod privops;
 pub mod proc;
 pub mod pyfmt;

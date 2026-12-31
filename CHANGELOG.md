@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Over the home network (`LINK=lan` or `auto`), a TV that takes the stream and stays black is asked once more.** rokast
+  sees it by the TV's own player, which stands still, and starts the session over after about 12 seconds. If the second try
+  is black too, it says so and goes on.
+
 ## 0.10.1-alpha.10
 
 - **Fix: `SCREEN=extend` on X11 could turn every screen black, the laptop's too, until the desktop was restarted.** The

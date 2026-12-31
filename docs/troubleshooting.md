@@ -17,7 +17,7 @@
 | `the TV joined but never opened RTSP` | the TV's prompt was declined or timed out, a firewall on this computer keeps the TV out (rokast prints the rule if ufw or firewalld is on), or the device is in the TV's blocked list (Settings > System > Screen mirroring > Screen mirroring devices) |
 | `the TV ... did not answer on port 7250` | the TV does not take mirroring over the home network, or is still starting. Use `LINK=direct` (see [Over the home network](usage.md#over-the-home-network)) |
 | `the TV was told, but did not connect to TCP port 7236` | a firewall on this computer keeps the TV out ([rules](usage.md#over-the-home-network)), or the TV's prompt was declined |
-| `LINK=lan`: the TV stays on its loading screen | stop and start again; `LINK=direct` if it keeps happening |
+| `LINK=lan`: the TV stays black, or on its loading screen | rokast may notice this after 12 seconds and ask the TV once more by itself. If it is still black: stop and start again, perhaps with `AUDIO=off`; `LINK=direct` if it keeps happening |
 | `no screen-sharing portal` | install `xdg-desktop-portal` and your desktop's backend; `rokast doctor` checks it (Cinnamon needs none: rokast uses its compositor directly) |
 | `screen sharing was cancelled` | the screen picker was closed; start again and pick a screen |
 | Black picture on Wayland | force the portal path with `CAPTURE=wayland` (x11grab under XWayland sees only X11 windows) |

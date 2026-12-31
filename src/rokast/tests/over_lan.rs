@@ -6,7 +6,7 @@ use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,22 @@ while read -r op; do
     printf '%s\n' "{\"id\":$id,\"ok\":$ok,\"code\":$code,\"stdout\":\"$out\",\"stderr\":\"\",\"error\":\"\"}"
 done
 "#;
+/// The same where the Wi-Fi Direct join works at once.
+const JOINS: &str = r#"#!/bin/sh
+echo '{"ready":true}'
+id=0
+while read -r op; do
+    id=$((id + 1)) out=OK
+    case "$op" in
+    *ls_ctrl*) out='eth0\np2p-dev-eth0' ;;
+    *'"status"'*) out='p2p_device_address=02:00:00:00:00:02\nwpa_state=COMPLETED' ;;
+    *p2p_peers*) out=02:00:00:00:00:01 ;;
+    *list_networks*) out=0 ;;
+    *'"p2p_peer"'*) out='interface_addr=02:00:00:00:00:03\noper_ssid=DIRECT-roku-1' ;;
+    esac
+    printf '%s\n' "{\"id\":$id,\"ok\":true,\"code\":0,\"stdout\":\"$out\",\"stderr\":\"\",\"error\":\"\"}"
+done
+"#;
 const NO_WIFI: &str = "#!/bin/sh\nexit 1\n";
 const OPEN_WIFI: &str =
     "#!/bin/sh\nprintf 'BSS 02:00:00:00:00:77(on eth0) -- associated\\n\\tcapability: ESS (0x0401)\\n'\n";
@@ -56,11 +72,20 @@ enum Told {
     PlaysLong,
     /// This TV is 127.0.0.2, and another computer (127.0.0.1) comes in its place; then it refuses.
     AnotherComes,
+    /// Takes the stream, and its player stays at 0; asked again it plays.
+    BlackOnce,
+    /// Its player says "buffer" for good.
+    Black,
+    /// The same, after a PAUSE and a PLAY in one go, three times.
+    PausesThenBlack,
+    /// The same, after it refused once.
+    RefusesThenBlack,
 }
 
 struct Tv {
     over: Arc<AtomicBool>,
     heard: Arc<Mutex<Vec<u8>>>, // the commands that came on port 7250
+    asked: Arc<AtomicUsize>,    // how often its player was asked what it does
     threads: Vec<std::thread::JoinHandle<()>>,
     _alone: MutexGuard<'static, ()>, // the ports are fixed: one TV at a time
 }
@@ -95,15 +120,35 @@ fn tv(told: Told, wifi_mac: &str) -> Tv {
         "<device-info><user-device-name>Den</user-device-name><model-name>X</model-name>{wifi_mac}</device-info>"
     );
     let ip = if told == Told::AnotherComes { "127.0.0.2" } else { "127.0.0.1" };
+    let (h, asked) = (heard.clone(), Arc::new(AtomicUsize::new(0)));
+    let count = asked.clone();
     let mut threads = vec![serve((ip, 8060), &over, move |mut c| {
-        let _ = c.read(&mut [0; 2048]);
+        let mut q = [0; 2048];
+        let n = c.read(&mut q).unwrap_or(0);
+        let player = q[..n].starts_with(b"GET /query/media-player ");
+        count.fetch_add(player.into(), Ordering::SeqCst);
+        let info = match told {
+            _ if !player => &info,
+            Told::Black | Told::PausesThenBlack | Told::RefusesThenBlack => {
+                "<player error=\"false\" state=\"buffer\"></player>"
+            }
+            Told::BlackOnce if sessions(&h) == 1 => {
+                "<player error=\"false\" state=\"play\"><position>0 ms</position></player>"
+            }
+            _ => "<player error=\"false\" state=\"play\"><position>5000 ms</position></player>",
+        };
         let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{info}", info.len());
     })];
     if told != Told::NotListening {
         let h = heard.clone();
         threads.push(serve((ip, 7250), &over, move |c| mice(c, told, &h)));
     }
-    Tv { over, heard, threads, _alone: alone }
+    Tv { over, heard, asked, threads, _alone: alone }
+}
+
+/// How often the TV was asked to show this computer.
+fn sessions(heard: &Mutex<Vec<u8>>) -> usize {
+    heard.lock().unwrap().iter().filter(|c| **c == 1).count()
 }
 
 /// Port 7250 of the TV: reads messages until rokast closes, and connects back when it is told to.
@@ -118,7 +163,7 @@ fn mice(mut c: TcpStream, told: Told, heard: &Arc<Mutex<Vec<u8>>>) {
             continue;
         }
         let stop = [0, 4, 1, 2];
-        if told == Told::Refuses {
+        if told == Told::Refuses || told == Told::RefusesThenBlack && sessions(heard) == 1 {
             c.write_all(&stop).unwrap();
             continue;
         }
@@ -133,9 +178,24 @@ fn mice(mut c: TcpStream, told: Told, heard: &Arc<Mutex<Vec<u8>>>) {
         }
         let (mut tv, heard) = (c.try_clone().unwrap(), heard.clone());
         std::thread::spawn(move || {
-            let _playing = play(port);
+            let playing = play(port);
             if TcpStream::connect(("127.0.0.5", port)).is_ok() {
                 heard.lock().unwrap().push(STILL_OPEN);
+            }
+            if told == Told::PausesThenBlack {
+                for cseq in [4, 6, 8] {
+                    let ask = |n, what| format!("{what} rtsp://x/wfd1.0/streamid=0 RTSP/1.0\r\nCSeq: {n}\r\n\r\n");
+                    (&playing).write_all((ask(cseq, "PAUSE") + &ask(cseq + 1, "PLAY")).as_bytes()).unwrap();
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+            }
+            if matches!(told, Told::Black | Told::PausesThenBlack | Told::RefusesThenBlack)
+                || told == Told::BlackOnce && sessions(&heard) == 1
+            {
+                // until rokast gives up on it, or for as long as it takes to see that it does not
+                playing.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+                while matches!((&playing).read(&mut [0; 2048]), Ok(1..)) {}
+                return;
             }
             std::thread::sleep(Duration::from_millis(if told == Told::PlaysLong { 19_000 } else { 500 }));
             if told == Told::PlaysOn {
@@ -214,7 +274,9 @@ fn begin(args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
     let t = tempfile::tempdir().unwrap();
     let ffmpeg = "#!/bin/sh\ncase \"$*\" in *rtp:*) echo $$ > \"$HOME/ffmpeg.pid\"; exec sleep 60 ;; esac\n";
     let xrandr = "#!/bin/sh\necho ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'\n";
-    for (name, text) in [("ip", IP), ("sudo", SUDO), ("iw", iw), ("ffmpeg", ffmpeg), ("xrandr", xrandr)] {
+    for (name, text) in
+        [("ip", IP), ("sudo", SUDO), ("iw", iw), ("nmcli", NO_WIFI), ("ffmpeg", ffmpeg), ("xrandr", xrandr)]
+    {
         let path = t.path().join(name);
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -230,6 +292,7 @@ fn begin(args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
         .env("XDG_RUNTIME_DIR", t.path())
         .env("ROKAST_ROOT", Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
         .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .envs(std::env::vars().filter(|(k, _)| k == "ROKAST_HELPER" || k == "ROKAST_SUPPLICANT"))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -362,6 +425,39 @@ fn nobody_but_the_tv_gets_the_picture() {
     assert_eq!(r.heard, [1, 2, 1, 2]);
 }
 
+/// A black start is noticed only when each answer comes within 0.25 s, which a busy computer can miss: up to three runs
+/// until rokast says `noticed`.
+fn black(told: Told, link: &str, noticed: &str) -> Ran {
+    let run = || rokast(&START, tv(told, WIFI_MAC), link, NO_WIFI);
+    let r = (0..2).map(|_| run()).find(|r| r.said.contains(noticed)).unwrap_or_else(run);
+    assert!(r.ok && r.said.contains(noticed), "{}", r.said);
+    r
+}
+
+#[test]
+fn a_tv_that_takes_the_stream_and_stays_black_is_asked_once_more() {
+    let retrying = |said: &str| said.matches("\nstatus: retrying the TV took the stream but does not play it").count();
+    let r = black(Told::BlackOnce, "lan", "does not play it (play, position 0 ms)\n");
+    assert_eq!((retrying(&r.said), r.said.matches("\nstatus: streaming").count()), (1, 2), "{}", r.said);
+    assert!(!r.said.contains("If its screen is black"), "{}", r.said);
+    assert_eq!((r.heard, r.sudo.as_str()), (vec![1, 2, 1, 2], ""));
+    // the second try is black as well: it says so, and the session goes on until the TV ends it
+    let r = black(Told::Black, "auto", "\nnote: the TV does not play the stream (buffer).");
+    assert_eq!((retrying(&r.said), r.said.matches("\nstatus: streaming").count()), (1, 2), "{}", r.said);
+    assert_eq!((r.heard, r.sudo.as_str()), (vec![1, 2, 1, 2], ""));
+}
+
+#[test]
+fn a_black_start_after_a_pause_or_a_failed_join_is_not_asked_again() {
+    let r = rokast(&START, tv(Told::PausesThenBlack, WIFI_MAC), "lan", NO_WIFI);
+    assert!(r.ok && !r.said.contains("retrying") && !r.said.contains("does not play"), "{}", r.said);
+    assert_eq!(r.heard, [1, 2]);
+    // two tries are all there are, whatever the first one failed of
+    let r = black(Told::RefusesThenBlack, "lan", "\nnote: the TV does not play the stream (buffer).");
+    assert!(r.said.contains("\nstatus: retrying the TV refused the mirroring\n"), "{}", r.said);
+    assert_eq!((r.said.matches("\nstatus: retrying").count(), r.heard), (1, vec![1, 2, 1, 2]), "{}", r.said);
+}
+
 #[test]
 fn in_an_open_wifi_only_when_told_to() {
     let r = rokast(&START, tv(Told::Plays, WIFI_MAC), "auto", OPEN_WIFI);
@@ -452,4 +548,55 @@ fn a_second_screen_that_is_kept_stays_past_the_countdown() {
     let (said, xrandr) = extend(true);
     assert!(said.contains("\nstatus: kept"), "{said}\n{xrandr}");
     assert!(!said.contains("was not kept"), "{said}");
+}
+
+/// Over Wi-Fi Direct the TV's player is not asked, also not when LINK=auto came to it from the home network. rokast
+/// listens on the interface it joined with, so the test runs itself once more in a network of its own, where the
+/// loopback interface has that name. Where the system allows no such network it says so, and nothing is tested.
+#[test]
+fn after_link_auto_went_to_wifi_direct_the_player_is_not_asked() {
+    const NAME: &str = "after_link_auto_went_to_wifi_direct_the_player_is_not_asked";
+    if std::env::var_os("ROKAST_TEST_DIRECT").is_none() {
+        let t = tempfile::tempdir().unwrap();
+        let (helper, supplicant) = (t.path().join("helper"), t.path().join("rokast/supplicant/wpa_supplicant"));
+        std::fs::create_dir_all(supplicant.parent().unwrap()).unwrap();
+        for path in [&helper, &supplicant] {
+            std::fs::write(path, JOINS).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let alone = |program: &Path| {
+            let sh = "ip link set lo name p2p-eth0-mir && ip link set p2p-eth0-mir up && exec \"$0\" \"$@\"";
+            let mut c = Command::new("unshare");
+            c.args(["-rn", "sh", "-c", sh]).arg(program).args(["--exact", NAME, "--nocapture"]);
+            c.env("ROKAST_TEST_DIRECT", "1").env("ROKAST_HELPER", &helper).env("ROKAST_SUPPLICANT", &supplicant);
+            c.output()
+        };
+        if !alone(Path::new("true")).is_ok_and(|o| o.status.success()) {
+            println!("NOT TESTED: this system allows no network of its own (unshare -rn)");
+            return;
+        }
+        let out = alone(&std::env::current_exe().unwrap()).unwrap();
+        let said = String::from_utf8_lossy(&out.stdout) + String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    let tv = tv(Told::NotListening, WIFI_MAC);
+    let (mut rokast, _home) = begin(&START, "auto", NO_WIFI);
+    let t0 = Instant::now();
+    let listens = || TcpStream::connect(("127.0.0.5", 7236)).is_ok();
+    while !listens() && t0.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let playing = listens().then(|| play(7236));
+    std::thread::sleep(Duration::from_secs(4)); // over the home network it asks after 1 s
+    let asked = tv.asked.load(Ordering::SeqCst);
+    rokast.kill().unwrap();
+    drop(playing);
+    let mut said = String::new();
+    rokast.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+    rokast.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    rokast.wait().unwrap();
+    tv.over.store(true, Ordering::SeqCst);
+    assert!(said.contains("\nlink: Wi-Fi Direct, because ") && said.contains("\nstatus: streaming "), "{said}");
+    assert_eq!(asked, 0, "{said}");
 }

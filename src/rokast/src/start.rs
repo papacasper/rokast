@@ -10,6 +10,7 @@ use rokast_core::firewall::{self, From};
 use rokast_core::fit::{self, Fitter};
 use rokast_core::link::{self, Radio, Wpa};
 use rokast_core::over_lan::{self, Announced, Door, Heard};
+use rokast_core::playing;
 use rokast_core::rtsp::{self, Source};
 use rokast_core::session::{self, Link};
 use rokast_core::stop::{self, Fail};
@@ -19,7 +20,9 @@ use rokast_core::{ctrl, lan, p2p::Roku, update};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::process::exit;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Machine-readable progress line (the UI keys off these):
@@ -52,6 +55,7 @@ struct RealLink<'a> {
     auto: bool,                      // LINK=auto
     told: Option<(Door, Announced)>, // over the home network, from `connect` to `stream`
     unheard: bool,                   // the TV was told, and never connected
+    joins: u32,                      // so far in this session, with the one that runs
     target: Roku,
     conf: &'a Conf,
     geometry: Option<Monitor>,
@@ -104,6 +108,7 @@ impl RealLink<'_> {
 
 impl Link for RealLink<'_> {
     fn connect(&mut self) -> Result<String, Fail> {
+        self.joins += 1;
         if self.way != Way::Direct {
             match self.tell()? {
                 Ok(iface) => {
@@ -158,6 +163,12 @@ impl Link for RealLink<'_> {
         // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
         let ff: RefCell<Option<(Capture, String)>> = RefCell::new(None);
         let lost = Cell::new(false);
+        // over the home network: what the TV's player says when it took the stream and does not play it
+        let (still_tx, still_rx) = channel();
+        // a PAUSE or a new capture since: then that is no verdict on the start, and nobody asks any more
+        let disturbed = Arc::new(AtomicBool::new(false));
+        let first = self.joins == 1;
+        let black = Cell::new(false);
         let keep = Keep::default(); // the "keep this screen?" question of SCREEN=extend
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
@@ -186,7 +197,17 @@ impl Link for RealLink<'_> {
             }
             if playing {
                 deadline = None; // the wait for PLAY is over, also for a later PAUSE
+                if let (Ok(Some(said)), false) = (still_rx.try_recv(), disturbed.load(Ordering::Relaxed)) {
+                    if first {
+                        black.set(true); // session.rs asks the TV once more
+                        return Err(format!("the TV took the stream but does not play it ({said})").into());
+                    }
+                    say(&format!(
+                        "note: the TV does not play the stream ({said}). If its screen is black, stop and start again"
+                    ));
+                }
             } else if ff.borrow_mut().take().is_some() {
+                disturbed.store(true, Ordering::Relaxed);
                 say("wfd: the TV paused: nothing is sent until it plays again");
                 status("waiting", "");
             }
@@ -194,6 +215,7 @@ impl Link for RealLink<'_> {
                 match capture.check() {
                     Ok(None) => {}
                     Ok(Some(why)) => {
+                        disturbed.store(true, Ordering::Relaxed);
                         status("restarting", &format!("the screen capture: {why}"));
                         status("streaming", streaming);
                     }
@@ -353,6 +375,12 @@ impl Link for RealLink<'_> {
                 Err(e) => say(&format!("could not remember the TV in {}: {e}", known.display())),
             }
             if over_lan {
+                let (ip, tx, over) = (tv.ip.clone(), still_tx.clone(), disturbed.clone());
+                std::thread::spawn(move || {
+                    let (ask, needed) = (|| playing::report(&ip), || !over.load(Ordering::Relaxed));
+                    let every = Duration::from_secs(1);
+                    let _ = tx.send(playing::stands_still(ask, needed, playing::WAIT, every, playing::QUICK));
+                });
                 say(&format!("note: unencrypted: {}", over_lan::UNENCRYPTED));
                 return Ok(()); // no second channel to compare
             }
@@ -374,7 +402,11 @@ impl Link for RealLink<'_> {
             }
             src.run(sink, &mut poll, &mut on_play)
         });
+        disturbed.store(true, Ordering::Relaxed); // also when the session joins again: that one asks for itself
         self.unheard = over_lan && !came.get();
+        if black.get() {
+            *played = false;
+        }
         drop(ff); // stops the capture
         self.lost = lost.get();
         self.router.restore(); // before a retry joins again, and so the laptop has its sound back at once
@@ -536,6 +568,7 @@ fn steps(
         auto: way == Way::Auto,
         told: None,
         unheard: false,
+        joins: 0,
         target: target.clone(),
         conf,
         geometry,
