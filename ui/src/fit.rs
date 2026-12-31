@@ -11,7 +11,8 @@ pub const TOOLTIP: &str = "While mirroring, the laptop screen switches to the TV
                            with no black bars. It switches back when you stop.";
 pub const EXTEND_TOOLTIP: &str = "The TV becomes a second screen to the right of the laptop (EXTEND_SIDE in \
                                   rokast.conf for left, above or below; on GNOME/KDE Wayland the desktop places it): \
-                                  drag windows onto it. Gone when you stop.";
+                                  drag windows onto it. Gone when you stop. \
+                                  On X11 it asks you to keep it, and removes it after 15 seconds if you don't.";
 pub const SMOOTH_TOOLTIP: &str = "Sends 60 frames a second instead of the 30 the TV asks for, so movement is \
                                   smoother. The laptop screen runs at 60 Hz while mirroring.";
 

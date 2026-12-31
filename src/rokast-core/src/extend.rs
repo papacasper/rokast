@@ -1,9 +1,12 @@
 //! SCREEN=extend: the TV becomes a second screen beside the laptop instead of a copy of it (X11).
-//! "virtual": the kernel's vkms driver adds a screen with no hardware behind it (loaded through the privileged
-//! helper); no port is needed. "full" (vkms missing or failing): a free video port on an Intel/AMD GPU is made to look connected (debugfs `edid_override` + `force`, as
-//! root through the privileged helper) with an EDID of the TV's size; X then has a real output that windows open and maximise on, and
-//! rokast captures its area. "basic" (no such port, debugfs blocked): the X screen grows and `--setmonitor` declares
-//! the TV's area; ffmpeg captures it, but desktops ignore it for placing windows, so they are dragged over by hand.
+//! "virtual" (off unless ROKAST_VKMS=1: it turned every screen black on a laptop with Intel graphics and Cinnamon):
+//! the kernel's vkms driver adds a screen with no hardware behind it (loaded through the privileged helper); no port
+//! is needed. "full" (off unless ROKAST_FORCE_PORT=1): a free video port on an Intel/AMD GPU is made to look connected
+//! (debugfs `edid_override` + `force`, as root through the privileged helper) with an EDID of the TV's size; X then has
+//! a real output that windows open and maximise on, and rokast captures its area. "basic" (the default): the X screen
+//! grows and `--setmonitor` declares the TV's area; ffmpeg captures it, but desktops ignore it for placing windows, so
+//! they are dragged over by hand. Both "virtual" and "full" add a video output, which the graphics driver and desktop
+//! then lay out again; that is where every screen can go black.
 //! What was changed is written to $XDG_RUNTIME_DIR/rokast/extend.json first, so a crash is undone by the next start
 //! or `rokast doctor --fix`. XFCE's "display connected" dialog is held off while the port appears.
 use crate::capture::{self, Monitor};
@@ -240,10 +243,61 @@ pub fn recover(env: &Env) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Why the virtual screen is not tried. Seen with Intel graphics, nouveau and Cinnamon on X11: every screen, the
+/// laptop's too, went black as soon as vkms's was plugged in, and stayed black after it was removed.
+const VKMS_OFF: &str = "turned off, it can turn every screen black (ROKAST_VKMS=1 tries it all the same)";
+
+fn vkms_on(env: &Env) -> bool {
+    env.get("ROKAST_VKMS").is_some_and(|v| v == "1")
+}
+
+/// Why no video port is forced: like the virtual screen it adds an output, and is not proven on enough hardware.
+const PORT_OFF: &str = "turned off, a new output can turn screens black (ROKAST_FORCE_PORT=1 tries it all the same)";
+
+pub fn forced_port_on(env: &Env) -> bool {
+    env.get("ROKAST_FORCE_PORT").is_some_and(|v| v == "1")
+}
+
+/// A line for the log of a session. Not println!, which panics on a closed terminal.
+fn log(m: &str) {
+    let _ = writeln!(std::io::stdout(), "extend: {m}");
+}
+
+/// The X screen's size and the monitors on it, for the log: what a step really changed.
+fn layout(display: &str, env: &Env) -> String {
+    let Ok(q) = xrandr(display, env, &["--current"]) else {
+        return "X did not answer xrandr".into(); // don't wait out a second time-out on it
+    };
+    let size = screen_size(&q);
+    let size = size.map_or("unknown".into(), |(w, h)| format!("{w}x{h}"));
+    let mons: Vec<String> = capture::parse_monitors(&capture::x11_monitors(display, env))
+        .iter()
+        .map(|m| format!("{} {}x{}+{}+{}", m.name, m.width, m.height, m.x, m.y))
+        .collect();
+    format!("X screen {size}, monitors: {}", if mons.is_empty() { "none".into() } else { mons.join(", ") })
+}
+
+/// The kernel drivers of the graphics cards, for the log.
+fn drivers() -> String {
+    let mut names: Vec<String> = fs::read_dir("/sys/class/drm")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().strip_prefix("card").is_some_and(|n| n.parse::<u32>().is_ok()))
+        .filter_map(|e| fs::read_link(e.path().join("device/driver")).ok())
+        .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+        .collect();
+    names.sort();
+    names.join(", ")
+}
+
 /// Whether a real second screen works here: Ok(how) or Err(why not) (then "basic"). Changes nothing.
 pub fn probe(display: &str, env: &Env) -> Result<String, String> {
-    if virt::available() {
+    if vkms_on(env) && virt::available() {
         return Ok("virtual screen (vkms)".into());
+    }
+    if !forced_port_on(env) {
+        return Err(PORT_OFF.into());
     }
     let outs = fit::parse_query(&xrandr(display, env, &["--query"])?);
     let ports = ports();
@@ -292,16 +346,45 @@ impl Extender {
         if self.screen != "extend" {
             return Ok(None);
         }
-        let virtual_why = match self.virtual_screen(anchor, w, h) {
-            Ok(m) => return Ok(Some((m, "virtual".into()))),
+        let desktop = self.env.get("XDG_CURRENT_DESKTOP").cloned().unwrap_or_default();
+        log(&format!(
+            "want {w}x{h} {} of {}; desktop {desktop}, graphics {}, lockdown {}",
+            self.side,
+            anchor.name,
+            drivers(),
+            lockdown().unwrap_or_else(|| "none".into())
+        ));
+        log(&format!("before: {}", layout(&self.display, &self.env)));
+        let tried = if vkms_on(&self.env) {
+            log("trying the virtual screen (vkms)");
+            self.virtual_screen(anchor, w, h)
+        } else {
+            Err(VKMS_OFF.into())
+        };
+        let virtual_why = match tried {
+            Ok(m) => {
+                log(&format!("virtual screen is on: {}", layout(&self.display, &self.env)));
+                return Ok(Some((m, "virtual".into())));
+            }
             Err(why) => {
+                log(&format!("no virtual screen: {why}"));
                 self.restore();
                 why
             }
         };
-        match self.full(anchor, w, h) {
-            Ok(m) => Ok(Some((m, "full".into()))),
+        let full = if forced_port_on(&self.env) {
+            log("trying a forced video port");
+            self.full(anchor, w, h)
+        } else {
+            Err(PORT_OFF.into())
+        };
+        match full {
+            Ok(m) => {
+                log(&format!("forced port is on: {}", layout(&self.display, &self.env)));
+                Ok(Some((m, "full".into())))
+            }
             Err(why) => {
+                log(&format!("no forced port: {why}"));
                 self.restore();
                 let why = format!("virtual screen: {virtual_why}; forced port: {why}");
                 // both reasons: the full one is the only clue to why the port did not come up (issue #27)
@@ -309,6 +392,7 @@ impl Extender {
                     self.restore();
                     format!("{basic}; before that, a full second screen failed: {why}")
                 })?;
+                log(&format!("basic area is on: {}", layout(&self.display, &self.env)));
                 Ok(Some((m, format!("basic: {why}"))))
             }
         }
@@ -322,6 +406,7 @@ impl Extender {
         let cands = pick_ports(&ports, &outs);
         let mut errs = Vec::new();
         for (p, xname) in &cands {
+            log(&format!("port {} (X {xname})", p.name));
             let dir = debugfs_dir(p, &self.env)?; // same for every port: debugfs or lockdown
             match self.try_port(anchor, w, h, &blob, &outs, dir, xname) {
                 Ok(m) => return Ok(m),
@@ -488,8 +573,10 @@ impl Extender {
 
     pub fn restore(&mut self) {
         if let Some(st) = self.saved.take() {
+            log(&format!("removing {}: {}", st.output, layout(&self.display, &self.env)));
             match crate::stop::clean_up(|| restore_state(&st, &self.env)) {
                 Ok(()) => {
+                    log(&format!("removed: {}", layout(&self.display, &self.env)));
                     let _ = fs::remove_file(state_file(&self.env));
                 }
                 // kept for the next try. Not eprintln!, which panics on a closed terminal: Drop runs this
@@ -529,12 +616,25 @@ mod tests {
     fn says_why_both_ways_failed() {
         // no such X display (or no xrandr at all): neither way can work, and nothing is changed
         let t = tempfile::tempdir().unwrap();
-        let env: Env = [("XDG_RUNTIME_DIR".to_string(), t.path().to_string_lossy().into_owned())].into();
+        let mut env: Env = [("XDG_RUNTIME_DIR".to_string(), t.path().to_string_lossy().into_owned())].into();
+        env.insert("ROKAST_FORCE_PORT".into(), "1".into());
         let mut x = Extender::new("extend", "right", ":987", &env).unwrap();
         let anchor = Monitor { name: "eDP-1".into(), width: 1920, height: 1200, x: 0, y: 0, primary: true };
         let e = x.apply(&anchor, 1920, 1080).unwrap_err();
         let (basic, full) = e.split_once("; before that, a full second screen failed: ").expect(&e);
         assert!(basic.contains("xrandr") && full.contains("xrandr"), "{e}");
+    }
+
+    // neither way that adds a video output is tried unless asked for: they turned screens black
+    #[test]
+    fn adding_an_output_is_off_by_default() {
+        let t = tempfile::tempdir().unwrap();
+        let env: Env = [("XDG_RUNTIME_DIR".to_string(), t.path().to_string_lossy().into_owned())].into();
+        let mut x = Extender::new("extend", "right", ":987", &env).unwrap();
+        let anchor = Monitor { name: "eDP-1".into(), width: 1920, height: 1200, x: 0, y: 0, primary: true };
+        let e = x.apply(&anchor, 1920, 1080).unwrap_err();
+        assert!(e.contains(VKMS_OFF) && e.contains(PORT_OFF), "{e}");
+        assert_eq!(probe(":987", &env).err().as_deref(), Some(PORT_OFF));
     }
 
     // a record left by a write the lockdown refused must clear, without trying to write again
