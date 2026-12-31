@@ -4,6 +4,9 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Diagnostic: `ROKAST_WFD_PROBE=1 rokast start` logs which Wi-Fi Display extensions the TV has.** Off by default.
+  Once the picture plays it asks the TV about each one and logs the answer; nothing about the stream changes. See
+  "What the TV supports" in `docs/troubleshooting.md`.
 - **Help & tools** in the app: check your computer, fix sound and screen, test screen capture, updates and release
   channels, and more settings, without a terminal.
 - **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
