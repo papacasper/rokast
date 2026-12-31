@@ -7,7 +7,7 @@
 
 use crate::Env;
 use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 /// How often to look; the socket keeps what arrives in between.
@@ -89,8 +89,16 @@ impl Watch {
     }
 }
 
+/// FreeBSD has no `pidfd_getfd`, which is what borrows them.
+#[cfg(target_os = "freebsd")]
+fn sockets(_pid: u32, _port: u16) -> std::io::Result<Vec<(UdpSocket, u16)>> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "FreeBSD has no way to borrow them"))
+}
+
 /// The UDP sockets of `pid` bound to `port` or `port + 1`, borrowed.
+#[cfg(not(target_os = "freebsd"))]
 fn sockets(pid: u32, port: u16) -> std::io::Result<Vec<(UdpSocket, u16)>> {
+    use std::os::fd::{FromRawFd, OwnedFd};
     let owned = |r: libc::c_long| {
         if r < 0 {
             return Err(std::io::Error::last_os_error());

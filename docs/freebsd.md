@@ -21,6 +21,8 @@ welcome, most of all from a physical computer.
     cargo build --release --locked -p rokast
     target/release/rokast doctor
 
+The own sender (`SENDER=own`, `--features own-sender`) isn't built or tested on FreeBSD.
+
 `bash tests/check.sh` runs there too (`pkg install bash git gtk4 pkgconf hs-ShellCheck gsed`), with GNU sed as `sed` in the
 PATH, because the test of `scripts/promote` needs it. It leaves out the tests that put a stand-in in the place of `ip`, `iw`
 or `pactl`, the ones that stop rokast at the password of Wi-Fi Direct, and one that looks in `/proc`.
@@ -59,4 +61,5 @@ On 15.2, as root:
 - `rokast-core/src/oss.rs`: the sound device, and what it lacks.
 - `lib.rs` `WIFI_DIRECT` is false, and `over_lan.rs` `parse_link` takes only `lan` and `auto`.
 - `privops.rs` `die_with_parent` and `proc.rs` `end_with_us`: `procctl(PROC_PDEATHSIG_CTL)` in place of `prctl`.
+- `rtcp.rs`: `ROKAST_RTCP_LOG=1` can't read what the TV sends back, because FreeBSD has no `pidfd_getfd`. rokast says so once.
 - `capture.rs`: the pipes keep their size (no `F_SETPIPE_SZ`). The screen is taken by the same `x11grab` command.
