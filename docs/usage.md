@@ -30,6 +30,8 @@ none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > N
 it in the **TV's Wi-Fi MAC** box (it turns red until it looks like `4c:50:dd:21:8b:c4`, and the TV then shows in the
 list). After a TV has mirrored once, rokast remembers it (`~/.config/rokast/known-tvs.json`), so later runs find it by
 name even when it is not on your network, with no MAC to type; `rokast list` shows it as "not on LAN".
+In the app, the **Report** button next to Details makes the same report, with the log of the last mirror.
+
 If a start fails, `rokast doctor --report` collects what is needed for a bug report or a
 [hardware report](https://github.com/papacasper/rokast/issues/new/choose).
 
