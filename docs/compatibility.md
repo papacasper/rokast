@@ -9,7 +9,7 @@ there, which is not a fault. `rokast doctor --report` adds it to a full hardware
 | Path | Result | Tested on |
 |---|---|---|
 | Full mirror to a Roku | works | Roku TV G512X; Manjaro, XFCE on X11, Intel AX211 Wi-Fi (iwlwifi) |
-| Second screen (`SCREEN=extend`), X11 | works (live, picture and sound) | same laptop; Linux Mint 27 live session, Cinnamon on X11 |
+| Second screen (`SCREEN=extend`), X11 | basic area only by default: drag windows over ([why](second-screen.md#second-screen)) | same laptop; Linux Mint 27 live session, Cinnamon on X11 |
 | X11 capture + NVENC | works (selftest + live) | same laptop, NVIDIA RTX 4060 Mobile |
 | X11 capture + VAAPI (Intel) | works (selftest) | same laptop, Intel Raptor Lake UHD, intel-media-driver |
 | X11 capture + libx264 | works (selftest) | same laptop |

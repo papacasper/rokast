@@ -203,7 +203,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             Ok(how) => c.chk(&format!("extend: full, {how}"), true, ""),
             Err(e) => {
                 c.chk(&format!("extend: basic (windows are dragged over by hand): {e}"), true, "");
-                if extend::lockdown().is_some() {
+                if extend::forced_port_on(env) && extend::lockdown().is_some() {
                     println!("note  extend: {}", extend::LOCKDOWN_WAY_OUT);
                 }
             }

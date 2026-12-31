@@ -1,5 +1,6 @@
 //! `rokast`: the command line.
 mod doctor;
+mod keep;
 mod start;
 
 use rokast_core::channel::Channel;

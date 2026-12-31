@@ -1,5 +1,6 @@
 //! `rokast start [name]`: find the TV, join its Wi-Fi Direct group (or ask it over the home network, LINK), stream until
 //! stopped.
+use crate::keep::{self, Keep, Look};
 use crate::{die, Ctx};
 use rokast_core::audio::{self, Router};
 use rokast_core::capture::{self, Capture, Monitor, Opts};
@@ -157,9 +158,18 @@ impl Link for RealLink<'_> {
         // the capture once the TV plays and its "streaming" detail, shared with `poll`, which notices when it ends
         let ff: RefCell<Option<(Capture, String)>> = RefCell::new(None);
         let lost = Cell::new(false);
+        let keep = Keep::default(); // the "keep this screen?" question of SCREEN=extend
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
             began |= playing;
+            match keep.look() {
+                Look::Nothing => {}
+                Look::Kept => status("kept", ""),
+                Look::Expired => {
+                    status("error", keep::NOT_KEPT);
+                    return Err(Fail::Stop); // the way out of the session puts the screens back
+                }
+            }
             // over the home network: what the TV says on the connection it was told on
             match announced.as_mut().map_or(Heard::Nothing, Announced::look) {
                 Heard::Nothing => {}
@@ -266,16 +276,19 @@ impl Link for RealLink<'_> {
                     Ok(Some((new, kind))) => {
                         let at = format!("{}x{}+{}+{}", new.width, new.height, new.x, new.y);
                         say(&format!("extend: the TV is screen {} {at} ({kind})", new.name));
-                        if kind.starts_with("basic") && extend::lockdown().is_some() {
+                        if kind.starts_with("basic") && extend::forced_port_on(env) && extend::lockdown().is_some() {
                             say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
                         }
                         geometry = Some(new);
                         extended = true;
+                        if let Some(line) = keep.ask(env) {
+                            say(&line);
+                        }
                     }
                     Ok(None) => {}
                     Err(e) => {
                         say(&format!("extend: mirroring instead: {e}"));
-                        if extend::lockdown().is_some() {
+                        if extend::forced_port_on(env) && extend::lockdown().is_some() {
                             say(&format!("extend: {}", extend::LOCKDOWN_WAY_OUT));
                         }
                     }
