@@ -16,4 +16,10 @@ zbus = "5.19"
 tar = "0.4"
 flate2 = "1"
 url = "2"
+gstreamer = { version = "0.25.4", optional = true }
+gstreamer-app = { version = "0.25.2", optional = true }
+
+[features]
+# rokast's own encode and send pipeline (SENDER=own), which needs GStreamer to build and run: docs/plan-own-sender.md
+own-sender = ["dep:gstreamer", "dep:gstreamer-app"]
 

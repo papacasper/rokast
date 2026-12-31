@@ -4,10 +4,46 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 
 ## Unreleased
 
+- **Experimental: rokast's own sender (`SENDER=own`)**, for builds with `--features own-sender` (GStreamer). It
+  captures and encodes in rokast's own process, so it can make a keyframe when the TV asks, lower and raise the bitrate
+  while it runs, send lost packets again, and send LPCM sound to a TV that takes no AAC. Not yet tried on a TV; ffmpeg
+  stays the default and takes over when the own sender cannot run. See `docs/plan-own-sender.md`.
+- **A second keyframe half a second after the picture starts**, for a TV that was not ready for the first one.
+- **A TV that offers both H.264 profiles now gets Constrained High instead of Constrained Baseline**, with CABAC (also
+  from libx264): a better picture for the same bitrate. Every codec entry a TV lists is read, not only the first.
+- **The keepalive comes less often, at the Windows sender's times:** the first 55 s after the picture starts, then
+  every 50 s (it was every 20 s). A TV that goes away without closing anything is noticed later by this check.
+- **The RTSP answers are filled in as the Windows sender fills them:** a `Date`, no `timeout=` on the session, and on
+  SETUP the RTP payload size (`Blocksize`) and the stream's `ssrc`; a sink that asks for `RTP/AVPF` gets it named back
+  (rokast still resends nothing). A request naming another session gets `454`, an unknown `Require` gets `551`.
+- **The stream is packed as the Wi-Fi Display streams are:** seven MPEG-TS packets in each datagram (it was six,
+  because the 12 bytes of RTP counted against the 1316), video on PID 0x1011, sound on 0x1100, PMT on 0x0100,
+  transport stream id 0x4B47. The MPEG-TS options given for the network stream had never reached the muxer.
+- **The default bitrate is 12 Mbit/s, up from 8.** It does not adapt to the link: if the picture stutters on your Wi-Fi,
+  set `BITRATE=8M` or lower. A `BITRATE` you set (file, environment or the app) is kept; a `rokast.conf` copied from the
+  earlier example says `8M` and stays there.
+
+- **A still Wayland screen is sent at about 24 pictures a second (at 30 fps) instead of 4 to 10.** When the desktop
+  sends nothing new, the last picture is repeated after one frame period and 8 ms. The repeats still give way to new
+  pictures when the link is slow; they cost some CPU and bandwidth.
+- **A keyframe every second of time, not every 30 (or 60) pictures.** A TV that lost picture waited several seconds
+  for the next one when few pictures were being sent. rokast still cannot send one the moment the TV asks.
+- **TVs that declare little or refuse rokast's choice** now get the picture every Wi-Fi Display TV must take
+  (640x480 at 60, Constrained Baseline), and a TV with only 25, 50 or 24 Hz sizes gets one of those.
+- **`ROKAST_RTCP_LOG=1` logs what the TV sends back** (receiver reports, requests for packets or a keyframe) and whether
+  it declares it can ask for keyframes or send input. Off by default; the only thing it changes on the wire is two more
+  names in the capability question. See [troubleshooting](docs/troubleshooting.md#what-the-tv-sends-back).
+- **Diagnostic: `ROKAST_WFD_PROBE=1 rokast start` logs which Wi-Fi Display extensions the TV has.** Off by default.
+  Once the picture plays it asks the TV about each one and logs the answer; nothing about the stream changes. See
+  "What the TV supports" in `docs/troubleshooting.md`.
 - **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network. FreeBSD has no Wi-Fi Direct,
   so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network unencrypted, and that is
   never chosen by itself. The sound comes from the loopback device of `virtual_oss`; where that is missing, the picture
   goes without sound, and `rokast doctor` and `rokast audio` say what to do. See `docs/freebsd.md`. Nothing changes on Linux.
+- **Help & tools** in the app: check your computer, fix sound and screen, test screen capture, updates and release
+  channels, and more settings, without a terminal.
+- **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
+  hides MAC addresses, copies the text and asks where to save it. Nothing is sent anywhere.
 
 ## 0.10.1-alpha.10
 

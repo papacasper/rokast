@@ -110,7 +110,7 @@ fn load_ui() -> Prefs {
         .ok()
         .and_then(|s| serde_json::from_str(&s).ok())
         .map(migrate)
-        .unwrap_or(Prefs { bitrate: 5, rates: 2, audio: true, ..Default::default() })
+        .unwrap_or(Prefs { bitrate: 6, rates: 2, audio: true, ..Default::default() })
 }
 
 /// A saved bitrate position from an older list points at the same rate in the current one.

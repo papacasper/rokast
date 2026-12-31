@@ -30,6 +30,8 @@ none), set `TV_MAC` instead: the TV's **Wireless MAC address** from Settings > N
 it in the **TV's Wi-Fi MAC** box (it turns red until it looks like `4c:50:dd:21:8b:c4`, and the TV then shows in the
 list). After a TV has mirrored once, rokast remembers it (`~/.config/rokast/known-tvs.json`), so later runs find it by
 name even when it is not on your network, with no MAC to type; `rokast list` shows it as "not on LAN".
+In the app, the **Report** button next to Details makes the same report, with the log of the last mirror.
+
 If a start fails, `rokast doctor --report` collects what is needed for a bug report or a
 [hardware report](https://github.com/papacasper/rokast/issues/new/choose).
 
@@ -46,7 +48,8 @@ file.
 | `LINK` | `direct` | How the picture gets to the TV (see [Over the home network](#over-the-home-network)): `direct` (Wi-Fi Direct), `lan` (over your home network, **unencrypted**) or `auto` (over your home network, **unencrypted**, where the TV offers it, else Wi-Fi Direct) |
 | `NAME` | this computer's name | Name the TV shows for this computer (max 32 bytes) |
 | `RES` | `1080p30,720p60,720p30` | Preference order; the best mode the TV supports is used |
-| `BITRATE` | `8M` | Video bitrate, from `100k` to `100M` |
+| `BITRATE` | `12M` | Video bitrate, from `100k` to `100M`. It does not adapt to the link: if the picture stutters or falls behind, set `8M` (the earlier default) or lower |
+| `SENDER` | `ffmpeg` | Experimental: `own` uses rokast's own sender, which can send a keyframe when the TV asks, change the bitrate while it runs, send lost packets again and send LPCM sound. Needs a build with `--features own-sender`; otherwise `ffmpeg` is used ([plan](plan-own-sender.md)) |
 | `ENCODER` | `auto` | `auto`, `h264_nvenc`, `h264_vaapi`, `libx264` or `libopenh264` (Fedora's `ffmpeg-free`) |
 | `VAAPI_DEVICE` | `auto` | GPU for `h264_vaapi`: `auto` tries each `/dev/dri/renderD*` and uses the first that encodes (`rokast doctor` names it); or one node, e.g. `/dev/dri/renderD129` |
 | `AUDIO` | `tv` | Where the sound goes (see [Sound](#sound)): `tv` (only the TV; `1` means the same), `both` (TV and this computer), `off`, `app:<name>` (one app only), `device:<output>` (what plays on that output) |
@@ -62,7 +65,7 @@ file.
 | `UPDATE_CHANNEL` | `stable` | Which releases `rokast update` and the update notice look at: `stable`, `beta` (also beta and rc pre-releases) or `alpha` (everything). `rokast update --channel NAME` sets it |
 | `AUTO_UPDATE` | `0` | `1`: the desktop app installs a new release by itself when it starts (`rokast update --auto`), only for installs made by `scripts/install` and never while mirroring |
 
-Every key can also be set as an environment variable, e.g. `BITRATE=12M scripts/rokast start`.
+Every key can also be set as an environment variable, e.g. `BITRATE=8M scripts/rokast start`.
 
 ## Over the home network
 

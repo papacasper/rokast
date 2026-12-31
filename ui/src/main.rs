@@ -11,8 +11,10 @@ mod fit;
 mod keep;
 use fit::row;
 mod mac;
+mod report;
 mod shared;
 mod sound;
+mod tools;
 mod tray;
 mod update;
 
@@ -49,14 +51,15 @@ struct Tv {
 const KOFI: &str = "https://ko-fi.com/papacasper";
 
 /// Shown under a failure: what to send along when asking for help.
-const HELP: &str = "Still stuck? In a terminal run `rokast doctor --report` and attach what it prints to a new issue \
-                    at github.com/papacasper/rokast/issues.";
+const HELP: &str = "Open Help & tools and press Check my computer. Still stuck? Press Report, next to Details, and \
+                    attach what it saves to a new issue at github.com/papacasper/rokast/issues.";
 
 enum Ev {
     Tvs(Result<Vec<Tv>, String>),
     DefaultName(String),
     Line(String),
     Exit(i32),
+    Report(String),
 }
 
 struct Ui {
@@ -75,6 +78,7 @@ struct Ui {
     detail: gtk::Label,
     spinner: gtk::Spinner,
     button: gtk::Button,
+    report: gtk::Button,
     log: gtk::TextView,
     tray: Option<ksni::blocking::Handle<tray::Tray>>,
 }
@@ -86,6 +90,8 @@ struct State {
     stopping: bool,
     confirm: Option<gtk::Window>, // "Keep this screen?"
     quit_after: bool,
+    /// A report or a Help & tools command is running: no mirror may start under it.
+    busy: tools::Busy,
     last_error: Option<String>,
     /// The settings the window was filled with (or last started with), to tell what was changed in the app.
     loaded: Prefs,
@@ -108,6 +114,8 @@ fn build(app: &gtk::Application) {
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Search for TVs again"));
     header.pack_start(&refresh);
+    let help = gtk::Button::with_label("Help & tools");
+    header.pack_start(&help);
 
     let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
     root.set_margin_top(18);
@@ -208,7 +216,14 @@ fn build(app: &gtk::Application) {
     let scroll = gtk::ScrolledWindow::builder().child(&log).min_content_height(160).vexpand(true).build();
     let expander = gtk::Expander::new(Some("Details"));
     expander.set_child(Some(&scroll));
-    root.append(&expander);
+    expander.set_hexpand(true);
+    let report = gtk::Button::with_label("Report");
+    report.set_valign(gtk::Align::Start);
+    report.set_tooltip_text(Some("Check this computer and save a report for a bug (stop mirroring first)"));
+    let details = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    details.append(&expander);
+    details.append(&report);
+    root.append(&details);
     // Free and unlocked: this is only a way to say thanks. Opens in the browser, never inside the app.
     let kofi = gtk::LinkButton::with_label(KOFI, "Enjoying rokast? Buy me a coffee on Ko-fi");
     kofi.add_css_class("dim-label");
@@ -238,7 +253,7 @@ fn build(app: &gtk::Application) {
     update::spawn(&root, &status, tray.clone());
 
     let ui = Rc::new(Ui {
-        window, tv_model, tv_drop, monitor, refresh, res_drop, rate_drop, sound, screen, name, mac, title, detail, spinner, button, log, tray,
+        window, tv_model, tv_drop, monitor, refresh, res_drop, rate_drop, sound, screen, name, mac, title, detail, spinner, button, report, log, tray,
     });
     let st = Rc::new(RefCell::new(State { loaded: prefs.clone(), ..State::default() }));
     let (tx, rx) = async_channel::unbounded::<Ev>();
@@ -295,6 +310,14 @@ fn build(app: &gtk::Application) {
                 start(&ui2, &st, &tx);
             }
         });
+    }
+    {
+        let (ui2, st) = (ui.clone(), st.clone());
+        help.connect_clicked(move |_| tools::open(&ui2.window, &ui2.report, st.borrow().busy.clone()));
+    }
+    {
+        let (ui2, st, tx) = (ui.clone(), st.clone(), tx.clone());
+        ui.report.connect_clicked(move |_| make_report(&ui2, &st, &tx));
     }
     {
         let ui2 = ui.clone();
@@ -367,6 +390,7 @@ fn set_running(ui: &Ui, running: bool) {
         w.set_sensitive(!running);
     }
     ui.screen.set_sensitive(!running);
+    ui.report.set_sensitive(!running);
     ui.button.set_label(if running { "Stop mirroring" } else { "Start mirroring" });
     if running {
         ui.button.remove_css_class("suggested-action");
@@ -440,7 +464,25 @@ fn scan_if_mac_changed(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sen
     }
 }
 
+fn make_report(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
+    if st.borrow().child.is_some() || st.borrow().busy.get() {
+        return;
+    }
+    st.borrow().busy.set(true);
+    ui.report.set_sensitive(false);
+    set_status(ui, "Making a report", "This takes a moment. Enter your password if asked.", true);
+    let buf = ui.log.buffer();
+    let log = buf.text(&buf.start_iter(), &buf.end_iter(), false).to_string();
+    let tx = tx.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send_blocking(Ev::Report(report::collect(&log)));
+    });
+}
+
 fn start(ui: &Ui, st: &Rc<RefCell<State>>, tx: &async_channel::Sender<Ev>) {
+    if st.borrow().busy.get() {
+        return set_status(ui, "Still working", "Start again when the report or check is done.", false);
+    }
     if mac::read(&ui.mac.text()) == mac::Typed::Bad {
         return set_status(ui, "Check the MAC address", "The TV's Wi-Fi MAC should look like 4c:50:dd:21:8b:c4.", false);
     }
@@ -573,6 +615,24 @@ fn handle(ui: &Ui, st: &Rc<RefCell<State>>, ev: Ev, preferred: &str) {
         }
         Ev::DefaultName(n) => {
             ui.name.set_placeholder_text(Some(&n));
+        }
+        Ev::Report(text) => {
+            st.borrow().busy.set(false);
+            ui.report.set_sensitive(true);
+            ui.window.clipboard().set_text(&text);
+            set_status(ui, "Report copied", "Read it before you post it. Save it to a file to keep it.", false);
+            let title = ui.title.clone();
+            let detail = ui.detail.clone();
+            report::save(&ui.window, text, move |res| match res {
+                Ok(path) => {
+                    title.set_text("Report saved");
+                    detail.set_text(&format!("{path}\n\nRead it before you post it."));
+                }
+                Err(e) => {
+                    title.set_text("Couldn't save the report");
+                    detail.set_text(&format!("{e}\n\nIt is still on the clipboard."));
+                }
+            });
         }
         Ev::Tvs(Err(e)) => {
             ui.refresh.set_sensitive(true);
