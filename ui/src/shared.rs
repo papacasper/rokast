@@ -29,7 +29,7 @@ pub fn lookup(conf: &str, key: &str) -> Option<String> {
 /// What the file sets replaces the app's remembered choice. A RES or BITRATE the lists don't have gets its own entry
 /// (custom_res, custom_rate) after them, so it is shown and left alone.
 pub fn overlay(p: &mut Prefs, conf: &str) {
-    p.bitrate = if (p.bitrate as usize) < BITRATES.len() { p.bitrate } else { 5 };
+    p.bitrate = if (p.bitrate as usize) < BITRATES.len() { p.bitrate } else { 6 };
     p.res = if (p.res as usize) < RES.len() { p.res } else { 0 };
     for (key, field) in [("TARGET", &mut p.target), ("TV_MAC", &mut p.tv_mac), ("NAME", &mut p.name), ("MONITOR", &mut p.monitor)] {
         if let Some(v) = lookup(conf, key) {
@@ -84,7 +84,7 @@ fn values(p: &Prefs) -> [(&'static str, Option<String>, &'static str); 11] {
         ("TV_MAC", Some(p.tv_mac.clone()), ""),
         ("NAME", Some(p.name.clone()), ""),
         ("MONITOR", Some(p.monitor.clone()), ""),
-        ("BITRATE", Some(rate), "8M"),
+        ("BITRATE", Some(rate), "12M"),
         ("RES", Some(res), RES_DEFAULT),
         ("AUDIO", Some(p.sound.clone()), "tv"),
         ("FIT", Some(fit::value(p.fill).into()), "bars"),

@@ -10,6 +10,7 @@
 | `patched wpa_supplicant missing` | run `scripts/install` (or `scripts/build-supplicant`) |
 | `selftest` FAIL with `h264_vaapi` / `VAAPI` errors | install your GPU's VA-API driver (see [Limitations](compatibility.md)), or set `ENCODER=libx264` |
 | `doctor`: `h264_vaapi CBR encode failed` | the free Intel driver has no CBR. Install `intel-media-va-driver-non-free` (Debian/Ubuntu; the upstream project is intel-media-driver). Until then rokast uses CQP, or libx264 if that also fails |
+| Picture stutters, freezes or falls behind | The stream does not adapt to the link. Lower it from the default `12M`: `BITRATE=8M rokast start`, or less on weak or 2.4 GHz Wi-Fi (the app: the bitrate list). To keep it, set `BITRATE` in `rokast.conf` ([Usage](usage.md#configuration-configrokastrokastconf)) |
 | Picture lags (mouse feels late) | `ROKAST_TIMING=1 rokast start` prints where the time goes (see [Where the delay is](#where-the-delay-is)). `rokast doctor` warns when this computer and the TV's Wi-Fi Direct group are on different channels |
 | `doctor`: supplicant built from an older patch | an upgrade changed the patch; run `scripts/build-supplicant` |
 | `could not join the TV's Wi-Fi Direct group` | TV screen mirroring mode must be Prompt/Always allow; stand closer; retry |
@@ -37,6 +38,36 @@ Seen a few times with the second screen on; the cause is not known yet. To get o
 3. If something is left over (the extra screen, sound, Wi-Fi): `rokast doctor --fix`. A restart also undoes everything.
 
 Please report it, with what you were doing and the output of `rokast doctor --report`.
+
+## What the TV sends back
+
+`ROKAST_RTCP_LOG=1 rokast start` logs what the TV sends to the stream's UDP ports: receiver reports (packets lost,
+jitter), requests to send packets again (NACK) or for a keyframe, and `wfd_idr_request`. rokast acts on none of it;
+it says whether a TV reports anything at all. After 20 seconds with nothing it says that too. It also asks the TV for
+what it declares as `wfd_idr_request_capability` and `wfd_uibc_capability` (two more names in the question rokast
+always asks) and logs the answer, or that there was none. If a TV stops connecting with the switch on, turn it off. A firewall here may drop what the TV sends from a port rokast has not sent to. Needs Linux 5.6 or
+newer.
+
+## What the TV supports
+
+The Wi-Fi Display extensions (Microsoft's
+[MS-WFDPE](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wfdpe/)) let a TV say it has a latency
+mode, a maximum bitrate, more resolutions and so on. rokast does not use them. This asks the TV which it has, so we
+know which are worth adding:
+
+```bash
+ROKAST_WFD_PROBE=1 rokast start
+```
+
+Once the picture plays, rokast asks about each parameter in turn and logs the answers. It only logs them: the
+format, the sound and the picture stay as they were. Wait for `wfd probe: done` (usually a few seconds; longer if
+the TV is slow to answer), then stop as usual.
+
+Send back every line that starts with `wfd probe:`, the `wfd: sink caps` line, and the TV's model and software
+version. `intel_friendly_name` is the name you gave the TV; remove it first if you don't want to share it.
+
+A TV that doesn't know a name should leave it out of its answer. If yours drops the session instead, the log names the
+parameter it was being asked about: send that line, and run without the variable.
 
 ## Where the delay is
 
