@@ -186,6 +186,12 @@ either side, ends the mirroring.
 - Nothing is encrypted. MS-MICE has an optional encryption, which rokast does not do.
 - Our side is opened before the TV hears of it, and rokast never connects to port 7250 just to look: a connection closed
   without a message upset the next session on a TCL 75R635.
+- Now and then the TV takes the stream and stays black. rokast asks the TV's own media player about once a second for
+  12 seconds, a little longer when an answer is late (`/query/media-player` on port 8060,
+  `src/rokast-core/src/playing.rs`). If the player never moved, and each answer of the last 6 seconds was clear and came
+  at once (state `buffer`, or `play` at a position that stands, at 0 or a little above), the session starts over, once.
+  Otherwise nothing happens. Over Wi-Fi Direct rokast does not look. This only recovers: why the TV stays black is not
+  known.
 
 ## 6. The wpa_supplicant patch
 
