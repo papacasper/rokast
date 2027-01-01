@@ -43,6 +43,10 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   is black too, it says so and goes on.
 - **A Report button in the app, next to Details.** It runs `rokast doctor --report`, adds the log of the last mirror,
   hides MAC addresses, copies the text and asks where to save it. Nothing is sent anywhere.
+- **New setting `SKIP_FIRST_SOUND=1`, off by default, for a TV that sometimes stays black at the start.** It leaves out the
+  first 0.2 seconds of the sound in a new session, to give the picture a chance to start first. On one Roku TV fewer
+  starts stayed black with it, and why is not known. That TV also restarted itself during a few starts with builds that
+  did this, and it isn't known whether that has to do with it. It needs AAC sound and ffmpeg 5.0 or newer.
 
 ## 0.10.1-alpha.10
 

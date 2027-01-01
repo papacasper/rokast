@@ -70,6 +70,8 @@ enum Told {
     PlaysOn,
     /// Plays for longer than the "keep this screen?" countdown.
     PlaysLong,
+    /// Plays, pauses, plays on, and then ends the mirroring.
+    PausesOnce,
     /// This TV is 127.0.0.2, and another computer (127.0.0.1) comes in its place; then it refuses.
     AnotherComes,
     /// Takes the stream, and its player stays at 0; asked again it plays.
@@ -201,7 +203,14 @@ fn mice(mut c: TcpStream, told: Told, heard: &Arc<Mutex<Vec<u8>>>) {
             if told == Told::PlaysOn {
                 std::thread::sleep(Duration::from_secs(30));
             }
-            if told == Told::PlaysAndEnds {
+            if told == Told::PausesOnce {
+                for (cseq, what) in [(4, "PAUSE"), (5, "PLAY")] {
+                    let url = "rtsp://x/wfd1.0/streamid=0";
+                    write!(&playing, "{what} {url} RTSP/1.0\r\nCSeq: {cseq}\r\n\r\n").unwrap();
+                    std::thread::sleep(Duration::from_millis(1000));
+                }
+            }
+            if matches!(told, Told::PlaysAndEnds | Told::PausesOnce) {
                 tv.write_all(&stop).unwrap();
                 std::thread::sleep(Duration::from_secs(3)); // the picture's own connection stays open
             }
@@ -267,22 +276,39 @@ struct Ran {
     ok: bool,
     sudo: String,
     heard: Vec<u8>,
+    streams: String, // the arguments of each ffmpeg that sent to the TV, a line each
+    asked: bool,     // was ffmpeg asked whether it can leave out the first sound?
 }
 
 /// Starts rokast, in a home of its own with the stand-ins.
 fn begin(args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
+    begin_with("AUDIO=off", "an option of the future", args, link, iw)
+}
+
+/// With the lines `sound` in rokast.conf, and an ffmpeg that ends with an error when `refused` is among its arguments.
+fn begin_with(sound: &str, refused: &str, args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
     let t = tempfile::tempdir().unwrap();
-    let ffmpeg = "#!/bin/sh\ncase \"$*\" in *rtp:*) echo $$ > \"$HOME/ffmpeg.pid\"; exec sleep 60 ;; esac\n";
+    let sends = "*rtp:*) echo $$ > \"$HOME/ffmpeg.pid\"; echo \"$*\" >> \"$HOME/streams\"; exec sleep 60 ;;";
+    let asks = "*f=null:bsfs/a*) : > \"$HOME/asked\" ;;";
+    let ffmpeg =
+        &format!("#!/bin/sh\ncase \"$*\" in {asks} esac\ncase \"$*\" in *'{refused}'*) exit 1 ;; {sends} esac\n");
+    let pactl = "#!/bin/sh\necho speaker\n";
     let xrandr = "#!/bin/sh\necho ' 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1'\n";
-    for (name, text) in
-        [("ip", IP), ("sudo", SUDO), ("iw", iw), ("nmcli", NO_WIFI), ("ffmpeg", ffmpeg), ("xrandr", xrandr)]
-    {
+    for (name, text) in [
+        ("ip", IP),
+        ("sudo", SUDO),
+        ("iw", iw),
+        ("nmcli", NO_WIFI),
+        ("ffmpeg", ffmpeg),
+        ("xrandr", xrandr),
+        ("pactl", pactl),
+    ] {
         let path = t.path().join(name);
         std::fs::write(&path, text).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let link = if link == NOT_SET { String::new() } else { format!("LINK={link}\n") };
-    let conf = format!("{link}CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\nAUDIO=off\nNAME=laptop\n");
+    let conf = format!("{link}CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\n{sound}\nNAME=laptop\n");
     std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
     let rokast = Command::new(env!("CARGO_BIN_EXE_rokast"))
         .args(args)
@@ -302,7 +328,14 @@ fn begin(args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
 
 /// Runs rokast to its end.
 fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
-    let (mut rokast, t) = begin(args, link, iw);
+    to_its_end(begin(args, link, iw), tv)
+}
+
+fn rokast_with(sound: &str, refused: &str, args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
+    to_its_end(begin_with(sound, refused, args, link, iw), tv)
+}
+
+fn to_its_end((mut rokast, t): (Child, tempfile::TempDir), tv: Tv) -> Ran {
     let mut said = String::new();
     rokast.stdout.take().unwrap().read_to_string(&mut said).unwrap();
     rokast.stderr.take().unwrap().read_to_string(&mut said).unwrap();
@@ -312,7 +345,8 @@ fn rokast(args: &[&str], tv: Tv, link: &str, iw: &str) -> Ran {
         th.join().unwrap();
     }
     let heard = tv.heard.lock().unwrap().clone();
-    Ran { said, ok, sudo: std::fs::read_to_string(t.path().join("sudo.log")).unwrap_or_default(), heard }
+    let file = |name: &str| std::fs::read_to_string(t.path().join(name)).unwrap_or_default();
+    Ran { said, ok, sudo: file("sudo.log"), heard, streams: file("streams"), asked: t.path().join("asked").exists() }
 }
 
 const START: [&str; 2] = ["start", "Den"];
@@ -384,6 +418,39 @@ fn a_tv_that_refuses_or_ends_it() {
     assert_eq!(r.heard, [1, 2]);
     let r = rokast(&START, tv(Told::PlaysAndEnds, WIFI_MAC), "lan", NO_WIFI);
     assert!(r.ok && r.said.contains("\nthe TV ended the mirroring\n"), "{}", r.said);
+}
+
+/// With `SKIP_FIRST_SOUND=1` the first sound is left out at the start of a session, and not when it plays on. An ffmpeg
+/// that can't do it (before 5.0) streams all the same, and rokast says so. Without the setting ffmpeg is not even asked.
+#[test]
+fn the_first_sound_is_left_out_once_if_asked_and_if_ffmpeg_can() {
+    let (able, old, says) =
+        ("an option of the future", "bsfs/a", "\naudio: SKIP_FIRST_SOUND=1 does nothing with this ffmpeg");
+    for (setting, refused, expected) in [
+        ("SKIP_FIRST_SOUND=1", able, [true, false]),
+        ("SKIP_FIRST_SOUND=1", old, [false, false]),
+        ("SKIP_FIRST_SOUND=0", able, [false, false]),
+        ("", able, [false, false]),
+    ] {
+        let sound = format!("AUDIO=both\n{setting}");
+        let r = rokast_with(&sound, refused, &START, tv(Told::PausesOnce, WIFI_MAC), "lan", NO_WIFI);
+        assert!(r.ok && r.said.contains("\nwfd: the TV paused"), "{}", r.said);
+        let left_out: Vec<bool> =
+            r.streams.lines().map(|l| l.contains(":bsfs/a=noise=drop=not(floor(n/9)):")).collect();
+        assert_eq!(left_out, expected, "{setting}\n{}\n{}", r.streams, r.said);
+        assert_eq!(r.said.contains(says), refused == old, "{setting}\n{}", r.said);
+        assert_eq!(r.asked, setting.ends_with('1'), "{setting}: a question costs time");
+    }
+}
+
+#[test]
+fn a_wrong_skip_first_sound_ends_before_the_tv_is_asked() {
+    let wrong = "AUDIO=both\nSKIP_FIRST_SOUND=yes";
+    let r = rokast_with(wrong, "-", &START, tv(Told::Plays, WIFI_MAC), "lan", NO_WIFI);
+    assert!(!r.ok && r.said.contains("SKIP_FIRST_SOUND must be 0 or 1 (got 'yes')"), "{}", r.said);
+    assert_eq!(r.heard, [0u8; 0], "nothing on port 7250");
+    let r = rokast_with(wrong, "-", &["doctor"], tv(Told::Plays, WIFI_MAC), "lan", NO_WIFI);
+    assert!(r.said.contains("\nFAIL  SKIP_FIRST_SOUND setting  (SKIP_FIRST_SOUND must be 0 or 1 "), "{}", r.said);
 }
 
 #[test]

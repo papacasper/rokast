@@ -504,7 +504,7 @@ struct Ended {
     reads: u32,
 }
 
-/// The capture of a live session: the running pipeline and what it takes to start it again.
+/// The capture of a live session: the running pipeline and what it takes to start it again (`cmd`: see `resumed`).
 pub struct Capture {
     pipeline: Pipeline,
     cmd: Vec<String>,
@@ -534,6 +534,7 @@ impl Capture {
         node: Option<u32>,
     ) -> std::io::Result<Self> {
         let pipeline = start(&cmd, display, env, feeder.as_ref().map(|(argv, fd)| (argv.as_slice(), *fd)))?;
+        let cmd = resumed(cmd);
         let mut node = node.map(NodeSize::new);
         Ok(Capture {
             pipeline,
@@ -704,6 +705,7 @@ pub struct Opts {
     pub audio_delay_ms: i32,     // AUDIO_DELAY: negative plays the sound earlier
     pub source: String,          // "x11" | "raw" (I420 frames on stdin: the Wayland path)
     pub old_ffmpeg: bool,        // ffmpeg before 5.1: no -fps_mode, use -vsync (see has_fps_mode)
+    pub drops_sound: bool,       // leave out the first packets of the sound (SKIP_FIRST_SOUND, see drops_sound)
     pub input_queue: bool,       // ffmpeg takes -thread_queue_size on an input (not 9.1: see input_queue_ok)
     pub out: Option<String>,     // MPEG-TS file instead of RTP (selftest)
     pub seconds: Option<u32>,
@@ -724,6 +726,7 @@ impl Default for Opts {
             audio_delay_ms: 0,
             source: "x11".into(),
             old_ffmpeg: false,
+            drops_sound: false,
             input_queue: true,
             out: None,
             seconds: None,
@@ -751,6 +754,36 @@ pub fn input_queue_ok() -> bool {
     let rest = ["-i", "nullsrc=s=16x16:d=0.1", "-frames:v", "1", "-f", "null", "-"];
     let all: Vec<&str> = argv.iter().chain(rest.iter()).copied().collect();
     proc::run(&all, &[], Duration::from_secs(20)).is_some_and(|o| o.ok())
+}
+
+/// The start of the output for ffmpeg's `tee` with one output, which leaves out the first `frames` packets of the sound.
+/// They go after ffmpeg has put picture and sound in order, so that each picture still leaves in its turn; a filter
+/// before that (`-bsf:a`) holds the first pictures back, and they leave all at once. Here the smallest
+/// `max_interleave_delta` is safe, because the packets are in order already.
+fn without_first_sound(frames: u32, format: &str) -> String {
+    let rest = "max_interleave_delta=1:max_delay=0:flush_packets=1";
+    format!("[f={format}:bsfs/a=noise=drop=not(floor(n/{frames})):{rest}]")
+}
+
+/// Can this ffmpeg leave out the first packets of the sound (`build_cmd`)? The filter's `drop` came with ffmpeg 5.0
+/// (Ubuntu 22.04 has 4.4), and a build may lack the filter or `tee`, so a tiny run decides. Anything but a clean run
+/// counts as no: the sound then begins where it always did.
+pub fn drops_sound() -> bool {
+    let argv = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-f", "lavfi", "-i", "anullsrc"];
+    let out = without_first_sound(1, "null") + "-";
+    let rest = ["-t", "0.1", "-map", "0:a", "-c:a", "aac", "-f", "tee", &out];
+    let all: Vec<&str> = argv.iter().chain(rest.iter()).copied().collect();
+    proc::run(&all, &[], Duration::from_secs(20)).is_some_and(|o| o.ok())
+}
+
+/// `cmd` for a stream that goes on in the same TV session (PLAY after a PAUSE, a capture that is started again): the
+/// TV shows a picture already, so nothing of the sound is left out.
+pub fn resumed(mut cmd: Vec<String>) -> Vec<String> {
+    if let Some(i) = cmd.iter().position(|a| a == "tee") {
+        cmd[i] = "rtp_mpegts".into();
+        cmd[i + 1] = cmd[i + 1].split(']').next_back().unwrap_or_default().into();
+    }
+    cmd
 }
 
 fn help_has_option(help: &str, name: &str) -> bool {
@@ -991,16 +1024,26 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         // the MPEG-TS muxer inside rtp_mpegts takes its options only this way
         let ts = format!("mpegts_transport_stream_id={TS_ID}:mpegts_pmt_start_pid={PMT_PID}");
         add(&["-mpegts_muxer_options", &ts]);
+        // `tee` hands on only what stands in its brackets, where each ":" of a value is escaped twice
+        let mut format = format!("rtp_mpegts:mpegts_muxer_options={}", ts.replace(':', r"\\:"));
         // 12 bytes of RTP header and seven TS packets of 188
         let pkt = 12 + RTP_PAYLOAD;
         if n.ssrc != 0 {
-            add(&["-rtp_muxer_options", &format!("ssrc={}", n.ssrc)]);
+            let ssrc = format!("ssrc={}", n.ssrc);
+            add(&["-rtp_muxer_options", &ssrc]);
+            format += &format!(":rtp_muxer_options={ssrc}");
         }
-        add(&[
-            "-f",
-            "rtp_mpegts",
-            &format!("rtp://{ip}:{}?localport={lp}&pkt_size={pkt}&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port),
-        ]);
+        let url = format!("rtp://{ip}:{}?localport={lp}&pkt_size={pkt}&buffer_size={RTP_BUFFER_BYTES}", n.rtp_port);
+        // ffmpeg stamps the first sound a little before the first picture, and now and then a TV then stays dark. With
+        // SKIP_FIRST_SOUND=1 the first 9 AAC frames (192 ms) are left out, so that the picture begins first. On a very
+        // busy computer the sound can still be first. No stamp moves. Only at the start of a TV session: see `resumed`.
+        let early = (192 - o.audio_delay_ms).max(0) as f64;
+        let frames = (early * 48.0 / 1024.0).ceil() as u32;
+        if o.monitor.is_some() && n.audio == "AAC" && o.drops_sound && frames > 0 {
+            add(&["-f", "tee", &(without_first_sound(frames, &format) + &url)]);
+        } else {
+            add(&["-f", "rtp_mpegts", &url]);
+        }
     }
     cmd
 }

@@ -252,6 +252,7 @@ pub fn run(
         audio_delay_ms: conf::audio_delay(&conf["AUDIO_DELAY"])?,
         source: if cast.is_some() { "raw" } else { "x11" }.into(),
         old_ffmpeg: !capture::has_fps_mode(),
+        drops_sound: false, // for the TV's sake, and there is none
         input_queue: capture::input_queue_ok(),
         out: Some(out.clone()),
         seconds: Some(seconds),

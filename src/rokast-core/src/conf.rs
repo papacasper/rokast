@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub type Conf = BTreeMap<String, String>;
 
-pub const DEFAULTS: [(&str, &str); 21] = [
+pub const DEFAULTS: [(&str, &str); 22] = [
     ("TARGET", ""),
     ("TV_MAC", ""),
     ("LINK", "direct"),
@@ -23,6 +23,7 @@ pub const DEFAULTS: [(&str, &str); 21] = [
     ("FIT", "bars"),
     ("FPS", "tv"),
     ("AUDIO_DELAY", "0"),
+    ("SKIP_FIRST_SOUND", "0"),
     ("SCREEN", "mirror"),
     ("EXTEND_SIDE", "right"),
     ("CHECK_UPDATES", "1"),
@@ -88,6 +89,15 @@ pub fn audio_delay(value: &str) -> Result<i32, String> {
     }
 }
 
+/// SKIP_FIRST_SOUND: 1 leaves out the first sound of a TV session: the picture gets a chance to start first. Empty means 0.
+pub fn skip_first_sound(value: &str) -> Result<bool, String> {
+    match value.trim() {
+        "" | "0" => Ok(false),
+        "1" => Ok(true),
+        other => Err(format!("SKIP_FIRST_SOUND must be 0 or 1 (got {})", repr(other))),
+    }
+}
+
 /// BITRATE as ffmpeg reads it: 8M, 6000k or 8000000, from 100k to 100M. ffmpeg itself takes 0 and 200M, and says no to
 /// a word only when the stream starts.
 pub fn check_bitrate(value: &str) -> Result<(), String> {
@@ -136,6 +146,13 @@ mod tests {
         assert_eq!(audio_delay("2000"), Ok(2000));
         assert_eq!(audio_delay("3000"), Err("AUDIO_DELAY must be milliseconds from -2000 to 2000 (got '3000')".into()));
         assert!(audio_delay("0.2").is_err());
+    }
+
+    #[test]
+    fn the_first_sound_is_kept_unless_asked() {
+        assert_eq!(parse(None, &Env::new())["SKIP_FIRST_SOUND"], "0");
+        assert_eq!(["", "0", " 1 "].map(skip_first_sound), [Ok(false), Ok(false), Ok(true)]);
+        assert_eq!(skip_first_sound("yes"), Err("SKIP_FIRST_SOUND must be 0 or 1 (got 'yes')".into()));
     }
 
     #[test]
