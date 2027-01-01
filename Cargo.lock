@@ -772,7 +772,7 @@ dependencies = [
 
 [[package]]
 name = "rokast"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "libc",
  "rokast-core",
@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "rokast-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "flate2",
  "libc",
