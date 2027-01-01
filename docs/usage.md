@@ -58,6 +58,7 @@ file.
 | `FIT` | `bars` | How the picture fits the TV (see [Picture size](#picture-size)): `bars` (scaled in, black bars when the shapes differ) or `match` (this computer's screen takes the TV's size while mirroring; X11 only) |
 | `FPS` | `tv` | Frames a second (see [Smooth motion](#smooth-motion)): `tv` (what the TV asks for, 30 at HD on Roku TVs) or `60` |
 | `AUDIO_DELAY` | `0` | Shift the TV's sound by this many milliseconds (see [Sound](#sound)): negative plays it earlier, e.g. `-200` when the picture comes before the sound |
+| `SKIP_FIRST_SOUND` | `0` | `1`: leave out the first 0.2 seconds of the TV's sound, for a TV that sometimes stays black at the start (see [Sound](#sound)). Does nothing with `SENDER=own` |
 | `SCREEN` | `mirror` | `mirror` (the TV shows this screen) or `extend` (the TV is a second screen; see [Second screen](second-screen.md#second-screen); X11, GNOME and KDE (untested)) |
 | `EXTEND_SIDE` | `right` | Where the second screen sits: `right`, `left`, `above` or `below` |
 | `DISPLAY` | `:0` | X display to capture (X11 only) |
@@ -128,6 +129,14 @@ as in mpv: `AUDIO_DELAY=-200` plays the sound 200 ms earlier, a positive number 
 steps of 50 to 100 and restart mirroring each time (`AUDIO_DELAY=-200 rokast start` tries one without editing the file).
 The app's **Sound timing** slider does the same from −500 to 500 ms (slide left when the picture comes first); until
 you move it, the app uses the file's value.
+
+**If the TV sometimes stays black at the start** while rokast says `streaming`, try `SKIP_FIRST_SOUND=1`. It leaves out
+the first sound of a session, to give the picture a chance to start first. You don't hear that part: 192 ms with 48 kHz AAC
+sound and the default `AUDIO_DELAY`. The sound after it keeps its place, so this is no lasting delay. A start takes a
+little longer. On one Roku TV fewer starts stayed black with it, and why is not known. It is off by default because that TV
+also restarted itself during a few starts with builds that did this, and it isn't known whether that has to do with it. It
+needs AAC sound (rokast picks it when the TV offers it) and ffmpeg 5.0 or newer (`rokast start` says when yours can't do
+it), and it does nothing with `SENDER=own` or with an `AUDIO_DELAY` of 192 or more.
 
 **Least delay with sound on:** `AUDIO_DELAY=150` (in the app: Sound timing +150 ms). The sound reaches rokast about
 110 ms after the picture, and the picture waits for it; playing the sound 150 ms later ends the wait (measured:

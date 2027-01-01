@@ -92,6 +92,23 @@ fn test_rtp_output_and_profile() {
     let later = Opts { audio_delay_ms: 150, ..o };
     let cmd = build_cmd(&neg(1920, 1080, 30, "high"), Some("192.168.49.2"), Some(22222), &later);
     assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0,asetpts=PTS+0.150/TB");
+    // as many frames as it takes for the sound to begin after the picture, whatever AUDIO_DELAY is, if ffmpeg can do it
+    let left_out = |monitor: Option<&str>, ms: i32, drops_sound: bool, audio: &str| {
+        let mut n = neg(1920, 1080, 30, "high");
+        n.audio = audio.into();
+        let o = Opts { monitor: monitor.map(Into::into), audio_delay_ms: ms, drops_sound, ..Opts::default() };
+        let cmd = build_cmd(&n, Some("192.168.49.2"), Some(22222), &o);
+        cmd.iter().position(|a| a == "tee").map(|i| cmd[i + 1].clone())
+    };
+    let dropped = |ms: i32, drops_sound: bool, audio: &str| left_out(Some("m.monitor"), ms, drops_sound, audio);
+    for (ms, frames) in [(0, 9), (-200, 19), (150, 2)] {
+        let ts = r"mpegts_transport_stream_id=19271\\:mpegts_pmt_start_pid=256";
+        let bsf = format!("mpegts_muxer_options={ts}:bsfs/a=noise=drop=not(floor(n/{frames}))");
+        let out = format!("[f=rtp_mpegts:{bsf}:max_interleave_delta=1:max_delay=0:flush_packets=1]rtp://192.168.49.2:");
+        assert!(dropped(ms, true, "AAC").unwrap().starts_with(&out));
+    }
+    assert_eq!([dropped(200, true, "AAC"), dropped(0, false, "AAC"), dropped(0, true, "LPCM")], [None, None, None]);
+    assert_eq!(left_out(None, 0, true, "AAC"), None); // no sound at all
     assert!(!at(&cmd, "-vf").contains("setpts"));
     assert!(!cmd.iter().any(|a| a == "-itsoffset"));
 }
@@ -501,6 +518,32 @@ fn a_capture_that_ended_is_started_again() {
     }
     assert_eq!(c.check(), Ok(None), "the new capture runs");
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "first\nagain\n");
+}
+
+/// Only the first stream of a TV session leaves out the first sound; one that is started again leaves out nothing.
+#[test]
+fn a_capture_that_is_started_again_keeps_all_of_the_sound() {
+    let n = Negotiated { audio: "AAC".into(), ssrc: 305, ..neg(1280, 720, 30, "high") };
+    let o = Opts { monitor: Some("m.monitor".into()), drops_sound: true, ..Opts::default() };
+    let cmd = build_cmd(&n, Some("192.168.49.2"), Some(22222), &o);
+    let first = cmd[cmd.len() - 1].clone();
+    assert!(first.contains(":rtp_muxer_options=ssrc=305:bsfs/a="), "{first}");
+    assert_eq!(
+        resumed(cmd.clone()),
+        build_cmd(&n, Some("192.168.49.2"), Some(22222), &Opts { drops_sound: false, ..o })
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    // stands for ffmpeg: writes down its last arguments and ends, and with it the capture
+    let mut ff = sh(format!("printf '%s\\n' \"$0 $*\" >> {}; exit 1", out.display()));
+    ff.extend(cmd[cmd.len() - 2..].to_vec());
+    let mut c = Capture::start(ff, ":0", &Env::new(), Some((sh("exec sleep 60".into()), -1)), None).unwrap();
+    next_check(&mut c).unwrap();
+    next_check(&mut c).unwrap();
+    let runs = std::fs::read_to_string(&out).unwrap();
+    let url = resumed(cmd).pop().unwrap();
+    assert!(url.starts_with("rtp://"));
+    assert_eq!(runs.lines().take(2).collect::<Vec<_>>(), [format!("tee {first}"), format!("rtp_mpegts {url}")]);
 }
 
 /// The process that is seen ended first need not be the one that ended the other.
