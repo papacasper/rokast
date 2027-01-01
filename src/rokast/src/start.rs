@@ -1,4 +1,5 @@
 //! `rokast start [name]`: find the TV, join its Wi-Fi Direct group, stream until stopped.
+use crate::keep::{self, Keep, Look};
 use crate::{die, Ctx};
 use rokast_core::audio::{self, Router};
 use rokast_core::capture::{self, Monitor, Opts, Pipeline};
@@ -63,8 +64,17 @@ impl Link for RealLink<'_> {
         // ffmpeg once the TV plays, shared with `poll`, which notices when it exits (it used to freeze the picture)
         let ff: RefCell<Option<Pipeline>> = RefCell::new(None);
         let lost = Cell::new(false);
+        let keep = Keep::default(); // the "keep this screen?" question of SCREEN=extend
         let mut poll = |playing: bool| -> Result<(), Fail> {
             stop::check()?;
+            match keep.look() {
+                Look::Nothing => {}
+                Look::Kept => status("kept", ""),
+                Look::Expired => {
+                    status("error", keep::NOT_KEPT);
+                    return Err(Fail::Stop); // the way out of the session puts the screens back
+                }
+            }
             if let Some(p) = ff.borrow_mut().as_mut() {
                 if let Ok(Some(st)) = p.ffmpeg().try_wait() {
                     lost.set(true); // session.rs joins the TV again: a restarted ffmpeg alone left the Roku silent
@@ -112,6 +122,9 @@ impl Link for RealLink<'_> {
                         }
                         geometry = Some(new);
                         extended = true;
+                        if let Some(line) = keep.ask(env) {
+                            say(&line);
+                        }
                     }
                     Ok(None) => {}
                     Err(e) => say(&format!("extend: mirroring instead: {e}")),

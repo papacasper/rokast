@@ -9,6 +9,18 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
   old session. rokast now asks the TV to end it first (the Wi-Fi Display TEARDOWN trigger, as Android does) and
   waits at most 2 seconds for its answer before it disconnects. Already
   released, from alpha, in 0.9.2-alpha.3.
+
+## 0.10.1
+
+- **Fix: `SCREEN=extend` on X11 could turn every screen black, the laptop's too, until the desktop was restarted**, by
+  adding a video output. That is now off: the second screen is only the basic area (you drag windows onto it).
+  `ROKAST_FORCE_PORT=1` turns the port back on; save your work first. See [second screen](docs/second-screen.md).
+- **New: "Keep this screen?"** On X11 the second screen is removed, and mirroring stops, unless you keep it within 15
+  seconds (the app's button, or Enter in a terminal).
+- This turns off a cause we know of. It does not prove that no computer can show a black screen: if one does, wait 15
+  seconds, and please report it.
+- **Security:** `rustls` updated.
+
 - Docs: a plain list of every command (`docs/commands.md`), screenshots, and a shorter README.
 
 ## 0.10.0

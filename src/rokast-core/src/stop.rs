@@ -30,12 +30,29 @@ extern "C" fn on_signal(_: libc::c_int) {
 
 /// SIGTERM and SIGINT set the flag instead of killing the process.
 pub fn install() {
+    let keep = on_keep as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: the handler only stores to an atomic. Without it SIGUSR1 would end the process.
+    unsafe {
+        libc::signal(libc::SIGUSR1, keep);
+    }
     let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
     // SAFETY: the handler only stores to an atomic, which is async-signal-safe.
     unsafe {
         libc::signal(libc::SIGTERM, handler);
         libc::signal(libc::SIGINT, handler);
     }
+}
+
+/// SIGUSR1: the app's "Keep this screen" button.
+static KEEP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_keep(_: libc::c_int) {
+    KEEP.store(true, Ordering::SeqCst);
+}
+
+/// Whether SIGUSR1 came since the last call.
+pub fn take_keep() -> bool {
+    KEEP.swap(false, Ordering::SeqCst)
 }
 
 pub fn stopped() -> bool {
