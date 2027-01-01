@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.11.0-alpha.1
 
 - **Experimental: rokast's own sender (`SENDER=own`)**, for builds with `--features own-sender` (GStreamer). It
   captures and encodes in rokast's own process, so it can make a keyframe when the TV asks, lower and raise the bitrate
