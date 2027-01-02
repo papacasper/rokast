@@ -19,7 +19,10 @@ there, which is not a fault. `rokast doctor --report` adds it to a full hardware
 | Wayland, KDE portal | needs a report | Plasma 6 share dialog opens and is answered in CI, but KWin screencasts only with OpenGL compositing, which needs a GPU the CI runners lack; please [report](https://github.com/papacasper/rokast/issues/new/choose) how it goes |
 | FreeBSD, X11, over the home network | needs a report | picture and sound on FreeBSD 14.5 with one Roku TV and on 15.2 against a simulated one, both in a virtual machine ([FreeBSD](freebsd.md)) |
 | VAAPI (AMD) | untested | |
-| Full mirror on another Wi-Fi chip | untested | |
+| Full mirror on another Wi-Fi chip (Intel AX201) | works; some starts with sound stay black ([#79](https://github.com/papacasper/rokast/issues/79)) | TCL 75R635 (Roku OS 16.0.4); Arch Linux, Hyprland, ThinkPad T14s Gen 2i ([#80](https://github.com/papacasper/rokast/issues/80)) |
+| Full mirror on another Wi-Fi chip (Qualcomm WCN785x) | works after two Fedora setup steps ([troubleshooting](troubleshooting.md)); the first join sometimes fails and is retried | ELEPHAS H211 Roku projector; Fedora 43, XFCE on X11 ([#74](https://github.com/papacasper/rokast/issues/74)) |
+| Over the home network (`LINK=lan`) | works; same black starts as above | TCL 75R635; Arch Linux, X11 and Wayland ([#80](https://github.com/papacasper/rokast/issues/80)) |
+| Second screen (`SCREEN=extend`), X11, AMD | works: a real second screen (Secure Boot off) | Fedora 43, XFCE, Radeon 740M ([#74](https://github.com/papacasper/rokast/issues/74)) |
 
 It should work on any Roku device that accepts screen mirroring from Android phones, and on any
 Linux machine whose Wi-Fi chip supports P2P-client mode (`iw list` shows `P2P-client` under

@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network. FreeBSD has no Wi-Fi Direct,
+  so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network unencrypted, and that is
+  never chosen by itself. The sound comes from the loopback device of `virtual_oss`; where that is missing, the picture
+  goes without sound, and `rokast doctor` and `rokast audio` say what to do. See `docs/freebsd.md`. Nothing changes on Linux.
+
 ## 0.11.0-alpha.1
 
 - **Experimental: rokast's own sender (`SENDER=own`)**, for builds with `--features own-sender` (GStreamer). It
@@ -36,10 +43,6 @@ Each `## <version>` section becomes the GitHub release notes for that tag (see `
 - **Diagnostic: `ROKAST_WFD_PROBE=1 rokast start` logs which Wi-Fi Display extensions the TV has.** Off by default.
   Once the picture plays it asks the TV about each one and logs the answer; nothing about the stream changes. See
   "What the TV supports" in `docs/troubleshooting.md`.
-- **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network. FreeBSD has no Wi-Fi Direct,
-  so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network unencrypted, and that is
-  never chosen by itself. The sound comes from the loopback device of `virtual_oss`; where that is missing, the picture
-  goes without sound, and `rokast doctor` and `rokast audio` say what to do. See `docs/freebsd.md`. Nothing changes on Linux.
 - **Help & tools** in the app: check your computer, fix sound and screen, test screen capture, updates and release
   channels, and more settings, without a terminal.
 - **Over the home network (`LINK=lan` or `auto`), a TV that takes the stream and stays black is asked once more.** rokast
