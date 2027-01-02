@@ -2,7 +2,7 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
-## Unreleased
+## 0.11.0-alpha.2
 
 - **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network. FreeBSD has no Wi-Fi Direct,
   so a start asks for `LINK=lan` in `rokast.conf`: picture and sound cross the home network unencrypted, and that is
