@@ -17,6 +17,7 @@ there, which is not a fault. `rokast doctor --report` adds it to a full hardware
 | Desktop app without a tray host | works | same laptop, app on a D-Bus session with no StatusNotifierWatcher |
 | Wayland, GNOME portal | works (CI) | GNOME Shell 49 headless + xdg-desktop-portal-gnome, Fedora 43 (`wayland` workflow: selftest through the real share dialog) |
 | Wayland, KDE portal | needs a report | Plasma 6 share dialog opens and is answered in CI, but KWin screencasts only with OpenGL compositing, which needs a GPU the CI runners lack; please [report](https://github.com/papacasper/rokast/issues/new/choose) how it goes |
+| FreeBSD, X11, over the home network | needs a report | picture and sound on FreeBSD 14.5 with one Roku TV and on 15.2 against a simulated one, both in a virtual machine ([FreeBSD](freebsd.md)) |
 | VAAPI (AMD) | untested | |
 | Full mirror on another Wi-Fi chip | untested | |
 

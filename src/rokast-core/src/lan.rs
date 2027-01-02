@@ -44,6 +44,7 @@ pub fn sh_t(argv: &[&str], check: bool, timeout: Duration, env: &Env) -> Result<
 
 /// The networks (as `prefix_of`) this computer is in, from `ip -o link show up` and `ip -4 -o addr show`: of every
 /// interface with a cable or a Wi-Fi connection and an address. Not of a VPN (no broadcast), nor the loopback.
+#[cfg(any(not(target_os = "freebsd"), test))]
 fn networks_of(links: &str, addrs: &str) -> Vec<String> {
     let up: Vec<&str> = links
         .lines()
@@ -66,6 +67,7 @@ fn networks_of(links: &str, addrs: &str) -> Vec<String> {
 
 /// Where to look for the TV: the Wi-Fi interface's network. With LINK=lan or auto every network this computer is in, also
 /// by cable, and without the control socket, which takes root to find.
+#[cfg(not(target_os = "freebsd"))]
 fn home_nets(link: &str, env: &Env) -> Result<Vec<String>, String> {
     if link == "direct" {
         let wifi = wifi_iface(env).or_else(|e| managed_iface(&sh(&["iw", "dev"], false, env)?).ok_or(e))?;
@@ -74,6 +76,19 @@ fn home_nets(link: &str, env: &Env) -> Result<Vec<String>, String> {
     }
     let links = sh(&["ip", "-o", "link", "show", "up"], true, env)?;
     let nets = networks_of(&links, &sh(&["ip", "-4", "-o", "addr", "show"], true, env)?);
+    if nets.is_empty() {
+        return Err("this computer is in no network (no interface that is up has an IPv4 address)".into());
+    }
+    Ok(nets)
+}
+
+/// The same without `ip`: every network this computer is in, whatever LINK says.
+#[cfg(target_os = "freebsd")]
+fn home_nets(_: &str, _: &Env) -> Result<Vec<String>, String> {
+    let mut nets: Vec<String> = vec![];
+    for i in crate::freebsd::interfaces().map_err(|e| format!("the interfaces: {e}"))?.iter().filter(|i| i.home) {
+        nets.extend(prefix_of(&format!("inet {}/{}", i.addr, i.prefix)).filter(|p| !nets.contains(p)));
+    }
     if nets.is_empty() {
         return Err("this computer is in no network (no interface that is up has an IPv4 address)".into());
     }

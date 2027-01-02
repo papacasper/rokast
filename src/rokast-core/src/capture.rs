@@ -670,6 +670,7 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
                                                // a frame is megabytes and a pipe holds 64 kB by default: the most an unprivileged pipe may be (never fatal)
                                                // SAFETY: fcntl on a pipe fd this process owns.
     let raw = std::os::fd::AsRawFd::as_raw_fd(&out);
+    #[cfg(not(target_os = "freebsd"))] // there a pipe grows by itself and has no size to ask for
     unsafe {
         libc::fcntl(raw, libc::F_SETPIPE_SZ, 1 << 20);
     }
@@ -867,8 +868,17 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         if o.input_queue {
             add(&["-thread_queue_size", "512"]);
         }
-        add(&["-fragment_size", "1920"]);
-        add(&["-f", "pulse", "-i", m]);
+        if crate::oss::is_device(m) {
+            // One clock for the screen and the sound. The device now and then gives its first sound a second
+            // late. ffmpeg then took both to begin at 0 and held x11grab back for the rest of the session: 2 pictures a second.
+            if o.source != "raw" {
+                add(&["-isync", "0"]);
+            }
+            add(&crate::oss::input(m));
+        } else {
+            add(&["-fragment_size", "1920"]);
+            add(&["-f", "pulse", "-i", m]);
+        }
     }
     // Wayland frames are already exactly w x h and letterboxed (wayland::gst_cmd). Scaling them again is a full
     // extra copy on the encode path. x11grab still scales: the monitor is often a different size from the TV.
@@ -996,9 +1006,12 @@ pub fn build_cmd(n: &Negotiated, sink_ip: Option<&str>, server_port: Option<u16>
         // AUDIO_DELAY > 0 (sound later): shift the stamps after aresample. `-itsoffset` on the input did nothing:
         // first_pts=0 starts the sound at 0 again. The sound's stamps trail the picture's by ~110 ms, and the muxer
         // holds each frame until the sound up to it has come; +150 ms ends that wait (measured: 101 -> 19 ms).
+        // virtual_oss leaves out a block of 8 ms when it is late, and async=1 mends that only from 100 ms on: 240 samples
+        // a second (0.5 %) keep the sound with the picture and are not heard.
+        let soft = if monitor.is_some_and(crate::oss::is_device) { 240 } else { 1 };
         let af = match o.audio_delay_ms {
-            d if d > 0 => format!("aresample=async=1:first_pts=0,asetpts=PTS+{}/TB", secs(d)),
-            _ => "aresample=async=1:first_pts=0".to_string(),
+            d if d > 0 => format!("aresample=async={soft}:first_pts=0,asetpts=PTS+{}/TB", secs(d)),
+            _ => format!("aresample=async={soft}:first_pts=0"),
         };
         add(&["-ar", "48000", "-ac", "2", "-af", &af]);
     }

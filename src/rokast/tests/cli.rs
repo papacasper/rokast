@@ -124,11 +124,13 @@ fn hang_up(ignored: bool) -> Option<i32> {
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "waits in `iw`, which the search does not ask there")]
 fn a_closed_terminal_stops_the_session_like_ctrl_c() {
     assert_eq!(hang_up(false), Some(0)); // None: killed by the signal; 101: a panic on the closed output
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "waits in `iw`, which the search does not ask there")]
 fn nohup_still_keeps_the_session_running() {
     assert_eq!(hang_up(true), Some(1)); // it went on, to the ENCODER error
 }
@@ -146,6 +148,24 @@ fn start(home: &Path) -> std::process::Output {
         .env("ENCODER", "libx264")
         .output()
         .unwrap()
+}
+
+/// The way over the home network is not encrypted, so nothing goes there before LINK says so. The search alone would take
+/// seconds.
+#[test]
+#[cfg(target_os = "freebsd")]
+fn nothing_goes_over_the_home_network_unasked() {
+    let t = tempfile::tempdir().unwrap();
+    for conf in ["", "LINK=\n", "LINK=direct\n"] {
+        std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
+        let t0 = std::time::Instant::now();
+        let out = start(t.path());
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(1), "{conf:?}: {said}");
+        assert!(said.contains("status: error") && said.contains("set LINK=lan"), "{conf:?}: {said}");
+        assert!(!said.contains("status: scanning"), "{conf:?}: {said}");
+        assert!(t0.elapsed() < std::time::Duration::from_secs(3), "{conf:?} took {:?}", t0.elapsed());
+    }
 }
 
 #[test]
@@ -171,7 +191,9 @@ fn a_start_that_cannot_lock_says_so_and_goes_on() {
     let said = String::from_utf8_lossy(&out.stdout);
     let lock = t.path().join("rokast/session.lock");
     assert!(said.starts_with(&format!("could not lock {}, going on without: ", lock.display())), "{said}");
-    assert!(said.contains("\nstatus: scanning"), "{said}"); // it ends later, at the TV or ffmpeg it can't find
+    // it ends later, at the TV or ffmpeg it can't find; on FreeBSD at the missing LINK=lan
+    let next = if cfg!(target_os = "freebsd") { "\nstatus: error Wi-Fi Direct" } else { "\nstatus: scanning" };
+    assert!(said.contains(next), "{said}");
     assert!(!said.contains("another rokast session"), "{said}");
 }
 
@@ -275,37 +297,44 @@ wait"#,
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_while_sudo_asks_for_the_password_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_the_password_of_the_search_is_no_error() {
     stop_at_the_password("direct", &["Some TV"], StopComes::Asked);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_the_password_after_the_home_network_does_not_ask_again() {
     stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Asked);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_the_second_password_question_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Again);
     stop_at_the_password("auto", &["--mac", "02:00:00:00:00:01"], StopComes::Again);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_just_before_the_password_is_asked_for_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Before);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_before_the_second_password_question_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Between);
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_before_a_question_with_no_check_in_between_ends_it() {
     stop_at_the_password("direct", &["--mac", "02:00:00:00:00:01"], StopComes::Undo);
 }
@@ -385,12 +414,14 @@ done"#;
 
 /// The clean-up asks for the password once more, and gets its answer.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn the_clean_up_after_a_stop_may_ask_for_the_password() {
     stop_after_the_helper_died("p2p_peers", "with");
 }
 
 /// The search ends with an error, and the question comes after it. The error is said, but nothing is tried again.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_a_question_after_an_error_ends_it_and_the_error_is_said() {
     let said = stop_after_the_helper_died("p2p_peers", "asked");
     assert!(said.contains("\nerror: sudo wpa_cli") && said.contains("p2p_peers: helper exited"), "{said}");
@@ -399,12 +430,14 @@ fn a_stop_at_a_question_after_an_error_ends_it_and_the_error_is_said() {
 
 /// The search goes on without this answer, so the question comes in the middle of it.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_at_a_question_in_the_middle_of_a_join_ends_it() {
     let said = stop_after_the_helper_died("p2p_peer", "asked");
     assert!(!said.contains("status: retrying") && !said.contains("status: error"), "{said}");
 }
 
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "the password is asked for only with Wi-Fi Direct")]
 fn a_stop_between_two_rounds_does_not_join_again() {
     let said = stop_after_the_helper_died("p2p_peers", "next");
     assert!(said.contains("\nstatus: retrying"), "{said}");

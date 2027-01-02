@@ -1,4 +1,4 @@
-//! Where the desktop's sound goes while mirroring (AUDIO=), through pactl.
+//! Where the desktop's sound goes while mirroring (AUDIO=), through pactl (on FreeBSD without it: `oss_source`).
 //!
 //!   tv (= 1, default)  a null sink "rokast" becomes the default output: streams follow it, the TV gets the sound (we
 //!                      record rokast.monitor) and the laptop speakers go quiet
@@ -12,7 +12,7 @@
 //! @DEFAULT_SINK@ if that was the default. What changed is written to $XDG_RUNTIME_DIR/rokast/audio.json first, so
 //! a stop, a SIGTERM or the next start (recover()) puts it back.
 use crate::pyfmt::repr;
-use crate::{update, Env};
+use crate::{oss, update, Env};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
@@ -251,6 +251,18 @@ pub fn recover(env: &Env) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The OSS device that the sound of a mode is recorded from on FreeBSD. One device has the sound of all programs.
+pub fn oss_source(kind: &str, arg: &str) -> Result<String, String> {
+    match kind {
+        "app" => Err(format!("AUDIO=app:{arg}: FreeBSD only gives the sound of all programs together (AUDIO=tv)")),
+        "device" if !arg.starts_with("/dev/") => {
+            Err(format!("AUDIO=device:{arg}: FreeBSD names a sound device by its path (/dev/...)"))
+        }
+        "device" => Ok(arg.into()),
+        _ => Ok(oss::LOOPBACK.into()),
+    }
+}
+
 /// route() once the TV is ready to play (returns the source for ffmpeg, or None), restore() in every exit path.
 /// Both are idempotent.
 pub struct Router {
@@ -272,6 +284,13 @@ impl Router {
 
     pub fn route(&mut self) -> Result<Option<String>, String> {
         if self.source.is_some() || self.kind == "off" {
+            return Ok(self.source.clone());
+        }
+        if cfg!(target_os = "freebsd") {
+            // nothing is moved: what is heard here is up to virtual_oss
+            let dev = oss_source(self.kind, &self.arg)?;
+            oss::listen(&dev).map_err(|lack| lack.why(&dev))?;
+            self.source = Some(dev);
             return Ok(self.source.clone());
         }
         self.source = match self.kind {
@@ -397,6 +416,8 @@ pub fn plain_source(value: &str, env: &Env) -> Result<Option<String>, String> {
     let (kind, arg) = parse_mode(value)?;
     Ok(match kind {
         "off" => None,
+        // nothing to hear: a test without sound
+        _ if cfg!(target_os = "freebsd") => Some(oss_source(kind, &arg)?).filter(|dev| oss::listen(dev).is_ok()),
         "device" => Some(format!("{arg}.monitor")),
         _ => Some(Pactl { env: env.clone() }.default_sink()).filter(|s| !s.is_empty()).map(|s| s + ".monitor"),
     })
@@ -429,6 +450,15 @@ mod tests {
 
     const SPEAKERS: &str = "alsa_output.speakers";
     const HDMI: &str = "alsa_output.hdmi";
+
+    #[test]
+    fn freebsd_has_one_device_for_all_programs() {
+        assert_eq!(oss_source("tv", ""), Ok("/dev/dsp.loop".into()));
+        assert_eq!(oss_source("both", ""), Ok("/dev/dsp.loop".into()));
+        assert_eq!(oss_source("device", "/dev/dsp1"), Ok("/dev/dsp1".into()));
+        assert!(oss_source("device", "alsa_output.hdmi").unwrap_err().contains("/dev/"));
+        assert!(oss_source("app", "mpv").unwrap_err().contains("AUDIO=tv"));
+    }
 
     #[test]
     fn test_parse_mode() {

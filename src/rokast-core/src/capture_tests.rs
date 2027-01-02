@@ -34,7 +34,10 @@ fn the_feeder_gets_the_fd_and_feeds_ffmpeg() {
     let fd = held.as_raw_fd();
     let out = dir.path().join("out");
     let sh = |c: String| vec!["sh".to_string(), "-c".into(), c];
-    let gst = sh(format!("test -e /proc/self/fd/{fd} && echo fd-ok || echo fd-missing"));
+    // FreeBSD has neither /proc nor /dev/fd/N, and its sh knows no descriptor above 9
+    let there =
+        if cfg!(target_os = "freebsd") { format!("bash -c ': <&{fd}'") } else { format!("test -e /proc/self/fd/{fd}") };
+    let gst = sh(format!("{there} && echo fd-ok || echo fd-missing"));
     let ff = sh(format!("cat > {}", out.display()));
     let mut p = start(&ff, ":0", &crate::Env::new(), Some((&gst, fd))).unwrap();
     assert_eq!(p.procs.len(), 2);
@@ -377,6 +380,24 @@ fn ffmpeg91_gets_no_input_queue_option() {
     assert!(!cmd.iter().any(|a| a == "-thread_queue_size"), "{cmd:?}");
     assert_eq!(at(&cmd, "-fragment_size"), "1920");
     assert!(cmd.iter().any(|a| a == "pulse"));
+}
+
+#[test]
+fn a_device_is_recorded_with_oss_on_freebsd_only() {
+    let o = Opts { monitor: Some("/dev/dsp.loop".into()), input_queue: false, ..Opts::default() };
+    let cmd = build_cmd(&neg(1280, 720, 30, "high"), Some("1.2.3.4"), Some(1), &o);
+    let has = |a: &str| cmd.iter().any(|c| c == a);
+    if cfg!(target_os = "freebsd") {
+        assert!(has("oss") && !has("pulse") && !has("-fragment_size"), "{cmd:?}");
+        assert_eq!((at(&cmd, "-sample_rate"), at(&cmd, "-channels")), ("48000", "2"));
+        assert_eq!(at(&cmd, "-af"), "aresample=async=240:first_pts=0");
+        assert_eq!(at(&cmd, "-isync"), "0");
+    } else {
+        assert!(has("pulse") && !has("oss") && !has("-isync"), "{cmd:?}");
+        assert_eq!(at(&cmd, "-fragment_size"), "1920");
+        assert_eq!(at(&cmd, "-af"), "aresample=async=1:first_pts=0");
+    }
+    assert!(has("/dev/dsp.loop") && has("1:a"));
 }
 
 #[test]

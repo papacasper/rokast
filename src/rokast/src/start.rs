@@ -326,7 +326,16 @@ impl Link for RealLink<'_> {
             // route only now: the laptop keeps its sound until the TV actually plays
             // the own sender makes LPCM and, with an encoder for it, AAC; ffmpeg only AAC
             let ours = own.filter(|r| r.aac || n.audio != "AAC");
-            let source = if n.audio == "AAC" || ours.is_some() { router.route()? } else { None };
+            let source = match (n.audio == "AAC" || ours.is_some()).then(|| router.route()) {
+                None => None,
+                Some(Ok(source)) => source,
+                // there sound takes more than a desktop brings along: the picture goes without it
+                Some(Err(why)) if cfg!(target_os = "freebsd") => {
+                    say(&format!("audio: the TV gets no sound: {why}"));
+                    None
+                }
+                Some(Err(e)) => return Err(e),
+            };
             if n.audio != "AAC" && ours.is_none() {
                 say("audio: the TV takes only LPCM, which needs SENDER=own: no sound");
             }

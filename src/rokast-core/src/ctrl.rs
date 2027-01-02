@@ -16,6 +16,9 @@ pub struct Ctl {
 }
 
 pub fn find(env: &Env) -> Result<Ctl, String> {
+    if !crate::WIFI_DIRECT {
+        return Err("Wi-Fi Direct is not available on FreeBSD".into());
+    }
     let listing = sh(&["sudo", "ls", CTRL], true, env).map_err(explain_ctrl)?;
     pick(&listing, |dev| sh(&["sudo", "wpa_cli", "-p", CTRL, "-i", dev, "status"], true, env))
 }

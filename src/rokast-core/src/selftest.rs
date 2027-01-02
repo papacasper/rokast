@@ -337,7 +337,10 @@ pub fn system_info(env: &Env) -> Vec<(String, String)> {
     let or = |s: String, d: &str| if s.is_empty() { d.to_string() } else { s };
     let var = |k: &str| env.get(k).filter(|v| !v.is_empty()).cloned();
     let session = var("XDG_SESSION_TYPE").unwrap_or(if wayland::is_wayland(env) { "wayland" } else { "x11?" }.into());
-    let kernel = fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default();
+    let kernel = match cfg!(target_os = "freebsd") {
+        true => first_line(&["uname", "-r"]).unwrap_or_default(),
+        false => fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default(),
+    };
     [
         ("distro", os_release(Path::new("/etc/os-release"))),
         ("kernel", kernel),

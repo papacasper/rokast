@@ -1,4 +1,5 @@
 //! Router/recover/listing against a fake sound server (the rokast-fake-pactl test binary, linked in as `pactl`).
+#![cfg(not(target_os = "freebsd"))] // `pactl` is not asked there
 use rokast_core::audio::{self, Pactl, Router};
 use rokast_core::Env;
 use serde_json::{json, Value};

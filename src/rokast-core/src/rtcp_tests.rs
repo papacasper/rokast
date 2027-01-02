@@ -38,6 +38,7 @@ fn the_switch_is_off_unless_asked_for() {
 
 /// A real ffmpeg as our child, sending to a pretend TV on this computer, which answers it.
 #[test]
+#[cfg_attr(target_os = "freebsd", ignore = "borrows the sockets with pidfd_getfd, which is not there")]
 fn logs_what_comes_back_to_ffmpegs_ports() {
     let tv = UdpSocket::bind("127.0.0.1:0").unwrap();
     let to = tv.local_addr().unwrap().port();

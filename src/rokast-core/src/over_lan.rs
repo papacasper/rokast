@@ -192,6 +192,10 @@ pub fn route(tv: &str, env: &Env) -> Result<(String, String), String> {
     if tv.is_empty() {
         return Err("the TV was not found on the home network".into());
     }
+    #[cfg(target_os = "freebsd")] // it has no `ip`
+    if let Ok(tv) = tv.parse() {
+        return crate::freebsd::route(tv);
+    }
     let out = sh(&["ip", "-4", "-o", "route", "get", tv], true, env)?;
     parse_route(&out).ok_or_else(|| format!("no route to the TV {tv}"))
 }
@@ -204,16 +208,29 @@ fn parse_open(dump: &str) -> bool {
     })
 }
 
+/// The same from FreeBSD's `ifconfig IFACE`: "status: associated" and "authmode OPEN privacy OFF".
+fn ifconfig_open(out: &str) -> bool {
+    out.lines().any(|l| l.trim() == "status: associated") && out.contains(" privacy OFF")
+}
+
 /// Whether this interface is in a Wi-Fi without encryption, where anybody near could watch the picture. Asked without
 /// sudo; no `iw`, a cable, or an answer we cannot read: no.
 pub fn open_wifi(iface: &str, env: &Env) -> bool {
+    if cfg!(target_os = "freebsd") {
+        return sh(&["ifconfig", iface], false, env).is_ok_and(|out| ifconfig_open(&out));
+    }
     sh(&["iw", "dev", iface, "scan", "dump"], false, env).is_ok_and(|out| parse_open(&out))
 }
 
 /// LINK: `direct` (Wi-Fi Direct), `lan` (the home network) or `auto` (the home network where the TV offers it, else Wi-Fi
-/// Direct).
+/// Direct). Where there is no Wi-Fi Direct, one of the other two has to be set: the home network is not encrypted, so
+/// somebody has to ask for it.
 pub fn parse_link(value: &str) -> Result<&'static str, String> {
     match value.trim() {
+        "" | "direct" if !crate::WIFI_DIRECT => {
+            let how = "set LINK=lan in rokast.conf to mirror over the home network";
+            Err(format!("Wi-Fi Direct is not available on FreeBSD; {how} ({UNENCRYPTED})"))
+        }
         "" | "direct" => Ok("direct"),
         "lan" => Ok("lan"),
         "auto" => Ok("auto"),
@@ -325,7 +342,33 @@ mod tests {
         assert_eq!(parse_route(out), Some(("wlan0".into(), "192.0.2.5".into())));
         assert_eq!(parse_route("unreachable"), None);
         assert!(route("", &Env::new()).unwrap_err().contains("not found"));
-        assert_eq!(["", "direct", "lan", " auto"].map(|l| parse_link(l).unwrap()), ["direct", "direct", "lan", "auto"]);
+        assert_eq!(["lan", " auto"].map(|l| parse_link(l).unwrap()), ["lan", "auto"]);
         assert!(parse_link("wifi").unwrap_err().contains("'wifi'"));
+    }
+
+    #[test]
+    fn the_home_network_is_never_the_default() {
+        let conf = crate::conf::parse(None, &Env::new());
+        assert_eq!(conf["LINK"], "direct");
+        for unset in ["", " ", "direct"] {
+            if cfg!(target_os = "freebsd") {
+                let e = parse_link(unset).unwrap_err();
+                assert!(e.contains("LINK=lan") && e.contains(UNENCRYPTED), "{e}");
+            } else {
+                assert_eq!(parse_link(unset), Ok("direct"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_wifi_on_freebsd() {
+        // put together from ifconfig(8) and its source, not taken from a computer
+        let at = |auth: &str, status: &str| {
+            format!("wlan0: flags=8843<UP> metric 0 mtu 1500\n\tssid Cafe channel 6\n\tauthmode {auth} txpower 30\n\tstatus: {status}\n")
+        };
+        assert!(ifconfig_open(&at("OPEN privacy OFF", "associated")));
+        assert!(!ifconfig_open(&at("WPA2/802.11i privacy ON", "associated")));
+        assert!(!ifconfig_open(&at("OPEN privacy OFF", "no carrier")));
+        assert!(!ifconfig_open("em0: flags=8843<UP> metric 0 mtu 1500\n\tstatus: active\n"));
     }
 }

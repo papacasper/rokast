@@ -25,6 +25,9 @@ fn ufw_enabled(conf: &str) -> bool {
 
 /// The firewall that is on. None: neither, or it can't be told (plain nftables rules, no systemd).
 pub fn active() -> Option<Firewall> {
+    if cfg!(target_os = "freebsd") {
+        return None; // pf and ipfw: only root can ask whether they are on
+    }
     if ufw_enabled(&std::fs::read_to_string("/etc/ufw/ufw.conf").unwrap_or_default()) {
         return Some(Firewall::Ufw);
     }

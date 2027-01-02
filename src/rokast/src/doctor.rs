@@ -4,8 +4,10 @@
 use crate::Ctx;
 use rokast_core::privops::Installed;
 use rokast_core::pyfmt::repr;
+use rokast_core::WIFI_DIRECT;
 use rokast_core::{
-    audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, over_lan, paths, proc, selftest, update, wayland,
+    audio, capture, conf, ctrl, extend, firewall, fit, joinlog, lan, oss, over_lan, paths, proc, selftest, update,
+    wayland,
 };
 use std::path::Path;
 use std::time::Duration;
@@ -30,6 +32,27 @@ impl Checks {
     }
 }
 
+/// No sound is a note, not a failure: the picture goes to the TV without it.
+fn sound_on_freebsd(c: &mut Checks, setting: &str) {
+    let Ok((kind, arg)) = audio::parse_mode(setting) else { return };
+    if kind == "off" {
+        return;
+    }
+    let dev = match audio::oss_source(kind, &arg) {
+        Ok(dev) => dev,
+        Err(e) => return c.chk("AUDIO setting", false, &e),
+    };
+    match oss::listen(&dev) {
+        Ok(()) => c.chk(&format!("sound: recorded from {dev}"), true, ""),
+        Err(lack) => {
+            println!("note  the TV gets no sound: {}", lack.why(&dev));
+            for step in lack.fix(&dev, &oss::Here::look()) {
+                println!("note  to change that, as root: {step}");
+            }
+        }
+    }
+}
+
 pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     let report = args[1..].iter().any(|a| a == "--report");
     let fix = args[1..].iter().any(|a| a == "--fix");
@@ -47,8 +70,13 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         c.chk("LINK setting", false, &e);
         "direct"
     });
-    let direct = link != "lan"; // LINK=lan needs nothing of Wi-Fi Direct: its checks are left out
-    let tools: &[&str] = if direct { &["ffmpeg", "wpa_cli", "dhcpcd", "iw"] } else { &["ffmpeg", "ip"] };
+    // LINK=lan needs nothing of Wi-Fi Direct: its checks are left out
+    let direct = link != "lan" && WIFI_DIRECT;
+    let tools: &[&str] = match direct {
+        true => &["ffmpeg", "wpa_cli", "dhcpcd", "iw"],
+        false if cfg!(target_os = "freebsd") => &["ffmpeg"],
+        false => &["ffmpeg", "ip"],
+    };
     for t in tools {
         c.chk(&format!("{t} installed"), proc::which(t, env).is_some(), "");
     }
@@ -131,6 +159,9 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     if let Err(e) = audio::parse_mode(&conf["AUDIO"]) {
         c.chk("AUDIO setting", false, &e);
     }
+    if cfg!(target_os = "freebsd") {
+        sound_on_freebsd(&mut c, &conf["AUDIO"]);
+    }
     // a running session has a state file too; only a leftover one is a problem
     if audio::state_file(env).exists() && !update::mirroring(env) {
         match fix.then(|| audio::recover(env)) {
@@ -192,7 +223,8 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     if report && !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
         println!("note  the next checks need the admin password: answer the dialog on the desktop (waits 3 minutes)");
     }
-    if direct || conf["SCREEN"] == "extend" {
+    // FreeBSD has only the second screen that xrandr makes, without the helper
+    if direct || (conf["SCREEN"] == "extend" && !cfg!(target_os = "freebsd")) {
         let privs = rokast_core::privops::install_status(env);
         match &privs.helper {
             Some(p) => c.chk(&format!("privileged helper: {}", p.display()), true, ""),
@@ -257,7 +289,12 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         println!("info  remembered TV: {} ({}), mirrors without being on the LAN", k.name, k.wifi_mac);
     }
     let off_lan = direct && !(mac.is_empty() && known.is_empty());
-    let rokus = match lan::lan_rokus(link, env) {
+    // where only the home network is left, nothing asks there before LINK does
+    let found = match WIFI_DIRECT || link != "direct" {
+        true => lan::lan_rokus(link, env),
+        false => Err("not searched before LINK is set".into()),
+    };
+    let rokus = match found {
         Ok(r) if r.is_empty() && off_lan => {
             println!("info  Rokus on LAN: none (fine with TV_MAC or a remembered TV)");
             r
