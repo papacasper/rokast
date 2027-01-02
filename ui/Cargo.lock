@@ -873,7 +873,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "rokast-ui"
-version = "0.11.0-alpha.2"
+version = "0.11.0-alpha.3"
 dependencies = [
  "async-channel",
  "gtk4",
