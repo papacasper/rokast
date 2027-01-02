@@ -747,12 +747,22 @@ mod tests {
             sh.arg0(&name).args(["-c", "read x"]).stdin(Stdio::piped()).spawn().unwrap()
         };
         let mut two = [open(), open()];
+        // a program that has just been started has no name in /proc for a moment
+        let end = Instant::now() + Duration::from_secs(5);
+        while proc::pids_named(&name).len() < 2 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(proc::pids_named(&name).len(), 2, "both programs run");
         close_dialog(&name);
         assert!(two.iter_mut().all(|d| d.try_wait().unwrap().is_none()));
         two[0].kill().unwrap();
         two[0].wait().unwrap();
         let t0 = Instant::now();
         close_dialog(&name);
+        // a program that ends loses its name a moment before it can be waited for
+        while two[1].try_wait().unwrap().is_none() && t0.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(two[1].try_wait().unwrap().is_some() && t0.elapsed() < Duration::from_secs(2));
     }
 
