@@ -90,7 +90,21 @@ struct Tv {
     heard: Arc<Mutex<Vec<u8>>>, // the commands that came on port 7250
     asked: Arc<AtomicUsize>,    // how often its player was asked what it does
     threads: Vec<std::thread::JoinHandle<()>>,
-    _alone: MutexGuard<'static, ()>, // the ports are fixed: one TV at a time
+    _alone: (MutexGuard<'static, ()>, TcpListener), // the ports are fixed: one TV at a time
+}
+
+/// Waits until no other run of these tests on this computer has a TV up. That run holds the listener that this one gets
+/// afterwards: rokast's own address at port 7250, where nobody ever calls. The kernel frees it with the process.
+fn alone_on_this_computer() -> TcpListener {
+    let until = Instant::now() + Duration::from_secs(300);
+    loop {
+        match TcpListener::bind(("127.0.0.5", 7250)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            l => return l.expect("another run of these tests holds 127.0.0.5:7250"),
+        }
+    }
 }
 
 /// Accepts on `at` until the test is over.
@@ -117,7 +131,7 @@ fn serve(
 
 fn tv(told: Told, wifi_mac: &str) -> Tv {
     static ALONE: Mutex<()> = Mutex::new(());
-    let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let alone = (ALONE.lock().unwrap_or_else(|e| e.into_inner()), alone_on_this_computer());
     let (over, heard) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(vec![])));
     let info = format!(
         "<device-info><user-device-name>Den</user-device-name><model-name>X</model-name>{wifi_mac}</device-info>"
