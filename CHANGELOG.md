@@ -2,6 +2,12 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Fix: on Wayland, rokast could leave a core dump entry** in `coredumpctl list` or a crash report each time the screen
+  capture ended at an error and was started again. rokast's limit against core files was one that Linux ignores when a
+  program such as systemd-coredump or apport collects them.
+
 ## 0.11.0-alpha.3
 
 - **Each mirror's log is kept** (the last 5, in `~/.cache/rokast/sessions/`), with the time of every line, your settings,
