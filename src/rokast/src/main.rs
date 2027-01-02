@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 use std::time::Duration;
 
-const USAGE: &str = "usage: rokast {list [--json]|start [name] [--mac MAC]|name|config|doctor [--report] [--fix]|audio [--json]|selftest [--seconds N] \
+const USAGE: &str = "usage: rokast {list [--json]|start [name] [--mac MAC]|name|config|doctor [--report] [--fix]|report|audio [--json]|selftest [--seconds N] \
                      [--out FILE]|monitors [--json]|ui [--tray]|version [--check [--json]]|update [--channel stable|beta|alpha] [--check] [--yes] \
                      [--rollback] [--auto]}";
 
@@ -260,6 +260,7 @@ fn main() {
     match args[0].as_str() {
         "list" => cmd_list(&ctx, arg),
         "doctor" => doctor::run(&ctx, &args),
+        "report" => doctor::run(&ctx, &["doctor".into(), "--report".into()]),
         "selftest" => cmd_selftest(&ctx, &args),
         "monitors" => cmd_monitors(&ctx, arg),
         "audio" => cmd_audio(&ctx, arg),

@@ -19,6 +19,15 @@ pub struct Report {
     position: Option<u64>,
 }
 
+impl std::fmt::Display for Report {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self.position {
+            Some(ms) => write!(f, "{}, position {ms} ms", self.state),
+            None => write!(f, "{}, no position", self.state),
+        }
+    }
+}
+
 /// None also for half a report, and for one in which the player has an error.
 fn parse(xml: &str) -> Option<Report> {
     let (player, inside) = xml.split_once("<player ")?.1.split_once("</player>")?.0.split_once('>')?;

@@ -29,6 +29,7 @@ pub mod selftest;
 pub mod selfupdate;
 pub mod send;
 pub mod session;
+pub mod sessionlog;
 pub mod stop;
 pub mod timing;
 pub mod update;

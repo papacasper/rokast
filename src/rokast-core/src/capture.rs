@@ -620,6 +620,8 @@ impl Capture {
 fn watch_ffmpeg(child: &mut Child, env: &Env) {
     if crate::timing::enabled(env) {
         crate::timing::spawn_watch(None::<std::process::ChildStderr>, child.stderr.take(), -1);
+    } else if let Some(err) = child.stderr.take() {
+        crate::sessionlog::follow("ffmpeg", err);
     }
 }
 
@@ -631,9 +633,7 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
     let mut ff = Command::new(&cmd[0]);
     ff.args(&cmd[1..]).env("DISPLAY", display).env("XAUTHORITY", xauth);
     proc::end_with_us(&mut ff);
-    if timing {
-        ff.stderr(Stdio::piped());
-    }
+    ff.stderr(Stdio::piped()); // passed on and kept in the session log (timing reads it itself)
     let Some((gst_argv, fd)) = feeder else {
         let mut child = ff.spawn()?;
         watch_ffmpeg(&mut child, env);
@@ -681,6 +681,8 @@ pub fn start(cmd: &[String], display: &str, env: &Env, feeder: Option<(&[String]
                 let gst_err = g.stderr.take();
                 let ff_err = f.stderr.take();
                 crate::timing::spawn_watch(gst_err, ff_err, probe);
+            } else {
+                watch_ffmpeg(&mut f, env);
             }
             Ok(Pipeline { procs: vec![g, f] })
         }

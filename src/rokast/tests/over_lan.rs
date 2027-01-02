@@ -289,7 +289,7 @@ fn begin(args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
 /// With the lines `sound` in rokast.conf, and an ffmpeg that ends with an error when `refused` is among its arguments.
 fn begin_with(sound: &str, refused: &str, args: &[&str], link: &str, iw: &str) -> (Child, tempfile::TempDir) {
     let t = tempfile::tempdir().unwrap();
-    let sends = "*rtp:*) echo $$ > \"$HOME/ffmpeg.pid\"; echo \"$*\" >> \"$HOME/streams\"; exec sleep 60 ;;";
+    let sends = "*rtp:*) echo 'a complaint from ffmpeg' >&2; echo $$ > \"$HOME/ffmpeg.pid\"; echo \"$*\" >> \"$HOME/streams\"; exec sleep 60 ;;";
     let asks = "*f=null:bsfs/a*) : > \"$HOME/asked\" ;;";
     let ffmpeg =
         &format!("#!/bin/sh\ncase \"$*\" in {asks} esac\ncase \"$*\" in *'{refused}'*) exit 1 ;; {sends} esac\n");
@@ -311,20 +311,24 @@ fn begin_with(sound: &str, refused: &str, args: &[&str], link: &str, iw: &str) -
     let link = if link == NOT_SET { String::new() } else { format!("LINK={link}\n") };
     let conf = format!("{link}CAPTURE=x11\nDISPLAY=:0\nENCODER=libx264\n{sound}\nNAME=laptop\n");
     std::fs::write(t.path().join("rokast.conf"), conf).unwrap();
-    let rokast = Command::new(env!("CARGO_BIN_EXE_rokast"))
-        .args(args)
+    let rokast = command(args, t.path()).spawn().unwrap();
+    (rokast, t)
+}
+
+/// rokast in the home `begin_with` prepared.
+fn command(args: &[&str], home: &Path) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rokast"));
+    c.args(args)
         .env_clear()
-        .env("PATH", format!("{}:/usr/bin:/bin", t.path().display()))
-        .env("HOME", t.path())
-        .env("XDG_RUNTIME_DIR", t.path())
+        .env("PATH", format!("{}:/usr/bin:/bin", home.display()))
+        .env("HOME", home)
+        .env("XDG_RUNTIME_DIR", home)
         .env("ROKAST_ROOT", Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .env("ROKAST_CONFIG", t.path().join("rokast.conf"))
+        .env("ROKAST_CONFIG", home.join("rokast.conf"))
         .envs(std::env::vars().filter(|(k, _)| k == "ROKAST_HELPER" || k == "ROKAST_SUPPLICANT"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    (rokast, t)
+        .stderr(Stdio::piped());
+    c
 }
 
 /// Runs rokast to its end.
@@ -372,6 +376,25 @@ fn over_the_home_network_nothing_privileged_is_run_and_it_says_unencrypted() {
         assert_eq!(r.sudo, "", "{link}: no privileged step");
         assert_eq!(r.heard, [1, 2], "{link}: told once that we wait, and once that it is over");
     }
+}
+
+#[test]
+fn a_mirror_leaves_a_log_and_report_prints_it() {
+    let tv = tv(Told::Plays, WIFI_MAC);
+    let (rokast, home) = begin(&START, "lan", NO_WIFI);
+    let start = rokast.wait_with_output().unwrap();
+    assert!(start.status.success(), "{}", String::from_utf8_lossy(&start.stderr));
+    let report = command(&["report"], home.path()).output().unwrap();
+    tv.over.store(true, Ordering::SeqCst);
+    for th in tv.threads {
+        th.join().unwrap();
+    }
+    let said = String::from_utf8_lossy(&report.stdout);
+    let (_, log) = said.split_once("--- mirror log 1 of 1, newest first (").unwrap_or_else(|| panic!("{said}"));
+    for line in ["capture x11", "LINK=lan", "tv: ", "ffmpeg: a complaint from ffmpeg", "status: streaming"] {
+        assert!(log.contains(line), "no {line:?} in {log}");
+    }
+    assert!(!log.contains(home.path().to_str().unwrap()), "{log}");
 }
 
 #[test]

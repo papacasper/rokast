@@ -82,7 +82,7 @@ that is not on your network, see [usage](docs/usage.md).
 
 Run `rokast doctor`, then look in [troubleshooting](docs/troubleshooting.md). Still stuck, or it works on hardware not
 listed? Open a [hardware report](https://github.com/papacasper/rokast/issues/new?template=hardware-report.md) with the
-output of `rokast doctor --report`. To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
+output of `rokast report`. To send a change, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Safety
 

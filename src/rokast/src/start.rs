@@ -17,7 +17,7 @@ use rokast_core::session::{self, Link};
 use rokast_core::stop::{self, Fail};
 use rokast_core::wayland::ScreenCast;
 use rokast_core::wfd::Negotiated;
-use rokast_core::{ctrl, lan, p2p::Roku, rtcp, update};
+use rokast_core::{ctrl, lan, p2p::Roku, rtcp, sessionlog, update};
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::process::exit;
@@ -35,6 +35,7 @@ fn status(state: &str, detail: &str) {
 
 /// A closed terminal or pipe must not end the session early: println! would panic there, before the teardown.
 fn say(m: &str) {
+    sessionlog::line(m);
     let _ = writeln!(std::io::stdout(), "{m}");
 }
 
@@ -477,6 +478,7 @@ impl Link for RealLink<'_> {
                 Ok(false) => {}
                 Err(e) => say(&format!("could not remember the TV in {}: {e}", known.display())),
             }
+            report_player(tv.ip.clone(), disturbed.clone());
             if over_lan {
                 let (ip, tx, over) = (tv.ip.clone(), still_tx.clone(), disturbed.clone());
                 std::thread::spawn(move || {
@@ -592,6 +594,17 @@ fn steps(
     say(&format!("target: {} ({ip}, p2p {p2p})", target.name));
     if link == "lan" {
         over_lan::route(&target.ip, &ctx.env)?; // a second round would not find it either
+    }
+    if !target.ip.is_empty() {
+        if let Some(tv) = lan::ecp_get(&target.ip, "device-info") {
+            let tag = |t| lan::tag(&tv, t);
+            sessionlog::line(&format!(
+                "tv: {} software {} build {}",
+                tag("model-number"),
+                tag("software-version"),
+                tag("software-build")
+            ));
+        }
     }
     stop::check()?;
     let own = match own::chosen(&conf["SENDER"])? {
@@ -729,6 +742,7 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
         Err(e) => say(&format!("could not lock {}, going on without: {e}", update::lock_file(&ctx.env).display())),
         Ok(_) => {}
     }
+    log_header(ctx, &conf, mode);
     let mut dev = None;
     let res = steps(ctx, &mut conf, mode, (&name, &mac, mac_first), &mut dev);
     let failed = match res {
@@ -751,6 +765,41 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
     }
     status("stopped", "");
     exit(0)
+}
+
+/// What the TV's own player says once the picture should be there: a black screen shows up here, over Wi-Fi Direct too.
+fn report_player(ip: String, over: Arc<AtomicBool>) {
+    if ip.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(playing::WAIT);
+        if over.load(Ordering::Relaxed) {
+            return;
+        }
+        sessionlog::line(&match playing::report(&ip) {
+            Some(r) => format!("tv: player after {} s: {r}", playing::WAIT.as_secs()),
+            None => "tv: player: no clear answer".into(),
+        });
+    });
+}
+
+/// Keep this session's log, and begin it with what a report about it needs.
+fn log_header(ctx: &Ctx, conf: &Conf, mode: &str) {
+    if let Err(e) = sessionlog::start(&ctx.env) {
+        return say(&format!("could not keep a log of this session: {e}"));
+    }
+    sessionlog::line(&format!("rokast {}, capture {mode}", ctx.version()));
+    for (k, v) in conf.iter().filter(|(k, _)| !k.starts_with('_')) {
+        sessionlog::line(&format!("setting {k}={v}"));
+    }
+    // it asks lspci and ffmpeg: never make the start, or a stop, wait for that
+    let env = ctx.env.clone();
+    std::thread::spawn(move || {
+        for (k, v) in rokast_core::selftest::system_info(&env) {
+            sessionlog::line(&format!("{k}: {v}"));
+        }
+    });
 }
 
 /// What to do when a start fails and the message alone does not explain it.

@@ -59,7 +59,7 @@ Write one setting on each line, for example `TARGET=Living Room` or `AUDIO=both`
 |---|---|
 | Check everything | `rokast doctor` |
 | Put sound and screen back after a crash | `rokast doctor --fix` |
-| Collect a report to attach to a bug | `rokast doctor --report` |
+| Collect a report to attach to a bug, with the logs of your last 5 mirrors | `rokast report` |
 | Test screen capture without a TV (5 seconds) | `rokast selftest` |
 | Test for longer and keep the video | `rokast selftest --seconds 30 --out test.mp4` |
 

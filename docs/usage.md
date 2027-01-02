@@ -10,7 +10,7 @@ rokast start "Living Room"   # or just `rokast start` with TARGET set in config
 rokast start --mac 4c:50:dd:21:8b:c4   # a TV that is not on your network, by its Wi-Fi MAC (see TV_MAC)
 # Ctrl+C to stop
 rokast selftest              # capture + encode 5 s to a file and check it (no TV needed); --seconds N, --out FILE
-rokast doctor --report       # all checks + system info + selftest, for a hardware report
+rokast report                # all checks + system info + selftest, for a hardware report
 rokast monitors              # X11 monitors, for MONITOR= (--json for scripts)
 rokast update                # install the latest release (see Updating); --check, --rollback
 ```
@@ -32,7 +32,7 @@ list). After a TV has mirrored once, rokast remembers it (`~/.config/rokast/know
 name even when it is not on your network, with no MAC to type; `rokast list` shows it as "not on LAN".
 In the app, the **Report** button next to Details makes the same report, with the log of the last mirror.
 
-If a start fails, `rokast doctor --report` collects what is needed for a bug report or a
+If a start fails, `rokast report` collects what is needed for a bug report or a
 [hardware report](https://github.com/papacasper/rokast/issues/new/choose).
 
 ## Configuration (`~/.config/rokast/rokast.conf`)
