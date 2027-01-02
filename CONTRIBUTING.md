@@ -8,7 +8,7 @@ report from your setup is as useful as code.
 Open a [Hardware report](https://github.com/papacasper/rokast/issues/new?template=hardware-report.md). It asks for:
 
 - what you tried and what happened, with the exact error;
-- the output of `rokast doctor --report`, run **right after** the failed attempt: it includes the last Wi-Fi
+- the output of `rokast report`, run **right after** the failed attempt: it includes the last Wi-Fi
   Direct join failure (the full logs are in `~/.cache/rokast/join-failures/`);
 - your TV model (Settings > System > About on the TV).
 

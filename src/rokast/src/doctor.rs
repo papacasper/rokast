@@ -337,6 +337,17 @@ pub fn run(ctx: &Ctx, args: &[String]) -> ! {
             }
             println!("{}", joinlog::shareable(&summary));
         }
+        let logs = rokast_core::sessionlog::reports(env);
+        if logs.is_empty() {
+            println!("mirror logs: none kept");
+        }
+        for (i, (path, text)) in logs.iter().enumerate() {
+            let path = rokast_core::sessionlog::shareable(&path.display().to_string(), env);
+            println!("--- mirror log {} of {}, newest first ({path}) ---\n{}", i + 1, logs.len(), text.trim_end());
+        }
+        if !logs.is_empty() {
+            println!("--- end of the mirror logs ---");
+        }
         let log = |m: &str| println!("{m}");
         match selftest::run(&conf, mode, 5, None, env, &log) {
             Ok(ok) => c.chk("selftest", ok, ""),

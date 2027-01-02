@@ -2,6 +2,13 @@
 
 Each `## <version>` section becomes the GitHub release notes for that tag (see `playbooks/release.md`).
 
+## Unreleased
+
+- **Each mirror's log is kept** (the last 5, in `~/.cache/rokast/sessions/`), with the time of every line, your settings,
+  ffmpeg's messages, the TV's model and software, and what its player says 12 seconds after the picture should start.
+  **New command `rokast report`** (the same as `rokast doctor --report`) and the Report button include all of them, with
+  hardware addresses and your home folder hidden. Nothing is sent anywhere.
+
 ## 0.11.0-alpha.2
 
 - **rokast builds on FreeBSD**, for mirroring an X11 screen over the home network. FreeBSD has no Wi-Fi Direct,

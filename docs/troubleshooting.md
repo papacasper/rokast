@@ -37,7 +37,7 @@ Seen a few times with the second screen on; the cause is not known yet. To get o
 
 3. If something is left over (the extra screen, sound, Wi-Fi): `rokast doctor --fix`. A restart also undoes everything.
 
-Please report it, with what you were doing and the output of `rokast doctor --report`.
+Please report it, with what you were doing and the output of `rokast report`.
 
 ## What the TV sends back
 

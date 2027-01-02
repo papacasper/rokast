@@ -18,7 +18,12 @@ pub fn collect(log: &str) -> String {
 
 fn compose(doctor: &str, log: &str, home: &str) -> String {
     let log = if log.trim().is_empty() { "none since rokast was opened" } else { log.trim_end() };
-    let text = format!("{}\n\n--- last mirror (Details) ---\n{log}\n", doctor.trim_end());
+    // doctor prints the kept log of the last mirror: it has what Details has, and more
+    let text = if doctor.contains("\n--- mirror log ") {
+        format!("{}\n", doctor.trim_end())
+    } else {
+        format!("{}\n\n--- last mirror (Details) ---\n{log}\n", doctor.trim_end())
+    };
     let text = if home.len() > 1 { text.replace(home, "~") } else { text };
     hide_macs(&text)
 }
@@ -85,6 +90,12 @@ mod tests {
     fn macs_are_hidden_and_other_text_stays() {
         assert_eq!(hide_macs("é AA:bb:00:11:22:33, 12:34:56 é"), "é xx:xx:xx:xx:xx:xx, 12:34:56 é");
         assert_eq!(hide_macs("short aa:bb"), "short aa:bb");
+    }
+
+    #[test]
+    fn a_kept_log_is_not_followed_by_details() {
+        let r = compose("d\n--- mirror log 1 of 1, newest first (x) ---\n+0.0s a\n", "a\n", "");
+        assert!(!r.contains("(Details)"));
     }
 
     #[test]

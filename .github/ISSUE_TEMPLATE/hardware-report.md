@@ -17,7 +17,9 @@ If the picture lags, also paste a few seconds of `ROKAST_TIMING=1 rokast start` 
 `timing: summary ...` and `timing: frame ...`. They have no names or addresses.
 
 **Report** (paste the output of `rokast doctor --report`; it includes a 5-second capture self-test and no personal data
-beyond your computer's name, distro and hardware model names):
+beyond your computer's name, distro and hardware model names. From 0.11 on it also has the logs of your last
+mirrors: your settings, the TV's name and local network addresses, with hardware addresses and your home folder hidden.
+Read it before you paste):
 
 ```
 paste here
