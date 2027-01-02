@@ -96,23 +96,49 @@ pub fn follow(name: &'static str, from: impl std::io::Read + Send + 'static) {
 pub fn shareable(text: &str, env: &Env) -> String {
     let home = env.get("HOME").map(String::as_str).unwrap_or_default();
     let text = if home.len() > 1 { text.replace(home, "~") } else { text.to_string() };
-    hide_macs(&text)
+    hide_usb_serials(&hide_macs(&text))
 }
 
-/// `aa:bb:cc:dd:ee:ff` becomes `xx:xx:xx:xx:xx:xx`.
+/// Hardware addresses, written `aa:bb:cc:dd:ee:ff`, with `_` or `-` between the pairs (Bluetooth sound device names),
+/// or as part of a USB network adapter's interface name (`wlx0013ef112233`).
 fn hide_macs(text: &str) -> String {
     let mut out = text.as_bytes().to_vec();
-    let mac = |w: &[u8]| w.iter().enumerate().all(|(i, c)| if i % 3 == 2 { *c == b':' } else { c.is_ascii_hexdigit() });
+    let hex = |w: &[u8]| w.iter().all(u8::is_ascii_hexdigit);
+    let pairs = |w: &[u8]| {
+        let sep = w[2];
+        b":_-".contains(&sep) && w.iter().enumerate().all(|(i, c)| if i % 3 == 2 { *c == sep } else { hex(&[*c]) })
+    };
     let mut i = 0;
-    while i + 17 <= out.len() {
-        if mac(&out[i..i + 17]) {
-            out[i..i + 17].copy_from_slice(b"xx:xx:xx:xx:xx:xx");
+    while i < out.len() {
+        if out.get(i..i + 17).is_some_and(pairs) {
+            for j in (i..i + 17).filter(|j| (j - i) % 3 != 2) {
+                out[j] = b'x';
+            }
             i += 17;
+        } else if out.get(i..i + 15).is_some_and(|w| (w.starts_with(b"wlx") || w.starts_with(b"enx")) && hex(&w[3..])) {
+            out[i + 3..i + 15].fill(b'x');
+            i += 15;
         } else {
             i += 1;
         }
     }
     String::from_utf8(out).expect("only ASCII was replaced")
+}
+
+/// A USB sound device is named `alsa_output.usb-Maker_Model_SERIAL-00.profile`: the last part before the number, where
+/// the serial number is, is masked.
+fn hide_usb_serials(text: &str) -> String {
+    let mut parts = text.split(".usb-");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        out.push_str(".usb-");
+        let name = &part[..part.find(|c: char| c == '.' || c.is_whitespace()).unwrap_or(part.len())];
+        match name.rsplit_once('-').and_then(|(id, n)| id.rsplit_once('_').map(|(model, _)| (model, n))) {
+            Some((model, n)) => out.push_str(&format!("{model}_xx-{n}{}", &part[name.len()..])),
+            None => out.push_str(part),
+        }
+    }
+    out
 }
 
 /// What one log may take of a report: all of them have to fit in a GitHub issue (65536 characters).
@@ -178,5 +204,13 @@ mod tests {
         let env = Env::from([("HOME".into(), "/home/ann".into())]);
         assert_eq!(shareable("é /home/ann/x p2p 02:00:00:aa:bb:cc", &env), "é ~/x p2p xx:xx:xx:xx:xx:xx");
         assert_eq!(shareable("short aa:bb", &env), "short aa:bb");
+        assert_eq!(
+            shareable("bluez_output.02_00_00_AA_BB_CC.1 wlx020000aabbcc 02-00-00-aa-bb-cc", &env),
+            "bluez_output.xx_xx_xx_xx_xx_xx.1 wlxxxxxxxxxxxxx xx-xx-xx-xx-xx-xx"
+        );
+        assert_eq!(
+            shareable("-i alsa_output.usb-Acme_DAC_0123ABC-00.analog-stereo.monitor -f", &env),
+            "-i alsa_output.usb-Acme_DAC_xx-00.analog-stereo.monitor -f"
+        );
     }
 }
